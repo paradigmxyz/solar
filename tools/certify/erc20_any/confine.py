@@ -60,7 +60,8 @@ variables below, PATH, LANG, HOME, and of the caller's only the ERC20_ANY_ varia
 no shell or loader hook of the caller (BASH_ENV, ENV, BASH_FUNC_*, PROMPT_COMMAND, CDPATH,
 SHELLOPTS, BASHOPTS, LD_*), no PYTHON variable and no PATH of the caller's reaches them, nor the
 session's own python, which runs with -I. The programs the session starts are SYSTEM's, by
-absolute path: each must be root's, in directories of root's alone (checked before the session),
+absolute path (this script itself runs in the namespace as SYSTEM's python3, whichever
+interpreter started it, and checks that it does): each must be root's, in directories of root's alone (checked before the session),
 and their digests go into confine.json and are checked again after CMD; a CMD of bash runs as
 SYSTEM's bash --noprofile --norc.
 
@@ -227,7 +228,7 @@ def outside(a):
             "--propagation",
             "private",
             "--",
-            sys.executable,
+            SYSTEM["python3"],
             "-I",
             str(HERE / "confine.py"),
             "--inside",
@@ -479,6 +480,10 @@ def now():
 
 
 def inside(a, cmd):
+    # The session's python is the one outside() checked, by its path, whatever ran outside().
+    exe = os.path.realpath("/proc/self/exe")
+    if exe != os.path.realpath(SYSTEM["python3"]):
+        fail(f"the session runs {exe}, not {SYSTEM['python3']}")
     parent_fd = os.open(os.path.dirname(a["out"]), os.O_RDONLY | os.O_DIRECTORY)
     seal_body = pathlib.Path(a["seal"]).read_bytes()
     if hashlib.sha256(seal_body).hexdigest() != a["seal-sha"]:
@@ -581,6 +586,7 @@ def inside(a, cmd):
         "runner": str(HERE.parent),
         "runner_list_sha256": hashlib.sha256(run_list.encode()).hexdigest(),
         "system": {n: {"path": SYSTEM[n], "sha256": d} for n, d in system.items()},
+        "python": exe,
         "copies": {
             "sealed": len(s["files"]),
             "toolchain": tc_n,

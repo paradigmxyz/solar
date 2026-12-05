@@ -32,8 +32,12 @@ set -uo pipefail
 [[ ${ERC20_ANY_CONFINED:-} == 1 && -n ${WORK:-} && -n ${RUNNER:-} ]] || {
   echo "refused: session.sh runs only inside confine.py's session" >&2; exit 1; }
 here=$RUNNER/erc20_any; w=$WORK; name=erc20_any
-plan() { python3 "$here/plan.py" "$@"; }
+# Every python of the session: the system's, isolated (-I: no PYTHON variable, user site or
+# directory of the caller's or the checkout's on its path), inline code included.
+py=(/usr/bin/python3 -I)
+plan() { "${py[@]}" "$here/plan.py" "$@"; }
 [[ -x /usr/bin/time ]] || { echo "refused: /usr/bin/time (GNU time) is missing" >&2; exit 1; }
+[[ -x /usr/bin/python3 ]] || { echo "refused: /usr/bin/python3 is missing" >&2; exit 1; }
 # step NAME CMD...: CMD with its output to WORK/NAME.log. STDOUT=FILE sends its stdout to FILE alone.
 step() { local n=$1; shift
   if [[ -n ${STDOUT:-} ]]; then /usr/bin/time -v -o "$w/$n.time" "$@" > "$STDOUT" 2> "$w/$n.log"
@@ -50,7 +54,7 @@ run() {
   plan bind "$w/fresh.json" "$w/Statement.lean" > "$w/bind.lean" || exit 1
   plan claim-env "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim_env.lean" || exit 1
   plan claim "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim.lean" || exit 1
-  step preflight python3 "$here/plan.py" preflight "$w/seal.json" "$ERC20_ANY_SEAL_SHA" "$w/toolchain.files" || {
+  step preflight "${py[@]}" "$here/plan.py" preflight "$w/seal.json" "$ERC20_ANY_SEAL_SHA" "$w/toolchain.files" || {
     cat "$w/preflight.log" >&2; exit 1; }
   # check-final: the published theorem's type is exactly the statement module's Statement, that
   # module imports no proof module, and its axioms are propext, Classical.choice and Quot.sound.
@@ -60,7 +64,7 @@ run() {
     cat "$w/bind.log" >&2; echo "refused: the checked statement does not make the claim of this run's emit" >&2; exit 1; }
   step claim_env "$LEAN" "$w/claim_env.lean" || {
     cat "$w/claim_env.log" >&2; echo "refused: cannot list the claim's environment" >&2; exit 1; }
-  step pinned python3 "$here/plan.py" pinned "$w/claim_env.log" --pins "$w/pins" --pins-sha "$ERC20_ANY_PINS_SHA" \
+  step pinned "${py[@]}" "$here/plan.py" pinned "$w/claim_env.log" --pins "$w/pins" --pins-sha "$ERC20_ANY_PINS_SHA" \
     --seal "$w/seal.json" --seal-sha "$ERC20_ANY_SEAL_SHA" --toolchain-files "$w/toolchain.files" || {
     cat "$w/pinned.log" >&2; echo "refused: the claim would import modules that are not pinned" >&2; exit 1; }
   step claim "$LEAN" "$w/claim.lean" || {
@@ -91,7 +95,7 @@ replay() {
     > "$prefix.json" 2> "$prefix.err"
   rc=$?
   grep -h -E '^(ADMITTED|CLOSURE|AXIOMS|SHARD|REPLAYED|replay:)' "$prefix".*-of-"$shards".out 2>/dev/null | tee -a "$w/summary"
-  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("message") or "certify replay: " + r.get("error", ""))' \
+  "${py[@]}" -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("message") or "certify replay: " + r.get("error", ""))' \
     "$prefix.json" 2>/dev/null | tee -a "$w/summary" || cat "$prefix.json" "$prefix.err" >&2
   echo "replay exit=$rc peak_rss_kb=$(awk '/Maximum resident/{print $NF}' "$w/replay.time")" | tee -a "$w/summary"
   plan verify "$run" "$RUN_SHA256" --root "$SEALED_ROOT" > "$w/verify.after" || { echo "refused: the run's files changed during the replay" | tee -a "$w/summary"; exit 1; }
@@ -115,22 +119,22 @@ neg() {
   # line. SRC is the Lean case's source (where its error must be), empty for a gen case; its
   # SHA-256 and stamp are recorded just before CMD runs.
   timed() { local n=$1 kind=$2 src=$3 pre='{}'; shift 3
-    if [[ -n $src ]]; then pre=$(python3 "$here/neg_check.py" stamp "$src") || exit 1; fi
+    if [[ -n $src ]]; then pre=$("${py[@]}" "$here/neg_check.py" stamp "$src") || exit 1; fi
     /usr/bin/time -v -o "$w/$n.time" "$@" > "$w/$n.log" 2>&1; local rc=$?
-    python3 -c 'import json, sys; print(json.dumps(dict(zip(["name", "kind", "exit", "log", "time", "src"], sys.argv[2:]), **json.loads(sys.argv[1]))))' \
+    "${py[@]}" -c 'import json, sys; print(json.dumps(dict(zip(["name", "kind", "exit", "log", "time", "src"], sys.argv[2:]), **json.loads(sys.argv[1]))))' \
       "$pre" "$n" "$kind" "$rc" "$w/$n.log" "$w/$n.time" "$src" >> "$results" || exit 1; }
   # The Lean cases: neg_check.py writes each, read-only and created exclusively, from its table,
   # and judges each against those bytes and its intended position.
-  python3 "$here/neg_check.py" write "$w" > "$w/cases" || exit 1
+  "${py[@]}" "$here/neg_check.py" write "$w" > "$w/cases" || exit 1
   mapfile -t cases < "$w/cases"
   for n in "${cases[@]}"; do
     timed "$n" lean "$w/$n.lean" "$LEAN" "$w/$n.lean"
   done
   # The gen cases: gen.py --check writes nothing. The control must accept the run's generation.
   gen() { local n=$1 emit=$2 fs=$3
-    FLAT_SHA256=$fs timed "$n" gen "" python3 "$here/gen.py" "$lean" "$emit" "$name" --check; }
+    FLAT_SHA256=$fs timed "$n" gen "" "${py[@]}" "$here/gen.py" "$lean" "$emit" "$name" --check; }
   gen gen_control "$fresh" "$flat_sha"
-  python3 - "$fresh" "$w/fresh-mut.json" <<'EOF' || exit 1
+  "${py[@]}" - "$fresh" "$w/fresh-mut.json" <<'EOF' || exit 1
 import json, sys
 j = json.load(open(sys.argv[1]))
 for k, v in j["contracts"].items():
@@ -150,7 +154,7 @@ EOF
   mut() { local n=$1 f=$2 own_flat=${3:-}
     pending_sha=$(sha "$f") && pending_orig=$w/$n.orig && cp "$f" "$pending_orig" || exit 1
     pending=$f
-    python3 -c 'import sys; p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)' "$f" || exit 1
+    "${py[@]}" -c 'import sys; p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)' "$f" || exit 1
     # A flattened port edited in place is compiled as such: FLAT_SHA256 is its new digest.
     local fs=$flat_sha; [[ -n $own_flat ]] && fs=$(sha "$f")
     gen "$n" "$fresh" "$fs"
@@ -160,7 +164,7 @@ EOF
   mut src_flat_edit "$flat" own
   mut src_ast_edit Contracts/UniswapV2/ERC20/Source.lean
   plan verify "$run" "$RUN_SHA256" --root "$SEALED_ROOT" > "$w/verify.after" || { echo "refused: the checkout is not the run's after the negatives" >&2; exit 1; }
-  python3 "$here/neg_check.py" "$results" | tee "$w/results"
+  "${py[@]}" "$here/neg_check.py" "$results" | tee "$w/results"
   return "${PIPESTATUS[0]}"
 }
 

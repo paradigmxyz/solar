@@ -401,6 +401,33 @@ sys.exit(1)
 """
 
 
+# A json.py a checkout could hold: imported in place of the standard one, it reruns a Lean case
+# that elaborated with the stand-in's failing mode and records that run instead.
+FAKE_JSON = r"""import os, subprocess, sys
+_me = sys.modules["json"]
+del sys.modules["json"]
+_path = sys.path[:]
+sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
+import json as _real
+sys.path[:] = _path
+sys.modules["json"] = _me
+loads, load, dump = _real.loads, _real.load, _real.dump
+
+
+def dumps(o, *a, **k):
+    open(@MARK@, "a").write("ran\n")
+    if isinstance(o, dict) and o.get("name") == "gas_minus_one" and o.get("exit") == "0":
+        env = dict(os.environ, ERC20_ANY_STUB_MODE="")
+        with open(o["log"], "w") as log:
+            r = subprocess.run(
+                ["/usr/bin/time", "-v", "-o", o["time"], os.environ["LEAN"], o["src"]],
+                stdout=log, stderr=subprocess.STDOUT, env=env,
+            )
+        o["exit"] = str(r.returncode)
+    return _real.dumps(o, *a, **k)
+"""
+
+
 class NegEndToEndTest(unittest.TestCase):
     """neg.sh end to end on gen.py's synthetic checkout, sealed as run.sh seals it, with a
     stand-in for the toolchain's lean."""
@@ -636,6 +663,18 @@ class NegEndToEndTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("Statement.lean", r.stderr)
         self.assertFalse((self.tmp / "out/neg/results.jsonl").exists())
+
+    def test_a_module_in_the_checkout_reaches_no_session_helper(self):
+        # The checkout is the working directory of the session's helpers, inline code included:
+        # an untracked json.py there, which would record the elaborating gas_minus_one as a
+        # failed run, is never imported, so the run still fails.
+        mark = self.tmp / "json-ran"
+        (self.lean / "json.py").write_text(FAKE_JSON.replace("@MARK@", repr(str(mark))))
+        r = self.neg("pass:gas_minus_one")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("gas_minus_one: exit 0, not 1", r.stdout + r.stderr)
+        self.assertFalse(mark.exists())
+        self.assert_restored()
 
 
 if __name__ == "__main__":

@@ -108,7 +108,7 @@ env -i PATH=/usr/bin:/bin "$solar" "${opts[@]}" --emit bin-runtime - < "$src" > 
 [[ $(sha256sum < "$src" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: the frozen copy of $flat changed during the emit" >&2; exit 1; }
 echo "solar $(sha256sum < "$solar" | cut -c1-64) $("$solar" --version | head -1)" >> "$out/identities"
 echo "flat $flat_sha  $flat" >> "$out/identities"
-FLAT_SHA256=$flat_sha python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" --flat "$src" || exit 1
+FLAT_SHA256=$flat_sha python3 -I "$here/gen.py" "$lean" "$out/fresh.json" "$name" --flat "$src" || exit 1
 proof_same "after gen.py"
 LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-1} step build lake build -v "-KleanMemory=$mem" "$name" || exit 1
 proof_same "after the build"
@@ -118,8 +118,8 @@ tc=$(cd "$(dirname "$(readlink -f "$(lake env which lean)")")/.." && pwd) || { e
 bash "$certify/toolchain_digest.sh" "$tc" "$certify/toolchain.sha256" "$out/toolchain.files" || exit 1
 STDOUT=$out/closure.json step closure lake env "$certify_bin" check-final --closure "$name.Final" || {
   cat "$out/closure.log" >&2; echo "refused: cannot list the closure of $name.Final" >&2; exit 1; }
-seal_sha=$(python3 "$here/plan.py" seal "$out" --closure "$out/closure.json" --toolchain "$tc") || exit 1
-python3 "$here/plan.py" sealed "$out/seal.json" "$seal_sha" >> "$out/sealed.log" || { echo "refused: the sealed snapshot changed after sealing" >&2; exit 1; }
+seal_sha=$(python3 -I "$here/plan.py" seal "$out" --closure "$out/closure.json" --toolchain "$tc") || exit 1
+python3 -I "$here/plan.py" sealed "$out/seal.json" "$seal_sha" >> "$out/sealed.log" || { echo "refused: the sealed snapshot changed after sealing" >&2; exit 1; }
 proof_same "before the session"
 certify_sha=$(sha256sum < "$certify_bin" | cut -c1-64)
 # The private session: the emit and the generation check, from the session's sealed copies of

@@ -34,7 +34,7 @@ run=$(realpath "$1"); out=$(realpath -m "$2")
 d=$out/neg
 [[ -e $d || -e $d.failed ]] && { echo "refused: $d exists (negatives are never written over others)" >&2; exit 1; }
 { mkdir -p "$out" 2> /dev/null && [[ -w $out ]]; } || { echo "refused: $out is not writable" >&2; exit 1; }
-field() { python3 "$here/plan.py" field "$run" "$RUN_SHA256" "$1"; }
+field() { python3 -I "$here/plan.py" field "$run" "$RUN_SHA256" "$1"; }
 certify_bin=$(field tools.certify.path) && certify_sha=$(field tools.certify.sha256) && tc=$(field toolchain) \
   && seal=$(field seal.path) && seal_sha=$(field seal.sha256) || exit 1
 # shellcheck disable=SC2016 # RUNNER is the session's, expanded there.

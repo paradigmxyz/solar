@@ -574,6 +574,24 @@ class ConfineTest(unittest.TestCase):
         self.assertEqual(steps[-1], "bind exit=0")
         self.assertGreater(len(steps), 1)
 
+    def test_the_session_runs_the_checked_python_whatever_started_it(self):
+        # confine.py started by a writable copy of the interpreter, which a process of the user
+        # could replace at any time: the session in the namespace runs SYSTEM's python3, the one
+        # checked before it, never the interpreter that started confine.py.
+        alias = self.tmp / "alias" / "python3"
+        alias.parent.mkdir()
+        shutil.copy2(os.path.realpath(sys.executable), alias)
+        out = self.a / "session"
+        args = self.args(out, "true")
+        args[0] = str(alias)
+        e = dict(os.environ, ERC20_ANY_SYNC=str(self.sync))
+        r = subprocess.run(args, capture_output=True, text=True, check=False, env=e)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        s = json.loads((out / "confine.json").read_text())
+        self.assertEqual(
+            s["python"], os.path.realpath(confine_module().SYSTEM["python3"])
+        )
+
 
 def confine_module():
     sys.dont_write_bytecode = True

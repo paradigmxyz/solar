@@ -65,7 +65,11 @@ specification.
    `SHELLOPTS`, `LD_` or `PYTHON` variable reaches a bash or python process there. The programs the
    session starts (`unshare`, `setpriv`, `mount`, `umount`, GNU `time`, `bash`, `python3`) are run
    by absolute path, must be root's, and their digests go into `confine.json` and are checked again
-   after the command; a command of `bash` runs as `bash --noprofile --norc`.
+   after the command; a command of `bash` runs as `bash --noprofile --norc`. `confine.py` itself
+   runs in the namespace as that `/usr/bin/python3`, whichever interpreter started it, refuses to
+   run as any other and records the one it runs as (`python` in `confine.json`). Every python the
+   session's helpers start, inline code included, is `/usr/bin/python3 -I`, so no module of the
+   checkout, their working directory, is imported in place of the standard library's.
    Then (`session.sh run`) `plan.py preflight` refuses, before any `lean` process, a snapshot whose
    `sys` tree, on Lean's search path, is not the recorded toolchain's (every file under
    `sys/lib/lean` with the toolchain's digest at the same path, and each module with exactly the
