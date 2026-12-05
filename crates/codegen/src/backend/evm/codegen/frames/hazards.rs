@@ -459,9 +459,8 @@ impl<'gcx> EvmCodegen<'gcx> {
 
     /// Returns whether a function can read the reserved free-memory-pointer word, or the memory
     /// size that storing it sets. A write to the slot observes nothing: a later read of what it
-    /// left is itself a read. Unknown offsets and
-    /// lengths are conservatively overlapping; constant ranges proven disjoint from
-    /// `[0x40, 0x60)` keep the lazy entry initialization optimization.
+    /// left is itself a read. Unknown offsets and lengths are conservatively overlapping; constant
+    /// ranges proven disjoint from `[0x40, 0x60)` keep the lazy entry initialization optimization.
     /// A `revert` or `return` range in the block of a full-word store to the slot reads the stored
     /// word.
     pub(in crate::backend::evm::codegen) fn function_may_observe_free_memory_slot(
