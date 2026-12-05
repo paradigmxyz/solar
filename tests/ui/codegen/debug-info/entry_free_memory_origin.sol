@@ -3,8 +3,8 @@
 //@ normalize-stdout-test: "(?s).+" -> ""
 
 // The code that starts the free memory pointer at an external entry stores that entry's own heap
-// floor, after dispatch, when the entry reads the pointer. It maps to the entry's declaration, not to the contract: solc runs one
-// contract-wide preamble before dispatch, and ours runs per entry.
+// floor, after dispatch, when the entry reads the pointer. It maps to the entry's declaration, not
+// to the contract: solc runs one contract-wide preamble before dispatch, and ours runs per entry.
 
 // CHECK-LABEL: (scheduled runtime) ===
 // CHECK: [entry, invoke=g@[[G:[0-9]+..[0-9]+]]]

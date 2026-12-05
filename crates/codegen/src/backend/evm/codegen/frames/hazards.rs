@@ -466,13 +466,16 @@ impl<'gcx> EvmCodegen<'gcx> {
     pub(in crate::backend::evm::codegen) fn function_may_observe_free_memory_slot(
         func: &Function,
     ) -> bool {
-        func.instructions().any(|inst_id| {
-            Self::instruction_may_observe_free_memory_slot(func, inst_id, &|_| false)
-        }) || func.blocks.iter().any(|block| {
-            Self::terminator_may_observe_free_memory_slot(func, block.terminator.as_ref(), &|_| {
-                false
-            }) && !func.block_stores_fmp_slot(block)
-        })
+        let never = |_| false;
+        func.instructions()
+            .any(|inst_id| Self::instruction_may_observe_free_memory_slot(func, inst_id, &never))
+            || func.blocks.iter().any(|block| {
+                Self::terminator_may_observe_free_memory_slot(
+                    func,
+                    block.terminator.as_ref(),
+                    &never,
+                ) && !func.block_stores_fmp_slot(block)
+            })
     }
 
     /// Returns what a function does with the slot's initial value: whether it observes the slot

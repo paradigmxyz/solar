@@ -1710,7 +1710,7 @@ impl<'gcx> EvmCodegen<'gcx> {
             ));
             let heap_addressed = |value| {
                 let (visiting, memo) = &mut *state.borrow_mut();
-                Self::heap_prefix_reach(
+                Self::heap_prefix_offset(
                     func,
                     value,
                     heap_prefix.arguments.get(&func_id),
@@ -1719,7 +1719,7 @@ impl<'gcx> EvmCodegen<'gcx> {
                     visiting,
                     memo,
                 )
-                .is_some_and(|reach| reach.back <= i128::from(EvmMemoryLayout::HEAP_START))
+                .is_some_and(|back| back <= EvmMemoryLayout::HEAP_START)
             };
             let used = Self::initial_free_memory_use(func, &heap_addressed, &mut stores_slot);
             if used.observes {
