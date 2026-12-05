@@ -74,7 +74,8 @@ LOAD_EXTS file under each LIB_DIR with its SHA-256, as the independently built a
 gives them.
 
 write records, after a passing session, WORK/run.json: the checkout and its HEAD, the replay's
-module, theorem and statement, the fresh emit's runtime bytes, check-final's message, the
+module, theorem and statement, the fresh emit's runtime bytes, the flattened port's SHA-256
+(source), check-final's message, the
 certify and solar executables, the toolchain and the SHA-256 of its file list, the seal, the
 pins, the session's outputs (each file of WORK it read, by name and SHA-256: verify finds them
 beside the manifest), the digest of every input file of the generation (the generated modules,
@@ -83,7 +84,9 @@ lakefile and lake manifest), and every module of the final theorem's closure. It
 the seal holds at --root (by default SEALED_ROOT), check-final read every module from the
 snapshot there and no other, the session's toolchain list is the one --record (by default
 tools/certify/toolchain.sha256) records and the snapshot's toolchain modules are its files, the
-session record names this seal and certify, gen.py --check accepted the generation, the binding,
+session record names this seal and certify, and the solar executable and flattened port (the
+checkout's, its digest among the files; the manifest's source) its generation step compiled from
+sealed copies, gen.py --check accepted the generation, the binding,
 the claim and the listing of its environment are the generated statement's and passed, the
 binding and the claim printed the same claim texts, the claim's environment is the one listed
 before it ran, no lib module of the snapshot is a toolchain module's, and every module the checked
@@ -163,12 +166,14 @@ HOMES = ", ".join(f'("{n}", "{m}")' for n, m in STAGE_MODULE.items())
 # Past one tick of the coarsest file-time clock: a write after the seal's stamps changes a ctime.
 SETTLE = 0.1
 EXTS = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".ir.sig")
+# The flattened port solar compiles.
+FLAT = "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
 INPUTS = (
     "lakefile.lean",
     "lake-manifest.json",
     "Contracts/UniswapV2/ERC20/Certified/TransferExpected.lean",
     "Contracts/UniswapV2/ERC20/Source.lean",
-    "scripts/verify/uniswap-v2/UniswapV2ERC20.sol",
+    FLAT,
     "Certified/uv2_erc20/options",
     "Certified/uv2_erc20/gen/UniswapV2ERC20/manifest.json",
     "Certified/uv2_erc20/gen/UniswapV2ERC20/Manifest.lean",
@@ -548,8 +553,12 @@ end ERC20AnyEnc
 # The binding, in a lean process that imports Lean alone: the checked environment, the import
 # closure of @M@ read from the snapshot's files with loadExts := false (as certify reads it), so no
 # initializer, macro, elaborator, attribute or other code of its modules runs, and nothing it holds
-# is in scope of this source. FINAL_NS.final must be a theorem whose type is FINAL_NS.Statement; the
-# claim, the last conjunct of FINAL_NS.Statement, must be exactly EXPECTED applied to FINAL_NS.src,
+# is in scope of this source. The imports the statement module's .olean records must be exactly
+# those of the header of the generated statement module (@IMPORTS@, parsed as Lean parses a
+# header, with the implicit Init), each with its flags: the checked statement is elaborated over
+# the modules the generated text names, not over a module that stands between them.
+# FINAL_NS.final must be a theorem whose type is FINAL_NS.Statement; the claim, the last conjunct
+# of FINAL_NS.Statement, must be exactly EXPECTED applied to FINAL_NS.src,
 # specAny and runtimeBytes, and to src, specScoped and runtimeBytes, after the same closed
 # arguments. Then what FINAL_NS.Statement, every conjunct of it, reaches: the module of every
 # constant ("module M"), the text of each constant of FINAL_NS ("claim TEXT") and the name and type
@@ -560,6 +569,14 @@ BIND_RUN = """open Lean in
 #eval show IO Unit from do
   let fail (m : String) : IO Unit := throw (IO.userError ("bind: " ++ m))
   let env ← importModules #[{ module := "@M@".toName }] {} (loadExts := false)
+  let sm := "@S@".toName
+  let (want, _, msgs) ← Elab.parseImports "@IMPORTS@" none
+  if msgs.hasErrors then fail "the generated statement's imports do not parse"
+  let some si := env.getModuleIdx? sm | fail s!"the checked environment has no module {sm}"
+  let key := fun (i : Import) => (i.module, i.importAll, i.isExported, i.isMeta)
+  let got := env.header.moduleData[si]!.imports
+  unless Array.map key got == Array.map key want do
+    fail s!"{sm} imports {Array.map (fun (i : Import) => i.module) got}, not the generated statement's {Array.map (fun (i : Import) => i.module) want}"
   let f := "@F@".toName
   let andN := "And".toName
   let fin := f ++ "final".toName
@@ -670,10 +687,16 @@ def statement_parts(text, runtime):
 def bind_source(runtime, statement):
     """The binding of the checked theorem to the fresh emit: STATEMENT, the statement module
     gen.py --check generated, must have the claim's shape (statement_parts); the source reads the
-    checked environment as data (BIND_RUN) and prints what the checked statement, every conjunct,
+    checked environment as data (BIND_RUN), refuses unless the statement module it holds was built
+    with exactly STATEMENT's imports, and prints what the checked statement, every conjunct,
     reaches. Those texts are compared with the claim's (claim_source), which elaborates
     STATEMENT's own text, its Statement and runtimeBytes included."""
-    statement_parts(statement, runtime)
+    imports, _ = statement_parts(statement, runtime)
+    for i in imports:
+        if not re.fullmatch(
+            r"import [A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*", i
+        ):
+            fail(f"the statement module has an import the binding cannot name: {i!r}")
     return (
         "import Lean\n\n"
         + "-- Written by plan.py bind: the checked environment, read from the snapshot as data,\n"
@@ -685,6 +708,7 @@ def bind_source(runtime, statement):
         .replace("@S@", STATEMENT_MOD)
         .replace("@STOP@", STOP)
         .replace("@HOMES@", HOMES)
+        .replace("@IMPORTS@", "".join(i + "\\n" for i in imports))
     )
 
 
@@ -1120,6 +1144,14 @@ def write(args):
             fail(f"input {f} is missing")
         files[f] = digest(f)
     solar = real(opt(args, "--solar"))
+    solar_sha = digest(solar)
+    flat_sha = files[str(lean / FLAT)]
+    # The session compiled its own sealed copies of solar and the flattened port: they must be
+    # this run's.
+    if session.get("solar_sha256") != solar_sha:
+        fail(f"{names['session']} did not compile with {solar} (SHA-256 {solar_sha})")
+    if session.get("flat_sha256") != flat_sha:
+        fail(f"{names['session']} did not compile the checkout's {FLAT} ({flat_sha})")
     plan = {
         "schema": SCHEMA,
         "lean_dir": str(lean),
@@ -1133,6 +1165,7 @@ def write(args):
             "runtime_sha256": hashlib.sha256(runtime).hexdigest(),
             "runtime_len": len(runtime),
         },
+        "source": {"path": FLAT, "sha256": flat_sha},
         "check_final": {"message": r.get("message", "")},
         "claim": {
             "modules": len(b["module"]),
@@ -1149,7 +1182,7 @@ def write(args):
         "pins_sha256": opt(args, "--pins-sha"),
         "tools": {
             "certify": {"path": session["certify"], "sha256": certify_sha},
-            "solar": {"path": solar, "sha256": digest(solar)},
+            "solar": {"path": solar, "sha256": solar_sha},
         },
         "toolchain": session["toolchain"],
         "toolchain_list_sha256": session["toolchain_list_sha256"],

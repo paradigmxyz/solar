@@ -15,33 +15,37 @@
 # SHA-256: plan.py pins of the independently built and admitted solidity-lean base (the same
 # package, built with the recorded toolchain), every module file with its SHA-256.
 # Steps: the proof's pins; solidity-lean's certify executable (built into
-# LEAN_DIR/.lake/certify-tool before any generated module, as scripts/certify builds it); fresh
-# emit; gen.py; build; the toolchain against tools/certify/toolchain.sha256; the sealed import
-# snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it, copied into new
-# read-only files no other descriptor can write, hashed and stamped). Then, in confine.py's private
-# session (its own mount namespace, where the snapshot, the toolchain, certify and this runner are
-# copies the session made on its own read-only tmpfs and checked against the seal, the toolchain
-# record and the certify digest; session.sh run): gen.py --check, which writes the statement it
-# generated; plan.py preflight; check-final; the binding (plan.py bind: the checked environment
-# read as data, no code of its modules run; final is a theorem of Statement and the claim is
-# Expected of src, specAny or specScoped and runtimeBytes); the listing of the claim's
-# environment, read as data too; plan.py pinned (every module of it, each file Lean opens for it,
-# is the base pins' or the recorded toolchain's); only then the claim (plan.py claim: the claim's
-# definitions elaborated again with only pinned modules imported, which must give the checked
-# constants exactly); the run manifest (plan.py write, which also refuses unless every module the
-# checked claim reaches, and every module of the claim's environment, is the base pins' or the
-# recorded toolchain's). The session publishes its files to OUT/session only when all of that
-# passed and its copies held. Each step's exit and peak RSS go to OUT/steps
-# and OUT/session/steps. The run manifest, OUT/session/run.json, records what check-final
-# accepted: the checkout's HEAD, the fresh emit, the certify and solar executables, the toolchain,
-# the seal, the pins, the session's outputs (by name, beside the manifest), every input file's
-# digest and every module of the final theorem's closure at its path in the session. run.sh prints
-# its SHA-256 last (also OUT/session/run.json.sha256); the kernel replay (replay.sh) and the
-# negatives (neg.sh) take the manifest and that digest and run in sessions of the same snapshot.
-# An OUT that already holds a session or a snapshot is refused; the snapshot is read-only (chmod
-# -R u+w to remove it).
+# LEAN_DIR/.lake/certify-tool before any generated module, as scripts/certify builds it); the
+# flattened port frozen once into a private read-only copy, OUT/src.*/UniswapV2ERC20.sol, whose
+# digest is the run's (the checkout's file must hold the same bytes before and after); fresh emit of
+# that copy; gen.py on that copy; build; the toolchain against tools/certify/toolchain.sha256; the
+# sealed import snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it,
+# copied into new read-only files no other descriptor can write, hashed and stamped). Then, in
+# confine.py's private session (its own mount namespace, where the snapshot, the toolchain, certify
+# and this runner are copies the session made on its own read-only tmpfs and checked against the
+# seal, the toolchain record and the certify digest; session.sh gen): the emit again, by the
+# session's sealed copy of solar on its sealed copy of the frozen port, and gen.py --check on that
+# same copy, which writes the statement it generated (session.sh run from here on); plan.py
+# preflight; check-final; the binding (plan.py bind: the checked environment read as data, no code
+# of its modules run; final is a theorem of Statement and the claim is Expected of src, specAny or
+# specScoped and runtimeBytes); the listing of the claim's environment, read as data too; plan.py
+# pinned (every module of it, each file Lean opens for it, is the base pins' or the recorded
+# toolchain's); only then the claim (plan.py claim: the claim's definitions elaborated again with
+# only pinned modules imported, which must give the checked constants exactly); the run manifest
+# (plan.py write, which also refuses unless every module the checked claim reaches, and every module
+# of the claim's environment, is the base pins' or the recorded toolchain's). The session publishes
+# its files to OUT/session only when all of that passed and its copies held. Each step's exit and
+# peak RSS go to OUT/steps and OUT/session/steps. The run manifest, OUT/session/run.json, records
+# what check-final accepted: the checkout's HEAD, the fresh emit, the certify and solar executables,
+# the toolchain, the seal, the pins, the session's outputs (by name, beside the manifest), every
+# input file's digest and every module of the final theorem's closure at its path in the session.
+# run.sh prints its SHA-256 last (also OUT/session/run.json.sha256); the kernel replay (replay.sh)
+# and the negatives (neg.sh) take the manifest and that digest and run in sessions of the same
+# snapshot. An OUT that already holds a session or a snapshot is refused; the snapshot is read-only
+# (chmod -R u+w to remove it).
 # LEAN_MEMORY (MB, default 12000) caps each Lean process of the builds.
 set -uo pipefail
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 certify=$(cd "$here/.." && pwd)
 lean=$(realpath "$1"); solar=$(realpath "$2"); out=$(realpath -m "$3"); name=erc20_any
@@ -86,16 +90,24 @@ certify_bin="$lean/.lake/certify-tool/certify"
 build_certify_tool "$lean" "$mem" env LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-1}" > "$out/certify_tool.log" 2>&1 || {
   cat "$out/certify_tool.log" >&2; echo "refused: solidity-lean's certify executable does not build" >&2; exit 1; }
 echo "certify $(sha256sum < "$certify_bin" | cut -c1-64)" > "$out/identities"
-mapfile -t opts < Certified/uv2_erc20/options
-# The flattened port's digest is taken before the emit and must hold after it: gen.py binds the
-# imported AST to exactly these bytes (FLAT_SHA256).
+# The options are gen.py's own (it refuses a Certified/uv2_erc20/options that differs).
+mapfile -t opts < <(python3 -I "$here/gen.py" --options) && (( ${#opts[@]} )) || exit 1
+# The flattened port, frozen once: a private copy, read-only, whose digest is the run's. solar
+# compiles that copy alone, from its directory, with no variable of the caller's environment, and
+# gen.py binds the imported AST to exactly these bytes (FLAT_SHA256, --flat); the session compiles
+# and checks its own sealed copy of it. The checkout's file must hold the same bytes, now and
+# after the session (the run manifest records it among the inputs).
 flat=scripts/verify/uniswap-v2/UniswapV2ERC20.sol
-flat_sha=$(sha256sum < "$flat" | cut -c1-64)
-(cd scripts/verify/uniswap-v2 && "$solar" "${opts[@]}" --emit bin-runtime UniswapV2ERC20.sol) > "$out/fresh.json" || exit 1
-[[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed during the emit" >&2; exit 1; }
+src_dir=$(mktemp -d "$out/src.XXXXXX") || exit 1
+src=$src_dir/UniswapV2ERC20.sol
+cp -- "$flat" "$src" && chmod 0400 "$src" || exit 1
+flat_sha=$(sha256sum < "$src" | cut -c1-64)
+[[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed while it was copied" >&2; exit 1; }
+(cd "$src_dir" && env -i PATH=/usr/bin:/bin "$solar" "${opts[@]}" --emit bin-runtime UniswapV2ERC20.sol) > "$out/fresh.json" || exit 1
+[[ $(sha256sum < "$src" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: the frozen copy of $flat changed during the emit" >&2; exit 1; }
 echo "solar $(sha256sum < "$solar" | cut -c1-64) $("$solar" --version | head -1)" >> "$out/identities"
 echo "flat $flat_sha  $flat" >> "$out/identities"
-FLAT_SHA256=$flat_sha python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" || exit 1
+FLAT_SHA256=$flat_sha python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" --flat "$src" || exit 1
 proof_same "after gen.py"
 LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-1} step build lake build -v "-KleanMemory=$mem" "$name" || exit 1
 proof_same "after the build"
@@ -109,16 +121,18 @@ seal_sha=$(python3 "$here/plan.py" seal "$out" --closure "$out/closure.json" --t
 python3 "$here/plan.py" sealed "$out/seal.json" "$seal_sha" >> "$out/sealed.log" || { echo "refused: the sealed snapshot changed after sealing" >&2; exit 1; }
 proof_same "before the session"
 certify_sha=$(sha256sum < "$certify_bin" | cut -c1-64)
-# The private session: the generation check as a step of its own (--gen, session.sh gen), then
+# The private session: the emit and the generation check, from the session's sealed copies of
+# solar and the frozen port, as a step of its own (--gen, session.sh gen), then
 # check-final, the binding, the claim and the run manifest, all reading the sealed snapshot through
 # the session's own mount (session.sh run).
 # shellcheck disable=SC2016 # RUNNER is the session's, expanded there.
-run_sha=$(ERC20_ANY_LEAN=$lean ERC20_ANY_FRESH=$out/fresh.json ERC20_ANY_FLAT_SHA=$flat_sha \
+run_sha=$(ERC20_ANY_LEAN=$lean ERC20_ANY_FLAT_SHA=$flat_sha \
   ERC20_ANY_SEAL_SHA=$seal_sha ERC20_ANY_PINS=$(realpath "$EXPECT_BASE_PINS") \
   ERC20_ANY_PINS_SHA=$EXPECT_BASE_PINS_SHA256 ERC20_ANY_CERTIFY_SHA=$certify_sha \
   ERC20_ANY_SOLAR=$solar python3 "$here/confine.py" --seal "$out/seal.json" --seal-sha "$seal_sha" \
   --toolchain "$tc" --certify "$certify_bin" --certify-sha "$certify_sha" \
-  --out "$out/session" --gen -- bash -c '"$RUNNER/erc20_any/session.sh" run') || {
+  --out "$out/session" --gen --solar "$solar" --solar-sha "$EXPECT_SOLAR_SHA256" \
+  --flat "$src" --flat-sha "$flat_sha" -- bash -c '"$RUNNER/erc20_any/session.sh" run') || {
   echo "refused: the private session did not accept the run (its files are in $out/session.failed)" >&2; exit 1; }
 [[ $run_sha =~ ^[0-9a-f]{64}$ ]] || { echo "refused: the session printed no run manifest digest" >&2; exit 1; }
 proof_same "after the session"

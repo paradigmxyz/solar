@@ -253,7 +253,76 @@ class GenTest(unittest.TestCase):
     def test_refuses_an_emit_of_two_contracts(self):
         tree(self.root)
         emit = fresh(self.emit, files=("UniswapV2ERC20.sol", "Other.sol"))
-        self.refused("exactly one UniswapV2ERC20", emit)
+        self.refused("is not of UniswapV2ERC20.sol alone: ", emit)
+
+    def test_refuses_an_emit_of_another_file(self):
+        # Solar compiled some other file: every contract of the emit must be of the flattened
+        # port, by its file name.
+        tree(self.root)
+        for files in [("Other.sol",), ("x/UniswapV2ERC20.sol",)]:
+            with self.subTest(files):
+                emit = fresh(self.emit, files=files)
+                self.refused("is not of UniswapV2ERC20.sol alone: ", emit)
+
+    def test_prints_the_pinned_options(self):
+        r = subprocess.run(
+            [sys.executable, str(GEN), "--options"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual((r.returncode, r.stdout), (0, "-Ogas\n--evm-version\nosaka\n"))
+
+    def test_reads_the_flat_from_the_frozen_copy(self):
+        # The checkout's flattened port changes after the copy solar compiled was frozen: gen.py
+        # reads the copy alone (FLAT_SHA256 is the copy's digest).
+        tree(self.root)
+        copy = pathlib.Path(self.tmp.name) / "frozen.sol"
+        copy.write_bytes(FLAT)
+        (self.root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol").write_bytes(
+            b"contract B {}\n"
+        )
+        r = gen(
+            self.root,
+            fresh(self.emit),
+            "erc20_any",
+            "--flat",
+            str(copy),
+            flat_sha=sha(FLAT),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # A frozen copy that is not the stage sources' flattening is refused, whatever the
+        # checkout holds.
+        tree2 = pathlib.Path(self.tmp.name) / "lean2"
+        tree(tree2)
+        copy.chmod(0o600)
+        copy.write_bytes(FLAT + b"// edited\n")
+        r = gen(
+            tree2,
+            fresh(self.emit),
+            "erc20_any",
+            "--flat",
+            str(copy),
+            flat_sha=sha(FLAT + b"// edited\n"),
+        )
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is not the stage sources' flattening", r.stderr)
+
+    def test_refuses_a_flat_with_an_import(self):
+        tree(self.root)
+        copy = pathlib.Path(self.tmp.name) / "frozen.sol"
+        body = b'import "./Other.sol";\n' + FLAT
+        copy.write_bytes(body)
+        r = gen(
+            self.root,
+            fresh(self.emit),
+            "erc20_any",
+            "--flat",
+            str(copy),
+            flat_sha=sha(body),
+        )
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("holds an import directive", r.stderr)
 
     def test_refuses_a_changed_source(self):
         tree(self.root)
@@ -276,8 +345,13 @@ class GenTest(unittest.TestCase):
 
     def test_refuses_other_options(self):
         tree(self.root)
-        (self.root / "Certified/uv2_erc20/options").write_text("-Osize\n")
-        self.refused("did not run with Certified/uv2_erc20/options", fresh(self.emit))
+        for opts in ["-Osize\n", "-Ogas\n--evm-version\nosaka\n--base-path\n/x\n"]:
+            with self.subTest(opts):
+                (self.root / "Certified/uv2_erc20/options").write_text(opts)
+                self.refused(
+                    "Certified/uv2_erc20/options is not -Ogas --evm-version osaka",
+                    fresh(self.emit),
+                )
 
     def test_refuses_a_manifest_without_a_compiler(self):
         tree(self.root)

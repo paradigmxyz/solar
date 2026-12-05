@@ -89,10 +89,13 @@ def runtime_of(emit):
     return plan.runtime_of(emit)
 
 
-def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, root):
+def session_files(
+    work, *, out, seal_sha, emit, statement, pins, tc, certify, root, solar, flat
+):
     """What confine.py and session.sh run leave in WORK for plan.py write, for a passing run: the
-    session's record and lists, check-final reading the snapshot at ROOT, gen.py --check, and a
-    binding and claim over pinned modules."""
+    session's record (its copies of SOLAR and the flattened port FLAT among them) and lists,
+    check-final reading the snapshot at ROOT, gen.py --check, and a binding and claim over pinned
+    modules."""
     work.mkdir()
     shutil.copy(emit, work / "fresh.json")
     (work / "Statement.lean").write_text(statement)
@@ -112,6 +115,10 @@ def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, ro
                 "certify_sha256": sha_of(certify),
                 "toolchain": str(tc),
                 "toolchain_list_sha256": hashlib.sha256(tcl.encode()).hexdigest(),
+                "solar": str(solar),
+                "solar_sha256": sha_of(solar),
+                "flat": str(flat),
+                "flat_sha256": sha_of(flat),
             }
         )
     )
@@ -309,6 +316,8 @@ class Checkout:
             tc=self.toolchain,
             certify=self.certify,
             root=str(out / "snapshot"),
+            solar=self.solar,
+            flat=self.lean / plan.FLAT,
         )
         if mods is not None:
             write_check(work, True, mods)
@@ -704,6 +713,31 @@ class PlanTest(unittest.TestCase):
                     self.co.write(self.out), "is not this seal's and certify's session"
                 )
 
+    def test_session_of_another_solar_or_port_is_refused(self):
+        self.co.prepare(self.out)
+        p = self.work / "confine.json"
+        good = json.loads(p.read_text())
+        for k, msg in [
+            ("solar_sha256", "did not compile with"),
+            ("flat_sha256", f"did not compile the checkout's {plan.FLAT}"),
+        ]:
+            with self.subTest(k):
+                p.write_text(json.dumps(dict(good, **{k: "0" * 64})))
+                self.refused(self.co.write(self.out), msg)
+        p.write_text(json.dumps(good))
+        self.co.put(plan.FLAT, "contract B {}\n")
+        self.refused(
+            self.co.write(self.out), f"did not compile the checkout's {plan.FLAT}"
+        )
+
+    def test_statement_import_the_binding_cannot_name_is_refused(self):
+        mod = "import uv2_erc20.gen.UniswapV2ERC20.Bytecode\n"
+        for bad in ["import all uv2_erc20.X\n", 'import "x"\n']:
+            with self.subTest(bad):
+                self.co.statement.write_text(STATEMENT.replace(mod, mod + bad))
+                r = run("bind", self.co.fresh, self.co.statement)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+
     def test_session_output_outside_the_session_is_refused(self):
         self.co.prepare(self.out)
         other = self.tmp / "bind.log"
@@ -764,9 +798,18 @@ class PlanTest(unittest.TestCase):
             .replace("@E@", plan.EXPECTED)
             .replace("@S@", plan.STATEMENT_MOD)
             .replace("@STOP@", plan.STOP)
-            .replace("@HOMES@", plan.HOMES),
+            .replace("@HOMES@", plan.HOMES)
+            .replace(
+                "@IMPORTS@",
+                "import Verify.Generic.Expected\\n"
+                "import uv2_erc20.gen.UniswapV2ERC20.Bytecode\\n",
+            ),
         )
         self.assertIn("(loadExts := false)", plan.BIND_RUN)
+        # The statement module of the checked environment must have been built with exactly the
+        # generated text's imports: the sealed olean's own import list is compared, not the text.
+        self.assertIn('Elab.parseImports "@IMPORTS@"', plan.BIND_RUN)
+        self.assertIn(".header.moduleData", plan.BIND_RUN)
         # The whole statement is bound, every conjunct; the stage export's constants are named
         # with their types and must be definitions.
         self.assertIn('#[f ++ "Statement".toName]', plan.BIND_RUN)

@@ -3,15 +3,16 @@
 copies of every byte they read that no other process can reach.
 
     confine.py --seal SEAL_JSON --seal-sha SHA256 --toolchain DIR --certify BIN
-               --certify-sha SHA256 --out DIR [--gen] -- CMD...
+               --certify-sha SHA256 --out DIR
+               [--gen --solar BIN --solar-sha SHA256 --flat FILE --flat-sha SHA256] -- CMD...
 
 The session is a new user and mount namespace (util-linux unshare). In it, a fresh tmpfs covers
-/var/tmp and holds the session's root, ROOT (plan.ROOT), and on it four more fresh tmpfs: the
-sealed snapshot at ROOT/sealed, the toolchain at ROOT/tc, the certify executable at
-ROOT/bin/certify and this runner's directory (tools/certify) at ROOT/runner, plus ROOT/work and
-ROOT/tmp for the command's output and temporary files. Nothing at ROOT is a mount of the files
-outside: the session copies each file it uses into a new file it creates on its own tmpfs, hashing
-the bytes as it writes them, and checks those digests, before CMD runs:
+/var/tmp and holds the session's root, ROOT (plan.ROOT), and on it four more fresh tmpfs (five with
+--gen, see below): the sealed snapshot at ROOT/sealed, the toolchain at ROOT/tc, the certify
+executable at ROOT/bin/certify and this runner's directory (tools/certify) at ROOT/runner, plus
+ROOT/work and ROOT/tmp for the command's output and temporary files. Nothing at ROOT is a mount of
+the files outside: the session copies each file it uses into a new file it creates on its own tmpfs,
+hashing the bytes as it writes them, and checks those digests, before CMD runs:
 
 * each file of the snapshot against the seal (plan.py seal_problems on the copy, which must be
   exactly the sealed files and directories);
@@ -26,9 +27,16 @@ the bytes as it writes them, and checks those digests, before CMD runs:
 A tmpfs file the session created exists only in the session's mount namespace, so no process
 outside has a descriptor or a mapping of it, and no rename, write, shared mapping or new link to
 the originals outside changes it: whatever an original held while it was copied, the session uses
-the copy, and the copy's digest is what was checked. The four tmpfs are then remounted read-only
+the copy, and the copy's digest is what was checked. These tmpfs are then remounted read-only
 and CMD runs without capabilities (setpriv: an empty bounding set, no inheritable or ambient
 capabilities and no_new_privs), so it cannot remount them writable or mount anything.
+
+With --gen, the session also copies the solar executable to ROOT/bin/solar and the flattened port
+to ROOT/src/UniswapV2ERC20.sol, a fifth fresh tmpfs, checking each copy against --solar-sha and
+--flat-sha, and hashes both again once their tmpfs are read-only: the generation step compiles
+that copy with that solar (SOLAR, SRC), so solar and gen.py read the same frozen bytes, whatever
+the checkout's file holds while the session runs. confine.json records both digests (solar_sha256,
+flat_sha256), and after CMD ROOT/src must still be read-only too.
 
 With --gen, the generation check runs first, as a step of its own (session.sh gen): in a new PID
 namespace, without capabilities, with the session's root read-only and a fresh tmpfs at ROOT/gen
@@ -44,7 +52,7 @@ of the seal's path. CMD then runs with RUNNER, CERTIFY, LEAN, TC, WORK, TMPDIR a
 naming the session's paths, LEAN_PATH set to the snapshot's lib and sys/lib/lean and LEAN_SYSROOT to
 its sys, and LEAN_SRC_PATH and CERTIFY_TRUSTED_ROOTS unset; lean's own toolchain is ROOT/tc, for a
 module the snapshot does not hold. Before CMD, WORK holds toolchain.files and runner.files (the
-lists the session hashed) and confine.json (what it checked). After CMD the four tmpfs must still
+lists the session hashed) and confine.json (what it checked). After CMD those tmpfs must still
 be read-only and the snapshot's copy is checked again in full. Only when CMD exited 0 and every
 check held are WORK's files copied to OUT, a new directory, each created exclusively and
 read-only and checked against its digest; otherwise they go to OUT.failed for diagnosis, OUT is
@@ -54,7 +62,7 @@ The copies are memory: the snapshot, the toolchain's bin and lib/lean and the ru
 
 What the session does not stop: a process of the same user that can ptrace the session's
 processes (the kernel lets it read and write their memory and reach their files through
-/proc/PID/root; the four tmpfs are read-only even there, ROOT/work is not). Run the checks where
+/proc/PID/root; those tmpfs are read-only even there, ROOT/work is not). Run the checks where
 no other process of the user runs.
 """
 
@@ -109,11 +117,13 @@ def parse(argv):
     gen = "--gen" in head
     if gen:
         head.remove("--gen")
-    a = {
-        k: opt(head, f"--{k}")
-        for k in ("seal", "seal-sha", "toolchain", "certify", "certify-sha", "out")
-    }
-    for k in ("seal", "toolchain", "certify", "out"):
+    keys = ["seal", "seal-sha", "toolchain", "certify", "certify-sha", "out"]
+    paths = ["seal", "toolchain", "certify", "out"]
+    if gen:
+        keys += ["solar", "solar-sha", "flat", "flat-sha"]
+        paths += ["solar", "flat"]
+    a = {k: opt(head, f"--{k}") for k in keys}
+    for k in paths:
         a[k] = os.path.realpath(a[k])
     a["gen"] = gen
     return a, cmd
@@ -136,7 +146,9 @@ def outside(a):
         fail(
             f"{COVER} is not a directory of root's (the session mounts its tmpfs there)"
         )
-    for k in ("seal", "toolchain", "certify", "out"):
+    for k in ("seal", "toolchain", "certify", "out", "solar", "flat"):
+        if k not in a:
+            continue
         if a[k] == COVER or a[k].startswith(COVER + "/"):
             fail(f"{a[k]} is under {COVER}, which the session covers")
     cwd = os.getcwd()
@@ -376,9 +388,29 @@ def inside(a, cmd):
         fail(f"the toolchain {a['toolchain']} is not the one toolchain.sha256 records")
     if copy_in(a["certify"], cert) != a["certify-sha"]:
         fail(f"the certify executable is not the one with SHA-256 {a['certify-sha']}")
+    mounts = [sealed, tc, bindir, runner]
+    src, solar, flat = (
+        f"{ROOT}/src",
+        f"{bindir}/solar",
+        f"{ROOT}/src/UniswapV2ERC20.sol",
+    )
+    if a["gen"]:
+        # The compiler and the one source it compiles, frozen: the generation step reads these
+        # copies alone.
+        if copy_in(a["solar"], solar) != a["solar-sha"]:
+            fail(f"the solar executable is not the one with SHA-256 {a['solar-sha']}")
+        tmpfs(src, "erc20_any_src")
+        if copy_in(a["flat"], flat) != a["flat-sha"]:
+            fail(f"the flattened port is not the one with SHA-256 {a['flat-sha']}")
+        os.chmod(src, 0o500)
+        mounts.append(src)
     os.chmod(bindir, 0o500)
-    for d in (sealed, tc, bindir, runner):
+    for d in mounts:
         mount("-o", "remount,bind,ro,nosuid,nodev", d)
+    if a["gen"] and (
+        head_digest(solar) != a["solar-sha"] or head_digest(flat) != a["flat-sha"]
+    ):
+        fail("the session's copies of solar and the flattened port changed")
     env = {
         k: v
         for k, v in os.environ.items()
@@ -398,6 +430,8 @@ def inside(a, cmd):
         LEAN_PATH=f"{sealed}/lib:{sealed}/sys/lib/lean",
         LEAN_SYSROOT=f"{sealed}/sys",
     )
+    if a["gen"]:
+        env.update(SOLAR=solar, SRC=src)
     gen_out = generate(env, runner) if a["gen"] else None
     for d in (work, tmp):
         os.mkdir(d, 0o700)
@@ -434,16 +468,16 @@ def inside(a, cmd):
     }
     if a["gen"]:
         session["gen"] = gen_sha
+        session["solar"] = a["solar"]
+        session["solar_sha256"] = a["solar-sha"]
+        session["flat"] = a["flat"]
+        session["flat_sha256"] = a["flat-sha"]
     pathlib.Path(work, "confine.json").write_text(
         json.dumps(session, indent=1, sort_keys=True) + "\n"
     )
     rc = subprocess.run([*NO_CAPS, *cmd], env=env, check=False).returncode
     bad = [f"the command exited {rc}"] if rc != 0 else []
-    bad += [
-        f"{d} is no longer read-only"
-        for d in (sealed, tc, bindir, runner)
-        if not read_only(d)
-    ]
+    bad += [f"{d} is no longer read-only" for d in mounts if not read_only(d)]
     bad += [f"snapshot: {x}" for x in plan.seal_problems(s, sealed)]
     bad += [
         f"the generation step's {n} changed"
@@ -473,9 +507,10 @@ def inside(a, cmd):
         failed = a["out"] + ".failed"
         fail("; ".join(bad[:10]) + f" (the session's files are in {failed})")
     names = publish(work, parent_fd, os.path.basename(a["out"]))
+    extra = ", solar and the flattened port" if a["gen"] else ""
     print(
-        f"confine: {len(s['files'])} sealed files, {tc_n} toolchain files, {run_n} runner files "
-        f"and the certify executable copied and checked; {len(names)} files to {a['out']}",
+        f"confine: {len(s['files'])} sealed files, {tc_n} toolchain files, {run_n} runner files, "
+        f"the certify executable{extra} copied and checked; {len(names)} files to {a['out']}",
         file=sys.stderr,
     )
 

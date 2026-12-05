@@ -2,13 +2,18 @@
 """Write the any-caller statement of the pinned UniswapV2ERC20.transfer chain into a solidity-lean
 checkout, from the bytes solar emitted in this run.
 
-gen.py LEAN_DIR FRESH_JSON NAME [--check [--statement-out FILE]]
+gen.py LEAN_DIR FRESH_JSON NAME [--flat FILE] [--check [--statement-out FILE]]
+gen.py --options
 
 LEAN_DIR is a solidity-lean checkout at tools/certify/solidity-lean.rev after
 scripts/verify/uniswap_v2_gen.sh, uniswap_v2_transfer_slice.sh and prep.sh ran;
-FRESH_JSON is solar's --emit bin-runtime output for the flattened port with
-Certified/uv2_erc20/options. FLAT_SHA256 (required) is the SHA-256 of the flattened port
-(scripts/verify/uniswap-v2/UniswapV2ERC20.sol) solar compiled for FRESH_JSON. Writes
+FRESH_JSON is solar's --emit bin-runtime output for the flattened port with OPTIONS, which
+Certified/uv2_erc20/options must hold exactly (gen.py --options prints them, one per line), run
+on the file UniswapV2ERC20.sol alone: every contract it names must be of that file. FLAT_SHA256
+(required) is the SHA-256 of the flattened port solar compiled for FRESH_JSON: the bytes of
+--flat FILE, the frozen copy solar read, by default the checkout's
+scripts/verify/uniswap-v2/UniswapV2ERC20.sol. The flattened port must hold no import directive,
+so solar and solc read that one file and nothing else. Writes
 Certified/NAME/{Statement,Proof,Final}.lean and adds the NAME library to the lakefile; with
 --check, writes nothing in the checkout and refuses unless those files and the lakefile already are
 what this run generates; --statement-out then writes the statement module it generated to FILE (a
@@ -20,8 +25,8 @@ The imported AST is bound to the bytes solar compiled: the flattened port must h
 must be the importer's flattening of the stage sources (whose digests the stage manifest records),
 and solidity-lean's importer (scripts/verify/uniswap_v2_sources.py, with the solc that
 scripts/verify/uniswap_v2_gen.sh pins) run again on those bytes must reproduce
-Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read once: the importer
-reads only the private copy of those bytes.
+Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read once, from --flat:
+the importer reads only the private copy of those bytes.
 
 The importer runs from a private directory made in TMPDIR, laid out as the checkout: the whole
 frontend chain (the importer, scripts/solc_ast_to_lean_source.py that it runs and
@@ -59,6 +64,9 @@ IMPORTER = "scripts/verify/uniswap_v2_sources.py"
 FRONTEND = ("scripts/solc_ast_to_lean_source.py", "scripts/harness_cache.py")
 RECIPE = "scripts/verify/uniswap_v2_gen.sh"
 FLAT = "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+# The options solar compiles the flattened port with, which Certified/uv2_erc20/options must hold
+# and the stage export must have run with.
+OPTIONS = ["-Ogas", "--evm-version", "osaka"]
 # What the frontend's environment keeps of python3 -I: the user's site directory, PYTHON variables
 # and the script's directory on the path are off, and so is its solc AST cache (on disk with
 # CONTEST_CACHE_DIR).
@@ -211,12 +219,16 @@ def bind_imported_ast(root, flat, stage_src):
 
 
 def main():
+    if sys.argv[1:] == ["--options"]:
+        print("\n".join(OPTIONS))
+        return
     ap = argparse.ArgumentParser(prog="gen.py")
     ap.add_argument("lean_dir")
     ap.add_argument("fresh_json")
     ap.add_argument("name")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--statement-out")
+    ap.add_argument("--flat")
     a = ap.parse_args()
     if a.statement_out and not a.check:
         fail("--statement-out needs --check")
@@ -228,18 +240,23 @@ def main():
     flat_sha = os.environ.get("FLAT_SHA256", "")
     if not re.fullmatch(r"[0-9a-f]{64}", flat_sha):
         fail("FLAT_SHA256 must be the SHA-256 of the flattened port solar compiled")
+    keys = list(fresh["contracts"])
+    if not keys or any(not k.startswith("UniswapV2ERC20.sol:") for k in keys):
+        fail("the emit is not of UniswapV2ERC20.sol alone: " + ", ".join(keys))
     hexs = [
         v["bin-runtime"]
         for k, v in fresh["contracts"].items()
-        if k.endswith(":UniswapV2ERC20")
+        if k == "UniswapV2ERC20.sol:UniswapV2ERC20"
     ]
     if len(hexs) != 1:
         fail("expected exactly one UniswapV2ERC20 in the emit")
     runtime = bytes.fromhex(hexs[0])
-    flat_path = root / FLAT
+    flat_path = pathlib.Path(a.flat) if a.flat else root / FLAT
     flat = flat_path.read_bytes()
     if sha256(flat) != flat_sha:
-        fail(f"{flat_path.relative_to(root)} is not the flattened port solar compiled")
+        fail(f"{flat_path} is not the flattened port solar compiled")
+    if re.search(rb"\bimport\b", flat):
+        fail(f"{flat_path} holds an import directive: solar would read another file")
     gen = root / "Certified/uv2_erc20/gen/UniswapV2ERC20"
     manifest = json.loads((gen / "manifest.json").read_text())
     if bytes.fromhex(manifest["bytecode"]) != runtime:
@@ -274,6 +291,8 @@ def main():
         fail("no compiler in the stage manifest")
     compiler = compiler.group(1)
     opts = (root / "Certified/uv2_erc20/options").read_text().split()
+    if opts != OPTIONS:
+        fail(f"Certified/uv2_erc20/options is not {' '.join(OPTIONS)}")
     args = manifest["arguments"]
     if args[: len(opts)] != opts:
         fail("the stage export did not run with Certified/uv2_erc20/options")

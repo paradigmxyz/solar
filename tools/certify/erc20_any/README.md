@@ -11,9 +11,12 @@ specification.
 1. `prep.sh LEAN_DIR SOLAR_BIN TOOLS_DIR OUT` regenerates the candidate-dependent inputs (the stage
    export, the gas certificate, the backend stage proofs of transfer and the bytes certificates)
    from one pinned compiler, and records every input file's digest.
-2. `run.sh LEAN_DIR SOLAR_STAGES_BIN OUT` builds solidity-lean's certify executable, emits the
-   flattened port's runtime bytes with `Certified/uv2_erc20/options`, writes
-   `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py` and builds them. It then seals
+2. `run.sh LEAN_DIR SOLAR_STAGES_BIN OUT` builds solidity-lean's certify executable, freezes the
+   flattened port once into a private read-only copy whose digest is the run's, emits that copy's
+   runtime bytes with `gen.py --options` (`-Ogas --evm-version osaka`, which
+   `Certified/uv2_erc20/options` must equal) from the copy's directory with an empty environment,
+   writes `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py --flat` on the same copy
+   and builds them. It then seals
    the build (`plan.py seal`): the import closure of `erc20_any.Final`, as the build resolved it,
    is copied with each module's `.olean`, `.olean.private`, `.olean.server`, `.ilean`, `.ir` and
    `.ir.sig` into `OUT/snapshot` (the toolchain's modules under `sys/lib/lean`, the rest under
@@ -36,18 +39,24 @@ specification.
    the session publishes its files (to `OUT/session`) only if the command exited 0 and all of that
    held. The copies are memory: the snapshot, the toolchain's `bin` and `lib/lean` and the runner.
 
-   In the session, `confine.py --gen` first runs `gen.py --check` as a step of its own
-   (`session.sh gen`): in a new PID namespace, without capabilities, with the session's root
-   read-only and a fresh tmpfs its only writable place. It accepts the checkout's generated
-   modules as this run's and writes the statement it generated; every process it started dies
-   with its namespace, and exactly its outputs (the emit, the statement, its log, time and step
-   line) are copied into the work directory, with their digests in `confine.json`, which must
-   still hold after the run (the steps file need only still begin with its line). It runs the
-   importer, the frontend it runs (`scripts/solc_ast_to_lean_source.py` and the
-   `scripts/harness_cache.py` it loads) and the solc recipe only with the SHA-256 `gen.pins`
-   records for each, from a private copy in `TMPDIR` of the bytes it checked (the stage sources,
-   the flattened port and solc among them), with no `PYTHON` or `CONTEST_` variable of the caller
-   and the frontend's solc AST cache off, so solc parses the copied port every time.
+   With `--gen` the session also copies the pinned solar executable and the frozen port onto its own
+   read-only tmpfs (checked against `--solar-sha` and `--flat-sha`, and again once read-only, with
+   both digests in `confine.json`), and first runs the generation as a step of its own (`session.sh
+   gen`): in a new PID namespace, without capabilities, with the session's root read-only and a
+   fresh tmpfs its only writable place. There the session's solar compiles the session's copy of the
+   port alone, from its directory, with an empty environment, and `gen.py --check --flat` on that
+   same copy accepts the checkout's generated modules as this run's and writes the statement it
+   generated, so the bytes, the imported AST and the statement all come from one frozen source
+   whatever the checkout's file holds meanwhile (`plan.py write` also requires the checkout's file
+   and the solar it records to have the session's digests); every process it started dies with its
+   namespace, and exactly its outputs (the emit, the statement, its log, time and step line) are
+   copied into the work directory, with their digests in `confine.json`, which must still hold after
+   the run (the steps file need only still begin with its line). It runs the importer, the frontend
+   it runs (`scripts/solc_ast_to_lean_source.py` and the `scripts/harness_cache.py` it loads) and
+   the solc recipe only with the SHA-256 `gen.pins` records for each, from a private copy in
+   `TMPDIR` of the bytes it checked (the stage sources, the flattened port and solc among them),
+   with no `PYTHON` or `CONTEST_` variable of the caller and the frontend's solc AST cache off, so
+   solc parses the copied port every time.
    Then (`session.sh run`) `plan.py preflight` refuses, before any `lean` process, a snapshot whose
    `sys` tree, on Lean's search path, is not the recorded toolchain's (every file under
    `sys/lib/lean` with the toolchain's digest at the same path, and each module with exactly the
@@ -56,7 +65,10 @@ specification.
    - `certify check-final` reads the snapshot's modules as data (no code of theirs runs);
    - the binding (`plan.py bind`) is a `lean` process that imports Lean alone and reads the
      checked environment from the snapshot as data (`loadExts := false`), so no initializer, macro,
-     elaborator or attribute of the snapshot's modules runs or is in scope. It checks that
+     elaborator or attribute of the snapshot's modules runs or is in scope. It refuses unless the
+     statement module's sealed `.olean` was built with exactly the imports of the statement
+     `gen.py --check` generated (the module header's list, compared with that text's imports as
+     Lean parses them, flags included). It checks that
      `Final.final` is a theorem of `Final.Statement` and that the claim, the statement's last
      conjunct, is exactly `SolidCore.Verify.Generic.Expected` applied to `src`, `specAny` or
      `specScoped` and `runtimeBytes`. Then, for the whole of `Final.Statement`, every conjunct,

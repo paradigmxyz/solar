@@ -488,6 +488,8 @@ class NegEndToEndTest(unittest.TestCase):
             tc=tc,
             certify=tools["certify"],
             root=str(self.snapshot),
+            solar=tools["solar"],
+            flat=self.lean / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol",
         )
         r = test_gen.gen(self.lean, emit, "erc20_any", "--check")
         self.assertEqual(r.returncode, 0, r.stderr)

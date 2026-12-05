@@ -5,6 +5,7 @@ python3 -m unittest discover -s tools/certify/erc20_any -p 'test_*.py'
 """
 
 import errno
+import hashlib
 import json
 import mmap
 import os
@@ -64,6 +65,12 @@ class ConfineTest(unittest.TestCase):
         self.runner = make_runner(self.tmp, self.tc)
         self.certify = self.tmp / "certify"
         self.certify.write_bytes(b"certify")
+        self.solar = self.tmp / "solar"
+        self.solar.write_text("#!/bin/sh\necho solar\n")
+        os.chmod(self.solar, 0o755)
+        self.flat = self.tmp / "port" / "UniswapV2ERC20.sol"
+        self.flat.parent.mkdir()
+        self.flat.write_bytes(b"contract A {}\n")
         self.p = self.tmp / "p"
         self.a = self.p / "a"
         self.seal(self.a, b"A")
@@ -327,9 +334,53 @@ class ConfineTest(unittest.TestCase):
         r = self.confine(self.a / "s2", "true", env={"ERC20_ANY_CONFINED": "1"})
         self.assertIn("already in a session", r.stderr)
 
-    def gen(self, out, extra="", cmd='touch "$SYNC/ran"'):
+    def gen(self, out, extra="", cmd='touch "$SYNC/ran"', **over):
         (self.runner / "erc20_any" / "session.sh").write_text(FAKE_GEN)
-        return self.confine(out, cmd, env={"GEN_EXTRA": extra}, gen=True)
+        a = {
+            "solar": self.solar,
+            "solar_sha": sha_of(self.solar),
+            "flat": self.flat,
+            "flat_sha": sha_of(self.flat),
+        }
+        a.update(over)
+        env = {"GEN_EXTRA": extra, "OUTSIDE_FLAT": str(self.flat)}
+        return self.confine(out, cmd, env=env, gen=True, **a)
+
+    def test_the_generation_step_compiles_sealed_copies_of_solar_and_the_port(self):
+        # The step sees SOLAR and SRC, the session's read-only copies: a write to the port outside
+        # during the step does not reach the copy, and neither copy can be written.
+        extra = (
+            'echo "contract B {}" > "$OUTSIDE_FLAT"; '
+            '{ cat "$SRC/UniswapV2ERC20.sol"; "$SOLAR"; echo "$SOLAR $SRC"; } > "$WORK/fresh.json"; '
+            'chmod u+w "$SRC/UniswapV2ERC20.sol" "$SOLAR" 2>> "$WORK/gen_check.log"; true'
+        )
+        r = self.gen(self.a / "session", extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.a / "session"
+        seen = (out / "fresh.json").read_text().splitlines()
+        self.assertEqual(seen[:2], ["contract A {}", "solar"])
+        self.assertEqual(seen[2], f"{plan.ROOT}/bin/solar {plan.ROOT}/src")
+        log = (out / "gen_check.log").read_text()
+        self.assertEqual(log.count("Read-only file system"), 2, log)
+        s = json.loads((out / "confine.json").read_text())
+        self.assertEqual(s["solar_sha256"], sha_of(self.solar))
+        self.assertEqual(
+            s["flat_sha256"], hashlib.sha256(b"contract A {}\n").hexdigest()
+        )
+
+    def test_a_generation_step_without_or_with_other_solar_or_port_is_refused(self):
+        for why, over, msg in [
+            ("solar", {"solar_sha": "0" * 64}, "the solar executable is not the one"),
+            ("flat", {"flat_sha": "0" * 64}, "the flattened port is not the one"),
+        ]:
+            with self.subTest(why):
+                r = self.gen(self.a / f"s-{why}", **over)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(msg, r.stderr)
+                self.assertFalse((self.sync / "ran").exists())
+        r = self.confine(self.a / "s-none", "true", gen=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--solar", r.stderr)
 
     def test_the_generation_step_runs_first_and_its_outputs_alone_reach_work(self):
         cmd = 'ls "$WORK" > "$WORK/listing"; cat "$WORK/Statement.lean" > "$WORK/seen"'
