@@ -1,10 +1,19 @@
 //! Small helpers every module shares: digests, file reads and writes with context.
 
 use crate::{Error, Result};
+use nix::{
+    errno::Errno,
+    fcntl::{AtFlags, OFlag, open, openat, renameat},
+    sys::stat::{Mode, fstatat},
+    unistd::{UnlinkatFlags, unlinkat},
+};
 use sha2::{Digest, Sha256};
 use solar_certify_schema::Sha256 as Sha256Hex;
 use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
     io::Write,
+    os::{fd::OwnedFd, unix::fs::PermissionsExt},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -45,36 +54,65 @@ pub fn read_to_string(path: &Path) -> Result<String> {
 /// symbolic link at `path` is replaced, never followed, so a checkout that plants one where the
 /// driver writes cannot point the write at another file. A regular file it replaces passes on its
 /// permissions, as writing it in place would keep them.
+///
+/// The new file is made, filled and renamed relative to one open handle on the parent directory,
+/// so all three act in the same directory. A temporary name another file already holds is left
+/// alone for the next one, and only the file this call created is removed when the write fails.
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
     std::fs::create_dir_all(parent)
         .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = parent.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(contents.as_ref())?;
-            match path.symlink_metadata() {
-                Ok(m) if m.is_file() => f.set_permissions(m.permissions()),
-                _ => Ok(()),
-            }
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
+    let Some(name) = path.file_name() else {
+        return Err(Error::refused(format!("{} names no file to write", path.display())));
+    };
+    let fail = |e: std::io::Error| Error::io(format!("writing {}", path.display()), e);
+    let flags = OFlag::O_DIRECTORY | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    let dir = open(parent, flags, Mode::empty()).map_err(|e| fail(e.into()))?;
+    let (tmp, file) = create_temp(&dir, name).map_err(fail)?;
+    // NOTE: from here the temporary file is this call's own, the only file a failure removes.
+    let written = fill(file, &dir, name, contents.as_ref())
+        .and_then(|()| renameat(&dir, tmp.as_os_str(), &dir, name).map_err(Into::into));
     written.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        Error::io(format!("writing {}", path.display()), e)
+        let _ = unlinkat(&dir, tmp.as_os_str(), UnlinkatFlags::NoRemoveDir);
+        fail(e)
     })
+}
+
+/// Creates a temporary file for `name` in `dir` exclusively; a name another file holds is left
+/// alone and the next one tried.
+fn create_temp(dir: &OwnedFd, name: &OsStr) -> std::io::Result<(OsString, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let flags =
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    for _ in 0..16 {
+        let mut tmp = OsString::from(".");
+        tmp.push(name);
+        tmp.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match openat(dir, tmp.as_os_str(), flags, Mode::from_bits_truncate(0o666)) {
+            Ok(fd) => return Ok((tmp, File::from(fd))),
+            Err(Errno::EEXIST) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every temporary name tried was taken",
+    ))
+}
+
+/// Writes `bytes` to the new file and gives it the permissions of the regular file `name` in
+/// `dir` that it replaces.
+fn fill(mut file: File, dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> std::io::Result<()> {
+    file.write_all(bytes)?;
+    match fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFREG => {
+            file.set_permissions(std::fs::Permissions::from_mode(st.st_mode & 0o7777))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Creates a directory and its parents, naming it on error.
@@ -101,6 +139,25 @@ mod tests {
             keccak256_hex(b""),
             "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
         );
+    }
+
+    /// A temporary name another file holds is never removed: the write leaves every such file as
+    /// it was, whether it then succeeds under a later name or fails.
+    #[test]
+    fn a_taken_temporary_name_keeps_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let taken: Vec<std::path::PathBuf> =
+            (0..20_000).map(|n| dir.path().join(format!(".out.{pid}.{n}.tmp"))).collect();
+        for t in &taken {
+            std::fs::write(t, "keep").unwrap();
+        }
+        let _ = write(&dir.path().join("out"), "new");
+        let lost: Vec<&std::path::PathBuf> = taken
+            .iter()
+            .filter(|t| std::fs::read(t).ok().as_deref() != Some(&b"keep"[..]))
+            .collect();
+        assert!(lost.is_empty(), "the write removed or changed {lost:?}");
     }
 
     /// A link where the driver writes is replaced, and the file it named keeps its bytes.
