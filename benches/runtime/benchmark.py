@@ -2861,7 +2861,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             _color(
                 "Warning: `solc --version` failed. If this is solc-select, run "
-                "`solc-select install 0.8.30 && solc-select use 0.8.30` or pass --solc /path/to/solc.",
+                "`solc-select install 0.8.39 && solc-select use 0.8.39` or pass --solc /path/to/solc.",
                 YELLOW,
             ),
             file=sys.stderr,
