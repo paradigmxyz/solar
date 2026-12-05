@@ -4,10 +4,7 @@
 
 use solar_certify::lake::{IsoLean, LakeLean, LakeSettings, Lean};
 use std::{
-    os::unix::{
-        fs::PermissionsExt,
-        process::{CommandExt, ExitStatusExt},
-    },
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -88,8 +85,7 @@ fn whole_request(run: &Path) -> String {
 /// Writes an executable script.
 fn script(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::write_executable(path, text);
 }
 
 /// A build's Lean process runs in a sandbox of its own (`lean_iso.sh`'s): a stand-in lean that

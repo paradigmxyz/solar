@@ -557,8 +557,7 @@ fn no_run_reaches_the_request_without_the_pinned_solc() {
     };
     let s = Scratch::new(solar);
     let other = s.tmp.path().join("other-solc");
-    std::fs::write(&other, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_executable(&other, "#!/bin/sh\nexit 0\n");
     let mut lines = Vec::new();
     // With SOLC empty the driver looks in the checkout's and the home's caches, both empty here.
     std::fs::create_dir_all(s.tmp.path().join("home")).unwrap();
@@ -596,4 +595,15 @@ bare: certify: error: no solc 0.8.35 at sh (set SOLC to an existing file) (exit 
 another: certify: error: [TMP]/other-solc is not the pinned solc 0.8.35 (exit 1)
 "#]]
     );
+}
+
+/// Writes the executable script `path` through another process (`install`), so that no
+/// descriptor of this one, which a test forking at the same time would inherit, ever holds it open
+/// for writing; one that did would fail its exec with ETXTBSY.
+fn write_executable(path: &Path, text: &str) {
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), text).unwrap();
+    let installed =
+        Command::new("install").args(["-m", "755"]).arg(source.path()).arg(path).status().unwrap();
+    assert!(installed.success(), "install {}", path.display());
 }

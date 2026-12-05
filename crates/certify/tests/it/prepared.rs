@@ -1,7 +1,7 @@
 //! `run --prepare-only` in a scratch checkout whose runs are under `Certified/`, as the pinned
 //! checkout's are: what it leaves in the checkout and how it exits.
 
-use super::{Scratch, git, solar};
+use super::{Scratch, git, solar, write_executable};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
 use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
@@ -30,13 +30,10 @@ impl Scratch {
             std::env::split_paths(&path).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
         let bin = self.tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(
-            bin.join("git"),
-            format!("#!/bin/sh\n{script}\nexec '{}' \"$@\"\n", git.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(
+            &bin.join("git"),
+            &format!("#!/bin/sh\n{script}\nexec '{}' \"$@\"\n", git.display()),
+        );
         let mut paths = vec![bin];
         paths.extend(std::env::split_paths(&path));
         let mut cmd = self.driver();

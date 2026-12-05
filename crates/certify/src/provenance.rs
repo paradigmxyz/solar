@@ -1110,8 +1110,7 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         let tc = t.join("toolchain");
         copy_tree(&fixtures().join("toolchain"), &tc);
         for b in ["lean", "leanchecker"] {
-            put(&tc.join("bin").join(b), b"#!/bin/sh\n");
-            chmod(&tc.join("bin").join(b), 0o755);
+            crate::util::write_executable(&tc.join("bin").join(b), b"#!/bin/sh\n", 0o755);
         }
         let record = |dir: &Path| {
             let list = toolchain_list(dir).unwrap();
@@ -1125,19 +1124,19 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         // A stand-in lake whose `env which lean` names the toolchain's lean through a link.
         std::os::unix::fs::symlink(tc.join("bin/lean"), t.join("lean-link")).unwrap();
         let lake = t.join("lake");
-        put(&lake, format!("#!/bin/sh\necho '{}'\n", t.join("lean-link").display()).as_bytes());
-        chmod(&lake, 0o755);
+        let which = format!("#!/bin/sh\necho '{}'\n", t.join("lean-link").display());
+        crate::util::write_executable(&lake, which, 0o755);
         let receipts = t.join("receipts");
         let rec = record(&tc);
         assert_eq!(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap(), tc);
         assert!(receipts.join("toolchain.computed.files").is_file());
         let mut out = Vec::new();
-        put(&tc.join("bin/lean"), b"#!/bin/sh\necho planted\n");
+        crate::util::write_executable(&tc.join("bin/lean"), b"#!/bin/sh\necho planted\n", 0o755);
         out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
         std::fs::remove_file(tc.join("bin/leanchecker")).unwrap();
         let rec = record(&tc);
         out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
-        put(&lake, b"#!/bin/sh\nexit 1\n");
+        crate::util::write_executable(&lake, b"#!/bin/sh\nexit 1\n", 0o755);
         out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
         let out = out.join("\n").replace(t.to_str().unwrap(), "<tmp>");
         snapbox::assert_data_eq!(

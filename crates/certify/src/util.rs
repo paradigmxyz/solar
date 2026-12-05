@@ -490,6 +490,28 @@ pub fn keccak256_hex(bytes: &[u8]) -> String {
     alloy_primitives::hex::encode(alloy_primitives::keccak256(bytes))
 }
 
+/// Writes the script `path` with mode `mode` through another process (`install`), so that no
+/// descriptor of this one, which a test forking at the same time would inherit, ever holds it open
+/// for writing; one that did would fail its exec with ETXTBSY.
+#[cfg(test)]
+pub(crate) fn write_executable(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
+    use std::io::Write;
+    let mut source = tempfile::NamedTempFile::new().unwrap();
+    source.write_all(text.as_ref()).unwrap();
+    source.flush().unwrap();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let installed = std::process::Command::new("install")
+        .arg("-m")
+        .arg(format!("{mode:o}"))
+        .arg(source.path())
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(installed.success(), "install {}", path.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

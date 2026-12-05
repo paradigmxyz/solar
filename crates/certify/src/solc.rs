@@ -648,8 +648,7 @@ mod tests {
 
     /// Writes `bytes` to `path` with `mode`.
     fn file(path: &Path, bytes: &[u8], mode: u32) {
-        util::write(path, bytes).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        util::write_executable(path, bytes, mode);
     }
 
     #[test]

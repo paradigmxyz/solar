@@ -1458,13 +1458,10 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
 
     /// A sysroot under `dir` whose lake exits with `code`, or has none.
     fn sysroot(dir: &Path, code: Option<i32>) -> IsoLean {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join(format!("sysroot-{code:?}/bin"));
         std::fs::create_dir_all(&bin).unwrap();
         if let Some(code) = code {
-            util::write(&bin.join("lake"), format!("#!/bin/sh\nexit {code}\n")).unwrap();
-            std::fs::set_permissions(bin.join("lake"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            util::write_executable(&bin.join("lake"), format!("#!/bin/sh\nexit {code}\n"), 0o755);
         }
         IsoLean { bin, env: Vec::new() }
     }
@@ -1486,13 +1483,9 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
 
     #[test]
     fn the_checker_is_frozen_outside_the_build() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
-        let exec = |path: &Path, text: String| {
-            util::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let exec = |path: &Path, text: String| util::write_executable(path, text, 0o755);
         let ran = root.join("ran");
         // A stand-in lake: `build certify` makes the package's certify, which writes the replay's
         // receipt; `env PROG ARGS` runs PROG; `exe certify ARGS` the package's certify.
@@ -1678,7 +1671,6 @@ outside: kept
     /// directory.
     #[test]
     fn a_step_gets_the_run_directory_from_its_handle() {
-        use std::os::unix::fs::PermissionsExt;
         if let Err(e) = sandbox::check_userns() {
             eprintln!("skipped: {e}");
             return;
@@ -1694,18 +1686,16 @@ outside: kept
         // file, says it is ready and waits for a go file first; then writes the report, says it is
         // done and, racing, waits for a back file.
         let certify = root.join("certify");
-        util::write(
+        util::write_executable(
             &certify,
             format!(
                 "#!/bin/sh\nd=$(dirname \"$2\"); o=\"$d/out\"\necho \"$2\" >> \"$o/ran\"\n(echo '{{}}' > \"$2\") 2>/dev/null && : > \"$o/overwrote\"\n(: > \"$d/beside\") 2>/dev/null && : > \"$o/beside\"\nif [ -f \"$o/race\" ]; then\n  : > \"$o/ready\"\n  n=0; while [ ! -f \"$o/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\ncp {report} \"$o/lean_report.json\"\n: > \"$o/done\"\nif [ -f \"$o/race\" ]; then\n  n=0; while [ ! -f \"$o/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\n",
                 report = fixture("modules.json").display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&certify, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let lake = root.join("lake");
-        util::write(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n").unwrap();
-        std::fs::set_permissions(&lake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::write_executable(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n", 0o755);
         let req = run::whole_request(&root.join("first"));
         let digest = util::sha256(req.as_bytes());
         let mut lean =
@@ -1819,16 +1809,13 @@ report kept: true
     /// the step runs, and the stale report there, outside the run, is kept.
     #[test]
     fn an_output_directory_link_is_never_followed() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         let ran = root.join("ran");
         let certify = root.join("certify");
-        util::write(&certify, format!("#!/bin/sh\n: > {}\n", ran.display())).unwrap();
-        std::fs::set_permissions(&certify, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::write_executable(&certify, format!("#!/bin/sh\n: > {}\n", ran.display()), 0o755);
         let lake = root.join("lake");
-        util::write(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n").unwrap();
-        std::fs::set_permissions(&lake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        util::write_executable(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n", 0o755);
         let mut lean =
             LakeLean::new(lake, root.clone(), LakeSettings::default(), root.join("lake.log"));
         lean.checker = Some(Checker {
@@ -1901,13 +1888,9 @@ held
     /// sandbox, with its variables, never the plain lake; without the sysroot nothing builds.
     #[test]
     fn the_freeze_builds_through_the_sysroot() {
-        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
-        let exec = |path: &Path, text: String| {
-            util::write(path, text).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let exec = |path: &Path, text: String| util::write_executable(path, text, 0o755);
         let ran = root.join("ran");
         let plain = root.join("lake");
         exec(&plain, format!("#!/bin/sh\necho \"plain lake $*\" >> {}\nexit 1\n", ran.display()));
