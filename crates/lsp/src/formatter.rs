@@ -1,15 +1,16 @@
+use crate::process::{self, ProcessError};
 use glob::{MatchOptions, Pattern, glob_with};
 use normalize_path::NormalizePath;
 use serde::Deserialize;
 use solar_interface::source_map::{FileLoader, SourceMap};
 use std::{
+    future::pending,
     io,
     path::{Path, PathBuf},
-    process::Stdio,
     string::FromUtf8Error,
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, time};
+use tokio::process::Command;
 
 pub(crate) async fn is_ignored(
     forge: &Path,
@@ -92,12 +93,14 @@ async fn resolved_formatter_ignores(
     command
         .args(["config", "--json", "--root"])
         .arg(root)
-        .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = time::timeout(timeout, command.output())
-        .await
-        .map_err(|_| FormatterError::ConfigTimeout)??;
+        .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1");
+    let output =
+        process::output(&mut command, None, true, timeout, pending()).await.map_err(|error| {
+            match error {
+                ProcessError::Io(error) => error.into(),
+                ProcessError::Timeout | ProcessError::Cancelled => FormatterError::ConfigTimeout,
+            }
+        })?;
 
     if !output.status.success() {
         return Err(FormatterError::ConfigFailed {
@@ -129,29 +132,18 @@ pub(crate) async fn run(
     source: &str,
     timeout: Duration,
 ) -> Result<String, FormatterError> {
-    let mut child = Command::new(forge)
+    let mut command = Command::new(forge);
+    command
         .args(["fmt", "--raw", "--root"])
         .arg(root)
         .arg("-")
-        .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut stdin = child.stdin.take().expect("stdin was piped");
-
-    let output = time::timeout(timeout, async {
-        let write = async move {
-            stdin.write_all(source.as_bytes()).await?;
-            stdin.shutdown().await
-        };
-        let wait = child.wait_with_output();
-        let (_, output) = tokio::try_join!(write, wait)?;
-        Ok::<_, io::Error>(output)
-    })
-    .await
-    .map_err(|_| FormatterError::Timeout)??;
+        .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1");
+    let output = process::output(&mut command, Some(source.as_bytes()), true, timeout, pending())
+        .await
+        .map_err(|error| match error {
+            ProcessError::Io(error) => error.into(),
+            ProcessError::Timeout | ProcessError::Cancelled => FormatterError::Timeout,
+        })?;
 
     if !output.status.success() {
         return Err(FormatterError::Failed {
@@ -190,7 +182,7 @@ pub(crate) enum FormatterError {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use crate::test_support::{TestProject, process_exists, within};
+    use crate::test_support::{TestProject, assert_process_stopped, within};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -321,14 +313,17 @@ printf 'contract Formatted {}'
         let forge = write_executable(
             &project,
             "/fake-forge",
-            "#!/bin/sh\nprintf '%s' \"$$\" > \"$0.pid.tmp\"\nmv \"$0.pid.tmp\" \"$0.pid\"\nexec sleep 120\n",
+            "#!/bin/sh\nsleep 120 &\nprintf '%s' \"$!\" > \"$0.descendant\"\n\
+             printf '%s' \"$$\" > \"$0.pid.tmp\"\nmv \"$0.pid.tmp\" \"$0.pid\"\nexec sleep 120\n",
         );
+        let descendant = || project.read_file("/fake-forge.descendant").parse().unwrap();
         let pid_path = project.path("/fake-forge.pid");
 
         let error = run(&forge, project.root(), "", Duration::from_secs(5)).await.unwrap_err();
 
         assert!(matches!(error, FormatterError::Timeout));
         assert_process_stopped(project.read_file("/fake-forge.pid").parse().unwrap()).await;
+        assert_process_stopped(descendant()).await;
 
         fs::remove_file(&pid_path).unwrap();
         let root = project.root().to_path_buf();
@@ -345,6 +340,7 @@ printf 'contract Formatted {}'
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert_process_stopped(pid).await;
+        assert_process_stopped(descendant()).await;
     }
 
     pub(crate) fn write_executable(project: &TestProject, path: &str, contents: &str) -> PathBuf {
@@ -352,15 +348,6 @@ printf 'contract Formatted {}'
         let path = project.path(path);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
-    }
-
-    async fn assert_process_stopped(pid: u32) {
-        within(&format!("process {pid} to stop"), async {
-            while process_exists(pid) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
     }
 
     #[test]
