@@ -14,6 +14,8 @@
 //! and preserves the separate recursive-frame prefix and heap-prefix guards. All decisions use
 //! executable references and are independent of debug metadata.
 
+use std::cell::RefCell;
+
 use super::{
     ArgIdx, Body, CallGraphInfo, DebugFunction, DebugFunctionExit, DeferredConst, DenseBitSet,
     EvmCodegen, EvmMemoryLayout, Function, FunctionId, FxHashMap, FxHashSet, IndexVec, InstKind,
@@ -1636,7 +1638,13 @@ impl<'gcx> EvmCodegen<'gcx> {
     ) {
         self.record_runtime_entry_reachability(call_graph, entry);
         let reachable = &self.runtime_entry_reachability[&entry];
-        if !Self::entry_needs_free_memory(module, call_graph, entry, reachable.iter()) {
+        if !Self::entry_needs_free_memory(
+            module,
+            call_graph,
+            &self.heap_prefix,
+            entry,
+            reachable.iter(),
+        ) {
             return;
         }
 
@@ -1671,10 +1679,13 @@ impl<'gcx> EvmCodegen<'gcx> {
     /// Whether the entry's run can read the slot's initial value, or `functions`, the functions
     /// it reaches, use it through the frame and multi-word return conventions. An observation
     /// that a full-word store to the slot precedes on every path, in its function or before the
-    /// call that reaches it, sees the stored word.
+    /// call that reaches it, sees the stored word. An access addressed from the heap, which starts
+    /// above the slot and whose step back the heap prefix guard keeps at the heap start, does not
+    /// observe it.
     fn entry_needs_free_memory(
         module: &Module,
         call_graph: &CallGraphInfo,
+        heap_prefix: &HeapPrefixOffsets,
         entry: FunctionId,
         mut functions: impl Iterator<Item = FunctionId>,
     ) -> bool {
@@ -1692,7 +1703,25 @@ impl<'gcx> EvmCodegen<'gcx> {
             if !seen.insert(func_id) {
                 continue;
             }
-            let used = Self::initial_free_memory_use(&module.functions[func_id], &mut stores_slot);
+            let func = &module.functions[func_id];
+            let state = RefCell::new((
+                DenseBitSet::new_empty(func.num_values()),
+                HeapPrefixCache::default(),
+            ));
+            let heap_addressed = |value| {
+                let (visiting, memo) = &mut *state.borrow_mut();
+                Self::heap_prefix_reach(
+                    func,
+                    value,
+                    heap_prefix.arguments.get(&func_id),
+                    &heap_prefix.returns,
+                    heap_prefix.projections.get(&func_id),
+                    visiting,
+                    memo,
+                )
+                .is_some_and(|reach| reach.back <= i128::from(EvmMemoryLayout::HEAP_START))
+            };
+            let used = Self::initial_free_memory_use(func, &heap_addressed, &mut stores_slot);
             if used.observes {
                 return true;
             }

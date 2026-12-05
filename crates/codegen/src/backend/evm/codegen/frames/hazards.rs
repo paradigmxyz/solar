@@ -466,20 +466,23 @@ impl<'gcx> EvmCodegen<'gcx> {
     pub(in crate::backend::evm::codegen) fn function_may_observe_free_memory_slot(
         func: &Function,
     ) -> bool {
-        func.instructions()
-            .any(|inst_id| Self::instruction_may_observe_free_memory_slot(func, inst_id))
-            || func.blocks.iter().any(|block| {
-                Self::terminator_may_observe_free_memory_slot(func, block.terminator.as_ref())
-                    && !func.block_stores_fmp_slot(block)
-            })
+        func.instructions().any(|inst_id| {
+            Self::instruction_may_observe_free_memory_slot(func, inst_id, &|_| false)
+        }) || func.blocks.iter().any(|block| {
+            Self::terminator_may_observe_free_memory_slot(func, block.terminator.as_ref(), &|_| {
+                false
+            }) && !func.block_stores_fmp_slot(block)
+        })
     }
 
     /// Returns what a function does with the slot's initial value: whether it observes the slot
     /// before every path to the observation stored a full word, and the functions it calls before
     /// such a store. A call to a function that stores the slot on every path to its return
-    /// counts as a store, per `stores_slot`.
+    /// counts as a store, per `stores_slot`. An access at an address for which `heap_addressed`
+    /// holds lies in the heap, above the slot.
     pub(in crate::backend::evm::codegen) fn initial_free_memory_use(
         func: &Function,
+        heap_addressed: &dyn Fn(ValueId) -> bool,
         stores_slot: &mut dyn FnMut(FunctionId) -> bool,
     ) -> InitialSlotUse {
         let mut used = InitialSlotUse::default();
@@ -499,7 +502,8 @@ impl<'gcx> EvmCodegen<'gcx> {
                 {
                     used.calls.push(callee);
                 }
-                used.observes |= Self::instruction_may_observe_free_memory_slot(func, inst);
+                used.observes |=
+                    Self::instruction_may_observe_free_memory_slot(func, inst, heap_addressed);
             }
             if flow.first_stores[block_id].is_none() {
                 match block.terminator {
@@ -508,6 +512,7 @@ impl<'gcx> EvmCodegen<'gcx> {
                         used.observes |= Self::terminator_may_observe_free_memory_slot(
                             func,
                             terminator.as_ref(),
+                            heap_addressed,
                         );
                     }
                 }
@@ -580,7 +585,11 @@ impl<'gcx> EvmCodegen<'gcx> {
         SlotStoreFlow { cfg, first_stores, stored_in }
     }
 
-    fn instruction_may_observe_free_memory_slot(func: &Function, inst_id: InstId) -> bool {
+    fn instruction_may_observe_free_memory_slot(
+        func: &Function,
+        inst_id: InstId,
+        heap_addressed: &dyn Fn(ValueId) -> bool,
+    ) -> bool {
         // An address that is not a constant overlaps unless the heap it lies in starts above the
         // slot.
         let overlaps = |offset, size| {
@@ -588,10 +597,12 @@ impl<'gcx> EvmCodegen<'gcx> {
                 func.value_u64(offset),
                 func.value_u64(size),
             ) && AliasAnalysis::range_may_overlap_fmp(func, offset, func.value_u64(size))
+                && !heap_addressed(offset)
         };
         let overlaps_const = |offset, size| {
             Self::constant_memory_range_may_overlap_fmp(func.value_u64(offset), Some(size))
                 && AliasAnalysis::range_may_overlap_fmp(func, offset, Some(size))
+                && !heap_addressed(offset)
         };
         match &func.inst(inst_id).kind {
             InstKind::Store(..) if func.is_fmp_slot_store(inst_id) => false,
@@ -627,6 +638,7 @@ impl<'gcx> EvmCodegen<'gcx> {
     fn terminator_may_observe_free_memory_slot(
         func: &Function,
         terminator: Option<&Terminator>,
+        heap_addressed: &dyn Fn(ValueId) -> bool,
     ) -> bool {
         match terminator {
             Some(Terminator::Revert { offset, size } | Terminator::ReturnData { offset, size }) => {
@@ -634,6 +646,7 @@ impl<'gcx> EvmCodegen<'gcx> {
                     func.value_u64(*offset),
                     func.value_u64(*size),
                 ) && AliasAnalysis::range_may_overlap_fmp(func, *offset, func.value_u64(*size))
+                    && !heap_addressed(*offset)
             }
             _ => false,
         }
