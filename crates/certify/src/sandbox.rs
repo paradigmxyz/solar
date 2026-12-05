@@ -785,7 +785,7 @@ pub fn sandboxed(cmd: &mut Command, cfg: &SandboxConfig) -> Result<()> {
 pub fn spawn(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
     check_userns()?;
     sandboxed(cmd, cfg)?;
-    cmd.spawn().map_err(|e| {
+    crate::util::retry_busy(|| cmd.spawn()).map_err(|e| {
         Error::refused(format!(
             "cannot start {} in the sandbox: {e}",
             cmd.get_program().to_string_lossy()

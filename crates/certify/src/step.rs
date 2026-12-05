@@ -251,7 +251,8 @@ fn run_in(
             }
             sandbox::spawn(cmd, &cfg)?
         }
-        None => cmd.spawn().map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?,
+        None => util::retry_busy(|| cmd.spawn())
+            .map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?,
     };
     let admission = match (cgroup, &step.admission) {
         (Some(cg), Some(_)) => Some(cg.admission(roots, &step.unit, child.id())),

@@ -1898,10 +1898,7 @@ dir/inv.json: dir
 
 /// Writes the shell script `text` at `path`, executable.
 fn script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    util::write_executable(path, format!("#!/bin/sh\n{text}"), 0o755);
 }
 
 /// A checker that writes `text` as its report and exits `exit`.

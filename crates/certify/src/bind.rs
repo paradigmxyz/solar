@@ -999,11 +999,9 @@ pub fn package_view(wp_dir: &Path, view: &Path) -> Result<PathBuf> {
 /// is `<root>/bin/lean`, an executable file.
 fn lean_toolchain(lake: &Path, dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let out = Command::new(lake)
-        .args(["env", "which", "lean"])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut cmd = Command::new(lake);
+    cmd.args(["env", "which", "lean"]).current_dir(dir).stdin(std::process::Stdio::null());
+    let out = util::retry_busy(|| cmd.output())
         .map_err(|e| Error::io(format!("running {} env which lean", lake.display()), e))?;
     let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || named.is_empty() {

@@ -512,6 +512,22 @@ pub(crate) fn write_executable(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
     assert!(installed.success(), "install {}", path.display());
 }
 
+/// Runs `start` again, up to 20 times 10 ms apart, while it fails with `ETXTBSY`: a file this
+/// process has just written stays busy for an instant while a child another thread forked still
+/// holds the writing descriptor, until that child executes or exits.
+pub fn retry_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match start() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
