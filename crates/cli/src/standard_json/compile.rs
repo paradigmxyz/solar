@@ -17,6 +17,7 @@ use crate::{
         make_ethdebug_program,
     },
 };
+use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
 use rayon::prelude::*;
 use serde_json::json;
 use solar_codegen::{ContractArtifact, ContractSelection, ImmutableReference, RuntimeDataFn};
@@ -235,6 +236,68 @@ fn apply_debug_settings(dcx: &DiagCtxt, opts: &mut CompileOpts, debug: &DebugSet
     }
 }
 
+/// Applies `settings.solar.flags`. Only `--optimize` and `--optimize-runs` are accepted: they
+/// change output and have no native setting except `settings.optimizer`, which conflicts with
+/// them. Other flags have a native setting or do not change output.
+fn apply_stable_flags(
+    dcx: &DiagCtxt,
+    opts: &mut CompileOpts,
+    flags: &[String],
+    has_optimizer: bool,
+) {
+    if flags.is_empty() {
+        return;
+    }
+    if flags.iter().any(String::is_empty) {
+        dcx.err("invalid `settings.solar.flags`: empty flag").emit();
+        return;
+    }
+    let mut command = CompileOpts::command().disable_help_flag(true).disable_version_flag(true);
+    let args = std::iter::once(String::new()).chain(flags.iter().map(|f| format!("--{f}")));
+    let parsed = command.try_get_matches_from_mut(args).and_then(|matches| {
+        CompileOpts::from_arg_matches(&matches).map(|parsed| (matches, parsed))
+    });
+    let (matches, parsed) = match parsed {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            dcx.err(format!("invalid `settings.solar.flags`: {}", first_line(&e))).emit();
+            return;
+        }
+    };
+    let is_set = |id| matches.value_source(id) == Some(ValueSource::CommandLine);
+    for arg in command.get_arguments() {
+        let id = arg.get_id().as_str();
+        let optimizer_flag = matches!(id, "optimization" | "optimizer_runs");
+        if !is_set(id) || (optimizer_flag && !has_optimizer) {
+            continue;
+        }
+        let problem = match id {
+            "optimization" | "optimizer_runs" => "conflicts with `settings.optimizer`",
+            "evm_version" => "is not accepted, use `settings.evmVersion`",
+            "stop_after" => "is not accepted, use `settings.stopAfter`",
+            "revert_strings" => "is not accepted, use `settings.debug.revertStrings`",
+            "libraries" => "is not accepted, use `settings.libraries`",
+            "language" => "is not accepted, use `language`",
+            "emit" => "is not accepted, use `settings.outputSelection`",
+            _ => "is not accepted, only `--optimize` and `--optimize-runs` are",
+        };
+        let long = arg.get_long().unwrap_or(id);
+        dcx.err(format!("invalid `settings.solar.flags`: `--{long}` {problem}")).emit();
+    }
+    if is_set("optimization") {
+        opts.optimization = parsed.optimization;
+    }
+    if is_set("optimizer_runs") {
+        opts.optimizer_runs = parsed.optimizer_runs;
+    }
+}
+
+/// Returns the first line of a clap error, without its `error:` prefix.
+fn first_line(e: &clap::Error) -> String {
+    let message = e.to_string();
+    message.lines().next().unwrap_or_default().trim_start_matches("error:").trim().to_string()
+}
+
 fn compile(
     input: CompilerInput<'_>,
     opts: &mut CompileOpts,
@@ -286,16 +349,23 @@ fn compile(
     // Like solc, Standard JSON takes the settings that change its output only from its input, so
     // that the input and the compiler version determine the output: the command line's
     // `--evm-version`, `--stop-after`, `--revert-strings` and `-Z` flags that change output do not
-    // apply, and `settings.solar.unstable` replaces the latter.
+    // apply, and `settings.solar.flags` and `settings.solar.unstable` replace the latter.
     opts.evm_version = EvmVersion::default();
     opts.stop_after = None;
     opts.revert_strings = RevertStrings::Default;
+    let (optimizer_enabled, optimizer_runs) = optimizer_settings(optimizer.as_ref());
+    // Treat lower run counts as size optimization.
+    opts.optimization = if optimizer_enabled {
+        if optimizer_runs >= 200 { OptimizationMode::Gas } else { OptimizationMode::Size }
+    } else {
+        OptimizationMode::None
+    };
+    opts.optimizer_runs = optimizer_enabled.then_some(optimizer_runs);
+    apply_stable_flags(&dcx, opts, &solar.flags, optimizer.is_some());
     match UnstableOpts::try_parse_flags(&solar.unstable) {
         Ok(unstable) => opts.unstable.set_output_options(unstable),
         Err(e) => {
-            let message = e.to_string();
-            let message = message.lines().next().unwrap_or_default().trim_start_matches("error:");
-            dcx.err(format!("invalid `settings.solar.unstable`: {}", message.trim())).emit();
+            dcx.err(format!("invalid `settings.solar.unstable`: {}", first_line(&e))).emit();
         }
     }
     if let Some(version) = evm_version.as_deref() {
@@ -328,15 +398,6 @@ fn compile(
     if dcx.has_errors().is_err() {
         return write_empty_standard_json_output(source_map, opts, diagnostics, out);
     }
-
-    let (optimizer_enabled, optimizer_runs) = optimizer_settings(optimizer.as_ref());
-    // Treat lower run counts as size optimization.
-    opts.optimization = if optimizer_enabled {
-        if optimizer_runs >= 200 { OptimizationMode::Gas } else { OptimizationMode::Size }
-    } else {
-        OptimizationMode::None
-    };
-    opts.optimizer_runs = optimizer_enabled.then_some(optimizer_runs);
 
     opts.libraries = Vec::with_capacity(libraries.len());
     for (source, libraries) in &libraries.0 {
@@ -473,8 +534,11 @@ fn compile(
                 let compilation = compilation_requested.then(|| {
                     // Metadata settings and `settings.solar` affect the CBOR trailer
                     // independently of the code-generation options stored in the session.
-                    let metadata_identity =
-                        alloy_primitives::keccak256(format!("{metadata:?}{:?}", solar.unstable));
+                    let mut identity = format!("{metadata:?}{:?}", solar.unstable);
+                    if !solar.flags.is_empty() {
+                        identity += &format!("{:?}", solar.flags);
+                    }
+                    let metadata_identity = alloy_primitives::keccak256(identity);
                     make_ethdebug_compilation(gcx, Some(metadata_identity))
                 });
                 let compilation_id = compilation.as_ref().map(EthdebugCompilation::id);
