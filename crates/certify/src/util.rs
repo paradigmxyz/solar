@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, open, openat, renameat},
-    sys::stat::{Mode, fstatat, mkdirat},
+    sys::stat::{Mode, fstat, fstatat, mkdirat, stat},
     unistd::{UnlinkatFlags, unlinkat},
 };
 use sha2::{Digest, Sha256};
@@ -13,7 +13,10 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::Write,
-    os::{fd::OwnedFd, unix::fs::PermissionsExt},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::PermissionsExt,
+    },
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -115,10 +118,57 @@ fn fill(mut file: File, dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> std::io::R
     }
 }
 
-/// The directory `rel` under `root`, made where it is missing. Each component of `rel` must be a
-/// plain name, and is opened relative to the one before it without following a symbolic link,
-/// so a checkout that links any of them elsewhere cannot point a write below it outside `root`.
-pub fn confined_dir(root: &Path, rel: &Path) -> Result<PathBuf> {
+/// A directory the driver holds open, written through its handle rather than its name.
+///
+/// [Self::path] names the open handle itself, through `/proc/PID/fd/FD`: the kernel resolves it
+/// to the directory that was opened, wherever it is now, never by the name it was opened under.
+/// A checkout that renames the directory, or puts a symbolic link where it was, after it was
+/// opened cannot point a write below it elsewhere. The name stays the driver's process's, so a
+/// child the driver starts resolves it to the same directory while the driver waits for it, and
+/// fails to resolve it when it cannot see the driver's processes.
+#[derive(Debug)]
+pub struct HeldDir {
+    /// Open for as long as the path names it.
+    _fd: OwnedFd,
+    path: PathBuf,
+    shown: PathBuf,
+}
+
+impl HeldDir {
+    /// The path that names the open directory.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The name the directory was opened under, for people.
+    pub fn shown(&self) -> &Path {
+        &self.shown
+    }
+
+    /// Holds the open directory `fd`, opened as `shown`; refuses when `/proc` does not name it.
+    fn new(fd: OwnedFd, shown: PathBuf) -> Result<Self> {
+        let path = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd()));
+        let held =
+            fstat(&fd).map_err(|e| Error::io(format!("opening {}", shown.display()), e.into()))?;
+        match stat(&path) {
+            Ok(st) if (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino) => {
+                Ok(Self { _fd: fd, path, shown })
+            }
+            _ => Err(Error::refused(format!(
+                "{} names no open directory, so {} cannot be written through its handle",
+                path.display(),
+                shown.display()
+            ))),
+        }
+    }
+}
+
+/// The directory `rel` under `root`, made where it is missing, held open. Each component of
+/// `rel` must be a plain name, and is opened relative to the one before it without following a
+/// symbolic link, so a checkout that links any of them elsewhere cannot point a write below it
+/// outside `root`; every write below it then goes through the open directory ([HeldDir]), so
+/// one that moves or links it afterwards cannot either.
+pub fn confined_dir(root: &Path, rel: &Path) -> Result<HeldDir> {
     let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
     let open_root = OFlag::O_DIRECTORY | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
     let mut dir = open(root, open_root, Mode::empty())
@@ -148,7 +198,7 @@ pub fn confined_dir(root: &Path, rel: &Path) -> Result<PathBuf> {
             e => Error::io(format!("opening {}", at.display()), e.into()),
         })?;
     }
-    Ok(at)
+    HeldDir::new(dir, at)
 }
 
 /// Creates a directory and its parents, naming it on error.
@@ -223,8 +273,39 @@ up/../linked is not a plain relative path under <tmp>/root
 /abs is not a plain relative path under <tmp>/root"
         );
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        assert_eq!(confined_dir(&root, Path::new("a/b")).unwrap(), root.join("a/b"));
+        assert_eq!(confined_dir(&root, Path::new("a/b")).unwrap().shown(), root.join("a/b"));
         assert!(root.join("a/b").is_dir());
+    }
+
+    /// A held directory moved after it was opened, with a link to another directory put where it
+    /// was, still takes every write below it, its own and a child's, and the link's target gets
+    /// none.
+    #[test]
+    fn a_moved_and_linked_run_directory_keeps_its_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmp.path().canonicalize().unwrap();
+        let (root, outside) = (tmp.join("root"), tmp.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let held = confined_dir(&root, Path::new("up/run")).unwrap();
+        let dir = held.path();
+        std::fs::rename(root.join("up/run"), root.join("up/moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("up/run")).unwrap();
+        write(&dir.join("solc_ast.json"), "ast").unwrap();
+        write(&dir.join("stages/C/manifest.json"), "stages").unwrap();
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo child > \"$1/child\"", "sh"])
+            .arg(dir)
+            .status()
+            .unwrap();
+        assert!(child.success());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        let moved = root.join("up/moved");
+        let read = |f: &str| std::fs::read_to_string(moved.join(f)).unwrap();
+        assert_eq!(
+            [read("solc_ast.json"), read("stages/C/manifest.json"), read("child")],
+            ["ast", "stages", "child\n"]
+        );
     }
 
     /// A link where the driver writes is replaced, and the file it named keeps its bytes.

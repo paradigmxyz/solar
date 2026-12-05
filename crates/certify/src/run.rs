@@ -348,7 +348,8 @@ pub struct Export {
 
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
 /// `options`, picks the contract, exports its stages and facts into the run's directory `run`
-/// (relative to `root`) under the namespace its `shape.json` names ([`export_namespace`]), refuses
+/// (relative to `root`, and held open at `dir`, through which every file of the run is read and
+/// written) under the namespace its `shape.json` names ([`export_namespace`]), refuses
 /// when the export flags change the bytecode or when it is not the
 /// pin `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
 /// and the bytecode. `stderr` gets solar's diagnostics and the detail of a refusal.
@@ -357,13 +358,13 @@ pub fn compile_and_export(
     solar: &Solar,
     root: &Path,
     run: &str,
+    dir: &Path,
     source: &str,
     contract: Option<&str>,
     options: &[String],
     layout: &Layout,
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
-    let dir = root.join(run);
     let plain = solar.compile(root, source, options, &[])?;
     if plain.status != 0 {
         let _ = stderr.write_all(plain.stderr.as_bytes());
@@ -393,7 +394,7 @@ pub fn compile_and_export(
     // it is written only once the export left the bytecode as it is.
     let pinned = dir.join("bytecode.hex").exists();
     if pinned {
-        check_pin(&dir, run, &bytecode)?;
+        check_pin(dir, run, &bytecode)?;
     }
 
     for d in [&layout.stages_dir, &layout.facts_dir] {
@@ -403,9 +404,11 @@ pub fn compile_and_export(
                 .map_err(|e| Error::io(format!("removing {}", p.display()), e))?;
         }
     }
+    // NOTE: solar writes the stages and facts through the held directory's path, never through
+    // the run's name, which the checkout may have moved or linked elsewhere since it was opened.
     let mut flags = vec![
-        format!("-Zemit-lean-stages={run}/{}", layout.stages_dir),
-        format!("-Zemit-certify-facts={run}/{}", layout.facts_dir),
+        format!("-Zemit-lean-stages={}", dir.join(&layout.stages_dir).display()),
+        format!("-Zemit-certify-facts={}", dir.join(&layout.facts_dir).display()),
     ];
     if let Some(prefix) = export_namespace(&dir.join("shape.json"), run, &contract)? {
         flags.push(format!("-Zlean-stages-namespace={prefix}"));
@@ -439,10 +442,15 @@ pub fn compile_and_export(
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
     if !pinned {
-        check_pin(&dir, run, &bytecode)?;
+        check_pin(dir, run, &bytecode)?;
     }
 
-    let source_bytes = util::read(&root.join(source))?;
+    // The source the manifest must hash to is the run's own copy, read through the held directory:
+    // a compile that read another file under the source's name does not match it.
+    let source_bytes = match source.strip_prefix(run).and_then(|s| s.strip_prefix('/')) {
+        Some(in_run) => util::read(&dir.join(in_run))?,
+        None => util::read(&root.join(source))?,
+    };
     let manifest_rel = layout.stage_manifest(&contract);
     let manifest_path = dir.join(&manifest_rel);
     if !manifest_path.is_file() {

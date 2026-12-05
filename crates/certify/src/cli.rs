@@ -493,9 +493,11 @@ pub fn run_prepare(
     let lean_dir = co.dir.clone();
     let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
     // NOTE: the run directory is confined to the checkout before anything is written to it, the
-    // source copy first: none of its components may be a symbolic link, so no write below it
-    // lands outside the checkout.
-    let dir = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
+    // source copy first: none of its components may be a symbolic link, and it stays open, so
+    // every read and write of the run, the driver's and its children's, goes through the directory
+    // that was checked and none lands outside the checkout when it is moved or linked afterwards.
+    let held = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
+    let dir = held.path();
     let source_rel = format!("{run_rel}/{name}.sol");
     let source = dir.join(format!("{name}.sol"));
     let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
@@ -559,6 +561,7 @@ pub fn run_prepare(
         &Solar { path: solar_path.clone() },
         &lean_dir,
         &run_rel,
+        dir,
         &source_rel,
         args.contract.as_deref(),
         &options,
@@ -630,7 +633,7 @@ pub fn run_prepare(
         path: "solc_ast.json".into(),
         sha256: util::sha256_file(&out_path)?,
     });
-    let (request_path, _) = run::write_request(&dir, &layout, &request)?;
+    let (request_path, _) = run::write_request(dir, &layout, &request)?;
     let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
@@ -741,7 +744,7 @@ pub fn run_prepare(
             let table = crate::negatives::Table::load(&table_path)?;
             let stages_dir = dir.join(layout.stage_manifest(&export.contract));
             let stages_dir = stages_dir.parent().expect("a file has a parent");
-            let mutants = guard::write_mutants(&dir, stages_dir, &export, &request, &table)?;
+            let mutants = guard::write_mutants(dir, stages_dir, &export, &request, &table)?;
             let controls = guard::run_controls(&mut lean, &mutants, &prefix);
             for c in &controls {
                 let _ = writeln!(out, "{}", c.line());
@@ -802,7 +805,7 @@ pub fn run_prepare(
         admission: step::admissions(&admission_dir)?,
         receipts,
     };
-    run::finish(&dir, &layout, &export, record, verdict.clone(), finish)?;
+    run::finish(dir, &layout, &export, record, verdict.clone(), finish)?;
     let _ = writeln!(out, "{}", verdict.line);
     Ok(verdict.exit)
 }
