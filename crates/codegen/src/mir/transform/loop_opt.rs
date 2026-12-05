@@ -218,6 +218,10 @@ impl Scratch {
 /// Maximum number of instructions hoisted from one loop.
 const MAX_LICM_HOISTED_INSTS: usize = 8;
 
+/// Maximum number of loops of one function that get a guard. Each insertion changes the CFG, and
+/// the analyses are rebuilt over the whole function before the next loop.
+const MAX_GUARDED_LOOPS: usize = 8;
+
 /// How [`LoopOptimizer::apply_licm`] treats the loop's entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GuardMode {
@@ -330,9 +334,13 @@ impl LoopOptimizer {
         scratch: &mut Scratch,
     ) {
         let mut stale = true;
+        let mut inserted = 0;
         let mut loops = Vec::new();
         let mut carried = FxHashMap::default();
         for header in headers {
+            if inserted == MAX_GUARDED_LOOPS {
+                break;
+            }
             for mode in [GuardMode::Insert, GuardMode::Entered] {
                 if stale {
                     let info = LoopAnalyzer::new().analyze_with_cfg(func, Rc::clone(&cfg));
@@ -357,6 +365,7 @@ impl LoopOptimizer {
                 }
                 cfg = Rc::new(CfgInfo::new(func));
                 stale = true;
+                inserted += usize::from(mode == GuardMode::Insert);
             }
         }
     }
@@ -500,12 +509,6 @@ impl LoopOptimizer {
         if loop_data.invariant_insts.is_empty() {
             return false;
         }
-        let mut plan = None;
-        if mode == GuardMode::Insert {
-            let Some(guard) = self.guard_plan(func, loop_data, dominators) else { return false };
-            plan = Some(guard);
-        }
-
         let scev = ScalarEvolution::analyze(func, loop_data);
         let inst_blocks = func.inst_block_table();
         let exiting = Self::live_exiting_blocks(func, loop_data);
@@ -529,15 +532,22 @@ impl LoopOptimizer {
         if roots.is_empty() {
             return false;
         }
-        if let Some(plan) = &plan {
+        let mut plan = None;
+        if mode == GuardMode::Insert {
+            // Only a loop with a root that needs the guard pays for planning one.
             let saving = roots
                 .iter()
                 .filter(|&&root| !self.can_hoist_safely(func, root, unguarded))
                 .map(|&root| self.target.licm_saving(func, root))
                 .sum();
-            if !self.guard_pays(func, plan, saving, loop_data.trip_count) {
+            if saving == 0 {
                 return false;
             }
+            let Some(guard) = self.guard_plan(func, loop_data, dominators) else { return false };
+            if !self.guard_pays(func, &guard, saving, loop_data.trip_count) {
+                return false;
+            }
+            plan = Some(guard);
         }
         roots.sort_unstable_by_key(|&inst_id| {
             (Reverse(self.target.licm_saving(func, inst_id)), inst_id.index())
