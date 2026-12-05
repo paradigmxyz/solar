@@ -229,14 +229,13 @@ the rest are counted as `omitted`, which expectations cannot excuse.
 
 ```json
 [{"version": 1, "nodeType": "FunctionCall", "field": "isPure",
-  "action": "ignore", "reason": "Solar does not track purity; docs/SOLC_DIVERGENCE.md"}]
+  "action": "ignore", "reason": "Solar does not track purity"}]
 ```
 
 `ignore` drops the field on both sides; `presence` compares only whether it is
 present. Both skip the nodes below the field. Reports count what each rule
 applied to and list unused rules. No rule applies by default. A rule is a
-permanent, wide exception, so give each an entry in
-[SOLC_DIVERGENCE.md](../../docs/SOLC_DIVERGENCE.md), and keep the file with the
+permanent, wide exception, so give each a reason, and keep the file with the
 corpus it applies to. Bundles keep a copy as `ast-rules.json` and `compare.sh`
 passes it.
 
