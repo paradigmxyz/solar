@@ -8,6 +8,7 @@ kernel replay and the negatives consume instead of the checkout.
     plan.py field RUN_JSON SHA256 KEY
     plan.py closure RUN_JSON SHA256 CLOSURE_JSON
     plan.py receipt RUN_JSON SHA256 RECEIPT_JSON
+    plan.py digest RUN_JSON SHA256 PATH
 
 write records, after a passing check-final, OUT/run.json: the checkout and its HEAD, the replay's
 module, theorem and statement, the fresh emit and its runtime bytes, check-final's result, the
@@ -23,7 +24,8 @@ verify refuses unless RUN_JSON has SHA256 and every recorded file still has its 
 KEY) of the manifest with SHA256. closure refuses unless a module listing (check-final --closure) resolves exactly the
 manifest's modules to the same oleans. receipt refuses unless a replay receipt (certify replay
 --receipt) replayed the manifest's theorem and statement with the manifest's certify executable and
-toolchain, every constant of the closure accounted for and no sorry.
+toolchain, every constant of the closure accounted for and no sorry. digest prints the recorded
+SHA-256 of an input file (PATH relative to the checkout).
 """
 
 import hashlib
@@ -292,6 +294,16 @@ def receipt(args):
     print(f"receipt: {n} constants of {plan['replay']['theorem']} replayed")
 
 
+def digest_of(args):
+    if len(args) != 3:
+        fail("usage: plan.py digest RUN_JSON SHA256 PATH")
+    plan = load(args[0], args[1])
+    p = os.path.join(plan["lean_dir"], args[2])
+    if p not in plan["files"]:
+        fail(f"{args[0]} records no {args[2]}")
+    print(plan["files"][p])
+
+
 def main():
     cmds = {
         "write": write,
@@ -299,9 +311,10 @@ def main():
         "field": field,
         "closure": closure,
         "receipt": receipt,
+        "digest": digest_of,
     }
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
-        fail("usage: plan.py write|verify|field|closure|receipt ...")
+        fail("usage: plan.py write|verify|field|closure|receipt|digest ...")
     cmds[sys.argv[1]](sys.argv[2:])
 
 
