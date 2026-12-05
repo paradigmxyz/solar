@@ -12,7 +12,7 @@ use solar_config::OptimizationMode;
 use solar_data_structures::{
     bit_set::DenseBitSet,
     fmt::FmtIteratorExt,
-    index::IndexVec,
+    index::{IndexVec, index_vec},
     map::{FxHashMap, StdEntry},
 };
 use solar_interface::{Ident, Span, Symbol};
@@ -759,8 +759,16 @@ impl Function {
         self.alloc_value(Value::Arg(index))
     }
 
-    /// Replaces both the callable parameters and their retained type table.
-    pub fn set_params(&mut self, params: IndexVec<ArgIdx, MirType>) {
+    /// Replaces both the callable parameters and their retained type table. `remap` maps each old
+    /// parameter to its new index, or to `None` when it has no single new parameter; per-argument
+    /// attributes follow it.
+    pub fn set_params(
+        &mut self,
+        params: IndexVec<ArgIdx, MirType>,
+        remap: &IndexVec<ArgIdx, Option<ArgIdx>>,
+    ) {
+        assert_eq!(remap.len(), self.params.len(), "every old parameter must be remapped");
+        self.attributes.remap_args(remap);
         self.arg_types = params.clone();
         self.params = params;
     }
@@ -772,7 +780,8 @@ impl Function {
                 *value = Value::Undef(self.arg_types[index]);
             }
         }
-        self.set_params(IndexVec::new());
+        let remap = index_vec![None; self.params.len()];
+        self.set_params(IndexVec::new(), &remap);
     }
 
     /// Allocates a value-producing instruction and its result value.
@@ -1113,6 +1122,32 @@ impl FunctionAttributes {
         self.is_receive = false;
         self.array_element_bits.clear();
         self.array_return_element_bits = None;
+    }
+
+    /// Renumbers the per-argument attributes through `remap`, dropping removed arguments.
+    fn remap_args(&mut self, remap: &IndexVec<ArgIdx, Option<ArgIdx>>) {
+        let Self {
+            visibility: _,
+            state_mutability: _,
+            is_abi_wrapper: _,
+            is_fallback: _,
+            is_receive: _,
+            may_return_memory: _,
+            is_function_pointer_dispatcher: _,
+            creation_only: _,
+            no_inline: _,
+            always_inline: _,
+            inline_hint: _,
+            optimization: _,
+            array_element_bits,
+            array_return_element_bits: _,
+            cold_hint: _,
+            hotness: _,
+        } = self;
+        *array_element_bits = std::mem::take(array_element_bits)
+            .into_iter()
+            .filter_map(|(index, bits)| Some((remap[index]?, bits)))
+            .collect();
     }
 }
 

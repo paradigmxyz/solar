@@ -4,8 +4,8 @@
 fn @constructor() [constructor] {
   bb0:
     v0 = caller
-    v1 = gas
     mstore 0, 0x18178358 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = call v1, v2, 0, 28, 4, 0, 32
     jumpi v3, bb2, bb1
@@ -67,21 +67,20 @@ fn @first(arg0: ptr<memory>, arg1: i256) -> i256 [pure] {
 fn @gasOption() -> i256 [selector=0x3c5a486f, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x18178358 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = call 0x186a0, v2, 0, 28, 4, 0, 32
-    jumpi v3, bb2, bb1
+    v1 = zext i160 v0 to i256
+    v2 = call 0x186a0, v1, 0, 28, 4, 0, 32
+    jumpi v2, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = returndatasize
-    v5 = lt v4, 32
-    icall revert_if<tuple_data_too_short>, v5
-    v6 = mload 0 !metadata(memory=scratch)
-    v7 = icall @load_storage_word_array, 0
-    v8 = icall @first, v7, v6
-    ret v8
+    v3 = returndatasize
+    v4 = lt v3, 32
+    icall revert_if<tuple_data_too_short>, v4
+    v5 = mload 0 !metadata(memory=scratch)
+    v6 = icall @load_storage_word_array, 0
+    v7 = icall @first, v6, v5
+    ret v7
 }
 
 ; function newPlain() external returns (uint256) [selector 0xadde5042]

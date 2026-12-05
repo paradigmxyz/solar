@@ -3,8 +3,8 @@
 ; function bare(ClauseTarget target) external returns (uint256 r) [selector 0x590eaf9b]
 fn @bare(arg0: i160) -> i256 [selector=0x590eaf9b, abi_params=[address], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = call v0, v1, 0, 28, 4, 0, 32
     jumpi v2, bb1, bb2
@@ -29,8 +29,8 @@ fn @bare(arg0: i160) -> i256 [selector=0x590eaf9b, abi_params=[address], abi_ret
 ; function typed(ClauseTarget target) external returns (uint256 r) [selector 0x18d9eb38]
 fn @typed(arg0: i160) -> i256 [selector=0x18d9eb38, abi_params=[address], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = call v0, v1, 0, 28, 4, 0, 32
     jumpi v2, bb1, bb2

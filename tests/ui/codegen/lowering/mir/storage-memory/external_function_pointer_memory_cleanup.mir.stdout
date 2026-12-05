@@ -83,14 +83,14 @@ fn @cleanup(arg0: i256) -> struct0 [selector=0x0aa40018, view, abi_params=[uint2
     v6 = ptrtoint ptr<memory> v0 to i256
     mstore v0, arg0
     v7 = address
-    v8 = gas
-    v9 = mload v0
-    v10 = shr v9, 64
+    v8 = mload v0
+    v9 = shr v8, 64
     mstore 0, 0xbd2d517e !metadata(memory=scratch)
-    v11 = shl v10, 64
-    mstore 32, v11 !metadata(memory=scratch)
+    v10 = shl v9, 64
+    mstore 32, v10 !metadata(memory=scratch)
+    v11 = gas
     v12 = zext i160 v7 to i256
-    v13 = staticcall v8, v12, 28, 36, 0, 32
+    v13 = staticcall v11, v12, 28, 36, 0, 32
     jumpi v13, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -100,12 +100,12 @@ fn @cleanup(arg0: i256) -> struct0 [selector=0x0aa40018, view, abi_params=[uint2
     icall revert_if<tuple_data_too_short>, v15
     v16 = mload 0 !metadata(memory=scratch)
     v17 = address
-    v18 = gas
-    v19 = abi_encode [tuple<function>], scratch, selector 0xadfc46c000000000000000000000000000000000000000000000000000000000, args v0
-    v20 = extract_value slice<memory>, v19, 0
-    v21 = extract_value slice<memory>, v19, 1
+    v18 = abi_encode [tuple<function>], scratch, selector 0xadfc46c000000000000000000000000000000000000000000000000000000000, args v0
+    v19 = extract_value slice<memory>, v18, 0
+    v20 = extract_value slice<memory>, v18, 1
+    v21 = gas
     v22 = zext i160 v17 to i256
-    v23 = staticcall v18, v22, v20, v21, 0, 32
+    v23 = staticcall v21, v22, v19, v20, 0, 32
     jumpi v23, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -145,12 +145,12 @@ fn @cleanupArray(arg0: i256) -> i256 [selector=0x7e130ca5, view, abi_params=[uin
     v2 = add v1, 32
     mstore v2, arg0
     v3 = address
-    v4 = gas
-    v5 = abi_encode [memory_array<function>], scratch, selector 0xc124fd9700000000000000000000000000000000000000000000000000000000, args v0
-    v6 = extract_value slice<memory>, v5, 0
-    v7 = extract_value slice<memory>, v5, 1
+    v4 = abi_encode [memory_array<function>], scratch, selector 0xc124fd9700000000000000000000000000000000000000000000000000000000, args v0
+    v5 = extract_value slice<memory>, v4, 0
+    v6 = extract_value slice<memory>, v4, 1
+    v7 = gas
     v8 = zext i160 v3 to i256
-    v9 = staticcall v4, v8, v6, v7, 0, 32
+    v9 = staticcall v7, v8, v5, v6, 0, 32
     jumpi v9, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -191,15 +191,15 @@ fn @memoryStructToStorage(arg0: i256) -> i256 [selector=0xb4caea8f, abi_params=[
     v9 = and v8, 0xffffffffffffffffffffffffffffffffffffffffffffffff
     sstore 0, v9 !metadata(storage=slot(0))
     v10 = address
-    v11 = gas
-    v12 = sload 0 !metadata(storage=slot(0))
-    v13 = trunc i256 v12 to i192
-    v14 = zext i192 v13 to i256
+    v11 = sload 0 !metadata(storage=slot(0))
+    v12 = trunc i256 v11 to i192
+    v13 = zext i192 v12 to i256
     mstore 0, 0xbd2d517e !metadata(memory=scratch)
-    v15 = shl v14, 64
-    mstore 32, v15 !metadata(memory=scratch)
+    v14 = shl v13, 64
+    mstore 32, v14 !metadata(memory=scratch)
+    v15 = gas
     v16 = zext i160 v10 to i256
-    v17 = staticcall v11, v16, 28, 36, 0, 32
+    v17 = staticcall v15, v16, 28, 36, 0, 32
     jumpi v17, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -270,20 +270,20 @@ fn @memoryArrayToStorage(arg0: i256) -> i256 [selector=0xe3183809, abi_params=[u
     jumpi v12, bb7, bb8
   bb8:                                            ; preds = bb6
     v22 = address
-    v23 = gas
-    v24 = sload 1 !metadata(storage=slot(1))
-    v25 = gt v24, 0
-    v26 = eq v25, false
-    icall panic_if<0x32>, v26
-    v27 = storage_array_data_slot 1
-    v28 = sload v27 !metadata(storage=symbolic(v27))
-    v29 = trunc i256 v28 to i192
-    v30 = zext i192 v29 to i256
+    v23 = sload 1 !metadata(storage=slot(1))
+    v24 = gt v23, 0
+    v25 = eq v24, false
+    icall panic_if<0x32>, v25
+    v26 = storage_array_data_slot 1
+    v27 = sload v26 !metadata(storage=symbolic(v26))
+    v28 = trunc i256 v27 to i192
+    v29 = zext i192 v28 to i256
     mstore 0, 0xbd2d517e !metadata(memory=scratch)
-    v31 = shl v30, 64
-    mstore 32, v31 !metadata(memory=scratch)
+    v30 = shl v29, 64
+    mstore 32, v30 !metadata(memory=scratch)
+    v31 = gas
     v32 = zext i160 v22 to i256
-    v33 = staticcall v23, v32, 28, 36, 0, 32
+    v33 = staticcall v31, v32, 28, 36, 0, 32
     jumpi v33, bb10, bb9
   bb9:                                            ; preds = bb8
     revert_returndata

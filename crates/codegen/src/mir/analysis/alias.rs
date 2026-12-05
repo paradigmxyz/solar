@@ -1380,6 +1380,8 @@ impl AliasAnalysis {
                     unreachable!()
                 };
                 match (kind, args.as_ref()) {
+                    // These revert paths encode the payload in scratch memory.
+                    (RequireKind::ShortString | RequireKind::EmptyString, _) => {}
                     (RequireKind::ErrorString, [_, value]) => {
                         read_memory(&mut effects, *value, SizeOperand::Unknown);
                         // The revert path encodes the string at the free-memory pointer.
@@ -1392,14 +1394,21 @@ impl AliasAnalysis {
                         effects.read_any(AddressSpace::Memory);
                     }
                     (RequireKind::CustomError(layout), [_, selector, values @ ..])
-                        if func.value_u256(*selector).is_none()
-                            || values.len() > MAX_SCRATCH_ERROR_WORDS
-                            || !layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) =>
+                        if func.value_u256(*selector).is_some()
+                            && values.len() <= MAX_SCRATCH_ERROR_WORDS
+                            && layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) =>
                     {
+                        // A few constant-selector words also fit in scratch memory.
+                    }
+                    (
+                        RequireKind::LongString(_)
+                        | RequireKind::ErrorString
+                        | RequireKind::CustomError(_),
+                        _,
+                    ) => {
                         // The revert path encodes the payload at the free-memory pointer.
                         effects.read(Access::Location(Location::Memory(Self::fmp_location())));
                     }
-                    _ => {}
                 }
                 if let RequireKind::CustomError(layout) = kind
                     && Self::layout_reads_storage(layout)
@@ -1553,6 +1562,11 @@ impl AliasAnalysis {
             InstKind::Create(_, offset, size) | InstKind::Create2(_, offset, size, _) => {
                 read_memory(&mut effects, offset, SizeOperand::Value(size));
                 effects.read_write_any(AddressSpace::SLOTS);
+            }
+            // A memory operation without its own arm may touch any memory. The kinds with
+            // scratch words touch only those words.
+            _ if scratch_words == 0 && kind.effect_kind().is_memory() => {
+                effects.read_write_any([AddressSpace::Memory]);
             }
             _ => {}
         }
@@ -2647,7 +2661,7 @@ impl AliasAnalysis {
             InstKind::PtrToInt(value, 256) | InstKind::IntToPtr(value) => {
                 Self::lower_bound(func, *value, depth + 1, trusted)
             }
-            InstKind::InternalFrameAddr(offset) => EvmMemoryLayout::HEAP_START.checked_add(*offset),
+            InstKind::InternalFrameAddr(offset) => Some(Self::frame_lower_bound(*offset)),
             InstKind::Add(first, second) => {
                 // Adding to a lower bound alone does not prove that the actual sum cannot wrap.
                 func.value_u64(*second)
