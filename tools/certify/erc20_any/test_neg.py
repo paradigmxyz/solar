@@ -409,6 +409,15 @@ class NegEndToEndTest(unittest.TestCase):
         import test_gen
         import test_plan
 
+        # test_gen's gen.py beside its synthetic gen.pins, for this test alone.
+        saved = vars(test_gen).get("GEN_DIR"), vars(test_gen).get("GEN")
+        test_gen.setUpModule()
+
+        def restore():
+            test_gen.tearDownModule()
+            test_gen.GEN_DIR, test_gen.GEN = saved
+
+        self.addCleanup(restore)
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.lean = self.tmp / "lean"
         test_gen.tree(self.lean)
@@ -429,6 +438,10 @@ class NegEndToEndTest(unittest.TestCase):
         prelude.parent.mkdir(parents=True)
         prelude.write_bytes(b"Init.Prelude")
         self.runner = test_plan.make_runner(self.tmp, tc)
+        # The gen cases run the synthetic importer and recipe, which the runner's gen.pins pins.
+        shutil.copy(
+            test_gen.GEN.parent / "gen.pins", self.runner / "erc20_any" / "gen.pins"
+        )
         self.build = self.lean / ".lake/build/lib/lean"
         mods = {"Init.Prelude": str(prelude)}
         for m in [

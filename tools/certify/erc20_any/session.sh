@@ -4,14 +4,19 @@
 #
 #   confine.py ... --out DIR -- bash -c '"$RUNNER/erc20_any/session.sh" run|replay|neg'
 #
+# and run.sh's confine.py --gen runs its gen mode first, as a step of its own.
+#
 # so this script, plan.py, gen.py and neg_check.py are read from the session's read-only copy of
 # the runner (RUNNER), lean and certify from its copies (LEAN, CERTIFY) and every import from its
 # copy of the sealed snapshot (LEAN_PATH, LEAN_SYSROOT). Each mode writes only to WORK, which
 # confine.py publishes to DIR when this script exits 0 and the copies held.
 #
-# run (run.sh; ERC20_ANY_LEAN, _FRESH, _FLAT_SHA, _SEAL_SHA, _PINS, _PINS_SHA,
-#   _CERTIFY_SHA, _SOLAR): gen.py --check, which writes the statement module it generated to
-#   WORK/Statement.lean; the sources of the binding (plan.py bind), the claim's environment
+# gen (confine.py --gen; ERC20_ANY_LEAN, _FRESH, _FLAT_SHA): gen.py --check, which writes the
+#   statement module it generated to WORK/Statement.lean, in a PID namespace of its own whose only
+#   writable place is a fresh tmpfs; confine.py copies its outputs (the emit as fresh.json,
+#   Statement.lean, gen_check.log and .time, steps) into run's WORK.
+# run (run.sh; ERC20_ANY_LEAN, _SEAL_SHA, _PINS, _PINS_SHA, _CERTIFY_SHA, _SOLAR): on gen's
+#   outputs, the sources of the binding (plan.py bind), the claim's environment
 #   (plan.py claim-env) and the claim (plan.py claim) of that text; plan.py preflight; then the
 #   steps that run Lean, in this order:
 #   - check-final (certify, which reads the snapshot's modules as data);
@@ -42,13 +47,20 @@ step() { local n=$1; shift
   echo "$n exit=$rc peak_rss_kb=$(awk '/Maximum resident/{print $NF}' "$w/$n.time") $(date -u +%FT%TZ)" >> "$w/steps"
   return $rc; }
 
-run() {
+gen() {
   local lean=$ERC20_ANY_LEAN
-  cp "$ERC20_ANY_FRESH" "$w/fresh.json" && cp "$ERC20_ANY_PINS" "$w/pins" || exit 1
+  cp "$ERC20_ANY_FRESH" "$w/fresh.json" || exit 1
   cd "$lean" || exit 1
-  step gen_check env "FLAT_SHA256=$ERC20_ANY_FLAT_SHA" python3 "$here/gen.py" "$lean" "$w/fresh.json" "$name" \
+  step gen_check env "FLAT_SHA256=$ERC20_ANY_FLAT_SHA" python3 -I "$here/gen.py" "$lean" "$w/fresh.json" "$name" \
     --check --statement-out "$w/Statement.lean" || {
     cat "$w/gen_check.log" >&2; echo "refused: the generated modules are not this run's" >&2; exit 1; }
+}
+
+run() {
+  local lean=$ERC20_ANY_LEAN
+  [[ -f $w/Statement.lean && -f $w/gen_check.log ]] || { echo "refused: no generation step ran (confine.py --gen)" >&2; exit 1; }
+  cp "$ERC20_ANY_PINS" "$w/pins" || exit 1
+  cd "$lean" || exit 1
   plan bind "$w/fresh.json" "$w/Statement.lean" > "$w/bind.lean" || exit 1
   plan claim-env "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim_env.lean" || exit 1
   plan claim "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim.lean" || exit 1
@@ -167,6 +179,6 @@ EOF
 }
 
 case ${1:-} in
-  run | replay | neg) "$1" ;;
-  *) echo "usage: session.sh run|replay|neg (inside confine.py's session)" >&2; exit 2 ;;
+  gen | run | replay | neg) "$1" ;;
+  *) echo "usage: session.sh gen|run|replay|neg (inside confine.py's session)" >&2; exit 2 ;;
 esac

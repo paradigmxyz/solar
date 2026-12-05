@@ -109,15 +109,16 @@ seal_sha=$(python3 "$here/plan.py" seal "$out" --closure "$out/closure.json" --t
 python3 "$here/plan.py" sealed "$out/seal.json" "$seal_sha" >> "$out/sealed.log" || { echo "refused: the sealed snapshot changed after sealing" >&2; exit 1; }
 proof_same "before the session"
 certify_sha=$(sha256sum < "$certify_bin" | cut -c1-64)
-# The private session: check-final, the generation check, the binding, the claim and the run
-# manifest, all reading the sealed snapshot through the session's own mount (session.sh run).
+# The private session: the generation check as a step of its own (--gen, session.sh gen), then
+# check-final, the binding, the claim and the run manifest, all reading the sealed snapshot through
+# the session's own mount (session.sh run).
 # shellcheck disable=SC2016 # RUNNER is the session's, expanded there.
 run_sha=$(ERC20_ANY_LEAN=$lean ERC20_ANY_FRESH=$out/fresh.json ERC20_ANY_FLAT_SHA=$flat_sha \
   ERC20_ANY_SEAL_SHA=$seal_sha ERC20_ANY_PINS=$(realpath "$EXPECT_BASE_PINS") \
   ERC20_ANY_PINS_SHA=$EXPECT_BASE_PINS_SHA256 ERC20_ANY_CERTIFY_SHA=$certify_sha \
   ERC20_ANY_SOLAR=$solar python3 "$here/confine.py" --seal "$out/seal.json" --seal-sha "$seal_sha" \
   --toolchain "$tc" --certify "$certify_bin" --certify-sha "$certify_sha" \
-  --out "$out/session" -- bash -c '"$RUNNER/erc20_any/session.sh" run') || {
+  --out "$out/session" --gen -- bash -c '"$RUNNER/erc20_any/session.sh" run') || {
   echo "refused: the private session did not accept the run (its files are in $out/session.failed)" >&2; exit 1; }
 [[ $run_sha =~ ^[0-9a-f]{64}$ ]] || { echo "refused: the session printed no run manifest digest" >&2; exit 1; }
 proof_same "after the session"

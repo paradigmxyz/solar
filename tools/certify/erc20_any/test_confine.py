@@ -39,6 +39,15 @@ WAIT = (
     'echo $$ > "$SYNC/pid"; while [ ! -e "$SYNC/go" ]; do sleep 0.02; done; '
     'cat "$SEALED_ROOT/lib/A.olean" > "$WORK/seen"'
 )
+# session.sh in the runner copy for the --gen tests: gen writes each of confine.GEN_OUT (its name
+# as its content), then runs $GEN_EXTRA.
+FAKE_GEN = """#!/usr/bin/env bash
+[[ $1 == gen ]] || exit 9
+for n in fresh.json Statement.lean gen_check.log gen_check.time steps; do
+  echo "$n" > "$WORK/$n"
+done
+eval "$GEN_EXTRA"
+"""
 
 
 @unittest.skipUnless(namespaces(), "no unprivileged user and mount namespaces")
@@ -86,7 +95,7 @@ class ConfineTest(unittest.TestCase):
         )
         (out / "sha").write_text(r.stdout.strip())
 
-    def args(self, out, cmd, **over):
+    def args(self, out, cmd, gen=False, **over):
         a = {
             "seal": self.a / "seal.json",
             "seal-sha": (self.a / "sha").read_text(),
@@ -99,13 +108,14 @@ class ConfineTest(unittest.TestCase):
         return (
             [sys.executable, str(self.runner / "erc20_any" / "confine.py")]
             + [str(x) for k, v in a.items() for x in (f"--{k}", v)]
+            + (["--gen"] if gen else [])
             + ["--", "bash", "-c", cmd]
         )
 
-    def confine(self, out, cmd, env=None, **over):
+    def confine(self, out, cmd, env=None, gen=False, **over):
         e = dict(os.environ, SYNC=str(self.sync), **(env or {}))
         return subprocess.run(
-            self.args(out, cmd, **over),
+            self.args(out, cmd, gen, **over),
             capture_output=True,
             text=True,
             check=False,
@@ -316,6 +326,86 @@ class ConfineTest(unittest.TestCase):
         self.assertIn("is under /var/tmp", r.stderr)
         r = self.confine(self.a / "s2", "true", env={"ERC20_ANY_CONFINED": "1"})
         self.assertIn("already in a session", r.stderr)
+
+    def gen(self, out, extra="", cmd='touch "$SYNC/ran"'):
+        (self.runner / "erc20_any" / "session.sh").write_text(FAKE_GEN)
+        return self.confine(out, cmd, env={"GEN_EXTRA": extra}, gen=True)
+
+    def test_the_generation_step_runs_first_and_its_outputs_alone_reach_work(self):
+        cmd = 'ls "$WORK" > "$WORK/listing"; cat "$WORK/Statement.lean" > "$WORK/seen"'
+        r = self.gen(self.a / "session", cmd=cmd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.a / "session"
+        self.assertEqual((out / "seen").read_text(), "Statement.lean\n")
+        s = json.loads((out / "confine.json").read_text())
+        self.assertEqual(s["gen"], {n: sha_of(out / n) for n in confine_gen_out()})
+        for n in confine_gen_out():
+            self.assertIn(n, (out / "listing").read_text().split())
+
+    def test_the_generation_step_writes_nowhere_else(self):
+        # Its only writable place is its own tmpfs: the session's root, and so a WORK made before
+        # the command, is read-only to it.
+        root = plan.ROOT
+        extra = (
+            f'mkdir {root}/work 2>> "$WORK/gen_check.log"; '
+            f'{{ echo x > {root}/planted; }} 2>> "$WORK/gen_check.log"; '
+            f'mount -o remount,rw {os.path.dirname(root)} 2>> "$WORK/gen_check.log"; true'
+        )
+        cmd = 'ls "$WORK" > "$WORK/listing"; cp "$WORK/gen_check.log" "$WORK/log"'
+        r = self.gen(self.a / "session", extra, cmd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.a / "session"
+        log = (out / "log").read_text()
+        self.assertEqual(log.count("Read-only file system"), 2, log)
+        self.assertIn("mount: /var/tmp: permission denied", log)
+        self.assertNotIn("planted", (out / "listing").read_text())
+
+    def test_a_generation_step_with_other_outputs_or_a_failure_is_refused(self):
+        for why, extra, msg in [
+            ("extra", 'echo y > "$WORK/extra"', "the generation step wrote"),
+            ("missing", 'rm "$WORK/steps"', "the generation step wrote"),
+            ("exit", "exit 4", "the generation step exited 4"),
+        ]:
+            with self.subTest(why):
+                r = self.gen(self.a / f"s-{why}", extra)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(msg, r.stderr)
+                self.assertFalse((self.sync / "ran").exists())
+
+    def test_a_process_the_generation_step_leaves_behind_is_killed(self):
+        # A background process outlives the step only until its PID namespace ends with it.
+        extra = '(sleep 1; touch "$SYNC/late") > /dev/null 2>&1 &'
+        r = self.gen(self.a / "session", extra, cmd='sleep 2; ls "$SYNC" > "$WORK/s"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        time.sleep(1)
+        self.assertFalse((self.sync / "late").exists())
+
+    def test_a_generation_output_the_command_changes_is_refused(self):
+        for n, cmd in [
+            (
+                "Statement.lean",
+                'chmod u+w "$WORK/Statement.lean"; echo x >> "$WORK/Statement.lean"',
+            ),
+            ("steps", 'echo "gen_check exit=0" > "$WORK/steps"'),
+        ]:
+            with self.subTest(n):
+                r = self.gen(self.a / f"s-{n}", cmd=cmd)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"the generation step's {n} changed", r.stderr)
+
+    def test_the_command_appends_its_steps_to_the_generation_step(self):
+        r = self.gen(self.a / "session", cmd='echo "bind exit=0" >> "$WORK/steps"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        steps = (self.a / "session" / "steps").read_text().splitlines()
+        self.assertEqual(steps[-1], "bind exit=0")
+        self.assertGreater(len(steps), 1)
+
+
+def confine_gen_out():
+    sys.dont_write_bytecode = True
+    import confine
+
+    return confine.GEN_OUT
 
 
 if __name__ == "__main__":

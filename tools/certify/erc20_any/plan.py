@@ -135,6 +135,19 @@ RECORD = pathlib.Path(__file__).resolve().parent.parent / "toolchain.sha256"
 # Expected conjuncts is runtimeBytes, which the stage export's bytecode equals.
 CLAIM = "  Expected src specAny runtimeBytes ∧ Expected src specScoped runtimeBytes"
 BYTES_CONJUNCT = "  SolarTV.Export.UniswapV2ERC20.bytecode = runtimeBytes ∧"
+# The stage export's constants the statement names, with their types: generated per run in
+# modules the base pins do not hold, so the claim declares each as an axiom of its type (a
+# stand-in), and the binding requires the checked one to be a definition of the same type.
+STAGE = {
+    "SolarTV.Export.UniswapV2ERC20.Manifest.sources": "List (String × String)",
+    "SolarTV.Export.UniswapV2ERC20.Manifest.compiler": "String",
+    "SolarTV.Export.UniswapV2ERC20.Manifest.arguments": "List String",
+    "SolarTV.Export.UniswapV2ERC20.Manifest.evmVersion": "String",
+    "SolarTV.Export.UniswapV2ERC20.Manifest.optimization": "String",
+    "SolarTV.Export.UniswapV2ERC20.Manifest.stages": "List (String × String × String × String)",
+    "SolarTV.Export.UniswapV2ERC20.bytecode": "List Nat",
+}
+STOP = ", ".join(f'"{n}"' for n in STAGE)
 # Past one tick of the coarsest file-time clock: a write after the seal's stamps changes a ctime.
 SETTLE = 0.1
 EXTS = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".ir.sig")
@@ -471,21 +484,30 @@ def const (p : Name) (c : ConstantInfo) : Except String String := do
     expr p c.type ++ " " ++ v
 
 /-- Every constant ROOTS reach through types, values (not theorems' proofs) and inductives'
-constructors: the modules of the imported ones, and the text of each one under P. A reached
-constant of the module OWN must be under P, where its text is compared. -/
-def reach (env : Environment) (p : Name) (own : Name) (roots : Array Name) :
-    Except String (Array Name × Array String) := do
+constructors: the modules of the imported ones, and the text of each one under P. A constant of
+STOP is a stand-in: its name and type alone ("stage" text), its value and module not followed
+(with DEFS it must be a definition). A reached constant of the module OWN must be under P, where
+its text is compared. -/
+def reach (env : Environment) (p : Name) (own : Name) (stop : Array Name) (defs : Bool)
+    (roots : Array Name) : Except String (Array Name × Array String × Array String) := do
   let mut todo := roots
   let mut seen : NameSet := {}
   let mut modSeen : NameSet := {}
   let mut mods : Array Name := #[]
   let mut encs : Array String := #[]
+  let mut stages : Array String := #[]
   while !todo.isEmpty do
     let n := todo.back!
     todo := todo.pop
     if seen.contains n then continue
     seen := seen.insert n
     let some c := env.find? n | throw s!"{n} is not defined"
+    if stop.contains n then
+      if defs && !(c matches .defnInfo _) then throw s!"{n} is not a definition"
+      stages := stages.push (nm n ++ " [" ++ ",".intercalate (c.levelParams.map nm) ++ "] " ++
+        expr p c.type)
+      todo := todo ++ c.type.getUsedConstants
+      continue
     if let some i := env.getModuleIdxFor? n then
       let m := env.header.moduleNames[i]!
       if m == own && !p.isPrefixOf n then throw s!"{n} of {m} is not under {p}"
@@ -500,7 +522,7 @@ def reach (env : Environment) (p : Name) (own : Name) (roots : Array Name) :
     | .ctorInfo i => todo := todo.push i.induct
     | .recInfo i => todo := todo ++ i.all.toArray
     | _ => pure ()
-  return (mods, encs)
+  return (mods, encs, stages)
 
 end ERC20AnyEnc
 
@@ -512,9 +534,11 @@ end ERC20AnyEnc
 # is in scope of this source. FINAL_NS.final must be a theorem whose type is FINAL_NS.Statement; the
 # claim, the last conjunct of FINAL_NS.Statement, must be exactly EXPECTED applied to FINAL_NS.src,
 # specAny and runtimeBytes, and to src, specScoped and runtimeBytes, after the same closed
-# arguments; then the module of every constant it reaches ("module M") and the text of each
-# constant of FINAL_NS it reaches ("claim TEXT"), one per line. A constant of the statement module
-# it reaches must be under FINAL_NS.
+# arguments. Then what FINAL_NS.Statement, every conjunct of it, reaches: the module of every
+# constant ("module M"), the text of each constant of FINAL_NS ("claim TEXT") and the name and type
+# of each stage export constant of STAGE ("stage TEXT"), which must be a definition and whose value
+# and module are not followed; one per line. A constant of the statement module it reaches must be
+# under FINAL_NS.
 BIND_RUN = """open Lean in
 #eval show IO Unit from do
   let fail (m : String) : IO Unit := throw (IO.userError ("bind: " ++ m))
@@ -545,26 +569,29 @@ BIND_RUN = """open Lean in
     if let some q := pre then
       unless q == lead do fail "the claim's conjuncts differ before src"
     pre := some lead
-  match ERC20AnyEnc.reach env f "@S@".toName c.getUsedConstants with
+  let stop := #[@STOP@].map String.toName
+  match ERC20AnyEnc.reach env f "@S@".toName stop true #[f ++ "Statement".toName] with
   | .error e => fail e
-  | .ok (mods, encs) =>
+  | .ok (mods, encs, stages) =>
     for m in mods.qsort (·.toString < ·.toString) do IO.println s!"module {m}"
     for e in encs.qsort (· < ·) do IO.println s!"claim {e}"
+    for e in stages.qsort (· < ·) do IO.println s!"stage {e}"
 """
 
-# In the claim's environment (pinned modules alone): every module of the environment ("env M")
-# and the text of each constant of CLAIM_NS that src, specAny, specScoped and runtimeBytes reach
-# ("claim TEXT").
+# In the claim's environment (pinned modules alone): every module of the environment ("env M"),
+# the text of each constant of CLAIM_NS that CLAIM_NS.Statement reaches ("claim TEXT") and the name
+# and type of each stand-in of STAGE it reaches ("stage TEXT").
 CLAIM_RUN = """open Lean Elab Command in
 run_cmd do
   let env ← getEnv
   let p := "@C@".toName
-  let roots := #["src", "specAny", "specScoped", "runtimeBytes"].map (p ++ ·.toName)
-  match ERC20AnyEnc.reach env p .anonymous roots with
+  let stop := #[@STOP@].map String.toName
+  match ERC20AnyEnc.reach env p .anonymous stop false #[p ++ "Statement".toName] with
   | .error e => throwError "claim: {e}"
-  | .ok (_, encs) =>
+  | .ok (_, encs, stages) =>
     for m in env.header.moduleNames.qsort (·.toString < ·.toString) do IO.println s!"env {m}"
     for e in encs.qsort (· < ·) do IO.println s!"claim {e}"
+    for e in stages.qsort (· < ·) do IO.println s!"stage {e}"
 """
 
 # The claim's environment, listed before any of its modules runs: in a lean process that imports
@@ -608,15 +635,20 @@ def statement_parts(text, runtime):
         fail(
             "the Statement does not claim Expected of runtimeBytes, the stage export's bytecode"
         )
+    for ref in re.findall(r"SolarTV\.Export\.[\w.]*", "\n".join(body)):
+        if ref.removesuffix(".take") not in STAGE:
+            fail(
+                f"the statement module names {ref}, which is not a stage constant it may name"
+            )
     return imports, body
 
 
 def bind_source(runtime, statement):
     """The binding of the checked theorem to the fresh emit: STATEMENT, the statement module
     gen.py --check generated, must have the claim's shape (statement_parts); the source reads the
-    checked environment as data (BIND_RUN) and prints what the claim of the checked statement
-    reaches. That claim's texts are compared with the claim's (claim_source), which elaborates
-    STATEMENT's own text, runtimeBytes included."""
+    checked environment as data (BIND_RUN) and prints what the checked statement, every conjunct,
+    reaches. Those texts are compared with the claim's (claim_source), which elaborates
+    STATEMENT's own text, its Statement and runtimeBytes included."""
     statement_parts(statement, runtime)
     return (
         "import Lean\n\n"
@@ -627,6 +659,7 @@ def bind_source(runtime, statement):
         .replace("@F@", FINAL_NS)
         .replace("@E@", EXPECTED)
         .replace("@S@", STATEMENT_MOD)
+        .replace("@STOP@", STOP)
     )
 
 
@@ -656,33 +689,35 @@ def claim_env_source(runtime, statement, pins):
 
 
 def claim_source(runtime, statement, pins):
-    """The claim's definitions elaborated again where only pinned modules are imported: the
-    statement module's text without its Statement (whose other conjuncts name the stage export's
-    modules) in CLAIM_NS, importing those of its imports the base pins hold, then the text of
-    every constant of CLAIM_NS that src, specAny, specScoped and runtimeBytes reach and every
-    module of the environment. A module that is not pinned cannot change how the claim
-    elaborates: no notation, instance or macro of it is in scope."""
+    """The statement elaborated again where only pinned modules are imported: the statement
+    module's whole text, its Statement included, in CLAIM_NS, importing those of its imports the
+    base pins hold, with each stage export constant it names (STAGE) declared as an axiom of its
+    type; then the text of every constant of CLAIM_NS that CLAIM_NS.Statement reaches, the
+    stand-ins it reaches and every module of the environment. A module that is not pinned cannot
+    change how the statement elaborates: no notation, instance or macro of it is in scope."""
     _, body = statement_parts(statement, runtime)
     keep = claim_imports(runtime, statement, pins)
-    text = "\n".join(body) + "\n"
-    st = re.search(
-        r"^(/--[^\n]*-/\n)?def Statement : Prop :=\n(?:  .*\n)+", text, re.MULTILINE
-    )
+    stand_ins = "".join(f"axiom {n} : {ty}\n" for n, ty in STAGE.items())
     rest = (
-        (text[: st.start()] + text[st.end() :])
-        .replace(f"namespace {FINAL_NS}", f"namespace {CLAIM_NS}")
+        ("\n".join(body) + "\n")
+        .replace(
+            f"namespace {FINAL_NS}",
+            "-- The stage export's constants, which only modules the base pins do not hold define.\n"
+            + stand_ins
+            + f"\nnamespace {CLAIM_NS}",
+        )
         .replace(f"end {FINAL_NS}", f"end {CLAIM_NS}")
         .strip("\n")
     )
     return (
         "\n".join(keep)
         + "\n\n"
-        + "-- Written by plan.py claim: the claim's definitions of the statement module, elaborated\n"
-        + f"-- again in {CLAIM_NS} with only the pinned modules it imports.\n\n"
+        + "-- Written by plan.py claim: the statement module, elaborated again in\n"
+        + f"-- {CLAIM_NS} with only the pinned modules it imports.\n\n"
         + rest
         + "\n\n"
         + ENC
-        + CLAIM_RUN.replace("@C@", CLAIM_NS)
+        + CLAIM_RUN.replace("@C@", CLAIM_NS).replace("@STOP@", STOP)
     )
 
 
@@ -753,9 +788,40 @@ def shadow_problems(s, tcl):
     return sorted(bad)
 
 
+def toolchain_problems(s, tcl):
+    """Why the snapshot's sys tree, on Lean's search path in the session (LEAN_PATH and
+    LEAN_SYSROOT), is not the recorded toolchain's (TCL, its file list): every file of it must be
+    under sys/lib/lean with the digest of the toolchain's file at the same path, and each module
+    there must have exactly the LOAD_EXTS files the toolchain has for it, which Lean opens beside
+    the .olean it finds."""
+    files = s["files"]
+    bad, mods = set(), set()
+    for key, d in files.items():
+        if not key.startswith("sys/"):
+            continue
+        rest = key.removeprefix("sys/lib/lean/")
+        if rest == key:
+            bad.add(f"{key} is not under sys/lib/lean")
+            continue
+        if tcl.get(f"./lib/lean/{rest}") != d:
+            bad.add(f"{key} is not the recorded toolchain's")
+        if rest.endswith(".olean"):
+            mods.add(rest.removesuffix(".olean"))
+    for rel in mods:
+        for ext in LOAD_EXTS:
+            ours = f"sys/lib/lean/{rel}{ext}" in files
+            if ours != (f"./lib/lean/{rel}{ext}" in tcl):
+                bad.add(
+                    f"sys/lib/lean/{rel}{ext} is "
+                    + ("not the toolchain's" if ours else "missing beside its module")
+                )
+    return sorted(bad)
+
+
 def preflight(args):
-    """Before any lean process of the session: no module of the snapshot's lib has the name of a
-    module of the recorded toolchain, so the Lean that bind, claim-env and claim import is the
+    """Before any lean process of the session: every file of the snapshot's sys tree is the
+    recorded toolchain's (toolchain_problems) and no module of the snapshot's lib has the name of
+    a module of the recorded toolchain, so the Lean that bind, claim-env and claim import is the
     toolchain's."""
     (seal_json, seal_sha, tc_files), f = flags(
         args,
@@ -765,9 +831,17 @@ def preflight(args):
     )
     s = load(seal_json, seal_sha, SEAL_SCHEMA, "seal")
     tcl = toolchain_files(tc_files, f.get("record", RECORD))
+    if bad := toolchain_problems(s, tcl):
+        fail(
+            f"the snapshot's sys tree is not the recorded toolchain's ({len(bad)}): "
+            + "; ".join(bad[:10])
+        )
     if bad := shadow_problems(s, tcl):
         fail(f"the snapshot shadows the toolchain ({len(bad)}): " + "; ".join(bad[:10]))
-    print("preflight: no module of the snapshot's lib is a toolchain module")
+    print(
+        "preflight: the snapshot's sys tree is the toolchain's and no module of its lib is a "
+        "toolchain module"
+    )
 
 
 def pinned_problems(env_mods, s, pins, tcl):
@@ -794,7 +868,11 @@ def pinned(args):
     env_mods = lines_of(env_log, ("env",))["env"]
     if not env_mods:
         fail(f"{env_log} lists no module")
-    bad = shadow_problems(s, tcl) + pinned_problems(env_mods, s, pins, tcl)
+    bad = (
+        toolchain_problems(s, tcl)
+        + shadow_problems(s, tcl)
+        + pinned_problems(env_mods, s, pins, tcl)
+    )
     if bad:
         fail(
             f"the claim's environment holds modules that are not pinned ({len(bad)}): "
@@ -952,11 +1030,7 @@ def write(args):
             + "; ".join(f"{m} at {p}" for m, p in diff[:10])
         )
     tcl = toolchain_files(names["toolchain-files"], record)
-    if bad := [
-        k
-        for k, v in s["files"].items()
-        if k.startswith("sys/") and tcl.get("./" + k[4:]) != v
-    ]:
+    if bad := toolchain_problems(s, tcl):
         fail(
             f"the snapshot's toolchain modules are not the recorded toolchain's: {bad[:5]}"
         )
@@ -994,12 +1068,12 @@ def write(args):
                 fail(f"the {k[:-5]} did not pass ({names[k]})")
     except OSError as e:
         fail(f"the binding is incomplete: {e}")
-    b = lines_of(names["bind-log"], ("module", "claim"))
-    c = lines_of(names["claim-log"], ("env", "claim"))
+    b = lines_of(names["bind-log"], ("module", "claim", "stage"))
+    c = lines_of(names["claim-log"], ("env", "claim", "stage"))
     ce = lines_of(names["claim-env-log"], ("env",))
     if not c["env"] or c["env"] != ce["env"]:
         fail("the claim's environment is not the one listed and pinned before it ran")
-    if not b["claim"] or b["claim"] != c["claim"]:
+    if not b["claim"] or b["claim"] != c["claim"] or b["stage"] != c["stage"]:
         fail(
             "the checked claim is not the claim elaborated from the pinned modules alone"
         )

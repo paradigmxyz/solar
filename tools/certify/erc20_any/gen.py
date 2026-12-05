@@ -22,17 +22,30 @@ and solidity-lean's importer (scripts/verify/uniswap_v2_sources.py, with the sol
 scripts/verify/uniswap_v2_gen.sh pins) run again on those bytes must reproduce
 Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read again afterwards and
 must still have FLAT_SHA256.
+
+The importer and the recipe that pins solc are run or read only with the SHA-256 that gen.pins,
+beside this script, records for them (their bytes at tools/certify/solidity-lean.rev): each is
+read once, checked and then used from those bytes, and solc runs from a private copy of the bytes
+checked against the recipe's digest, made in TMPDIR. run.sh's session runs gen.py --check with
+python3 -I from its read-only copy of the runner, in a step of its own whose output directory
+holds nothing else (confine.py --gen); neg.sh's gen cases run the same pinned importer, without
+that step.
 """
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
+import types
+
+# The SHA-256 of each solidity-lean file gen.py runs or reads to run solc ("SHA256  PATH" lines,
+# PATH relative to the checkout).
+PINS = pathlib.Path(__file__).resolve().parent / "gen.pins"
 
 
 def fail(msg):
@@ -54,31 +67,60 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def pinned(root, rel):
+    """The bytes of the checkout's REL, read once, refused unless gen.pins records their
+    SHA-256."""
+    pins = {}
+    for line in PINS.read_text().splitlines():
+        if line and not line.startswith("#"):
+            d, path = line.split("  ", 1)
+            pins[path] = d
+    if rel not in pins:
+        fail(f"gen.pins pins no {rel}")
+    try:
+        data = (root / rel).read_bytes()
+    except OSError as e:
+        fail(f"cannot read {rel}: {e}")
+    if sha256(data) != pins[rel]:
+        fail(f"{rel} is not the one gen.pins pins")
+    return data
+
+
 def importer(root):
-    """solidity-lean's importer of the port, as the checkout has it."""
-    path = root / "scripts/verify/uniswap_v2_sources.py"
-    spec = importlib.util.spec_from_file_location("uniswap_v2_sources", path)
-    if spec is None or not path.is_file():
-        fail(f"no importer at {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    """solidity-lean's importer of the port: the pinned bytes of the checkout's, run from those
+    bytes."""
+    rel = "scripts/verify/uniswap_v2_sources.py"
+    code = compile(pinned(root, rel), str(root / rel), "exec", dont_inherit=True)
+    mod = types.ModuleType("uniswap_v2_sources")
+    mod.__file__ = str(root / rel)
+    # The importer is the pinned bytes above, run as solidity-lean's script.
+    exec(code, mod.__dict__)  # noqa: S102
     return mod
 
 
 def pinned_solc(root):
-    """The solc the checkout's uniswap_v2_gen.sh pins: SOLC or its cached download, checked."""
-    recipe = (root / "scripts/verify/uniswap_v2_gen.sh").read_text()
+    """The solc the pinned uniswap_v2_gen.sh pins (SOLC or its cached download): a private copy,
+    made in TMPDIR, of the bytes checked against its digest."""
+    recipe = pinned(root, "scripts/verify/uniswap_v2_gen.sh").decode()
     pin = re.search(
         r"^solc_version=(\S+)\nsolc_sha256=([0-9a-f]{64})$", recipe, re.MULTILINE
     )
     if not pin:
         fail("scripts/verify/uniswap_v2_gen.sh pins no solc")
     solc = pathlib.Path(os.environ.get("SOLC") or root / f".cache/solc-{pin.group(1)}")
-    if not solc.is_file() or sha256(solc.read_bytes()) != pin.group(2):
+    try:
+        data = solc.read_bytes()
+    except OSError:
+        data = None
+    if data is None or sha256(data) != pin.group(2):
         fail(
             f"{solc} is not the solc {pin.group(1)} scripts/verify/uniswap_v2_gen.sh pins"
         )
-    return solc
+    fd, path = tempfile.mkstemp(prefix="solc-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.chmod(path, 0o500)
+    return pathlib.Path(path)
 
 
 def bind_imported_ast(root, flat_path, flat, port):
@@ -90,10 +132,13 @@ def bind_imported_ast(root, flat_path, flat, port):
     contract, main_file, d, omit = rows[0]
     if imp.flatten(port, main_file).encode() != flat:
         fail(f"{flat_path.relative_to(root)} is not the stage sources' flattening")
+    solc = pinned_solc(root)
     try:
-        ast = imp.lean_of(str(pinned_solc(root)), flat_path, contract, omit)
+        ast = imp.lean_of(str(solc), flat_path, contract, omit)
     except subprocess.CalledProcessError as e:
         fail(f"the importer failed on {flat_path.relative_to(root)}: {e.stderr}")
+    finally:
+        solc.unlink()
     imported = root / "Contracts/UniswapV2" / d / "Source.lean"
     if not imported.is_file() or imported.read_text() != ast:
         fail(

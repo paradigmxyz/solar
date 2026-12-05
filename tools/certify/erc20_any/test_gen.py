@@ -8,12 +8,13 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-GEN = pathlib.Path(__file__).resolve().parent / "gen.py"
+HERE = pathlib.Path(__file__).resolve().parent
 OPTS = ["-Ogas", "--evm-version", "osaka"]
 RUNTIME = bytes.fromhex("6080604052348015600e575f5ffd5b50")
 TICK = chr(96)
@@ -46,13 +47,35 @@ def flatten(port, main):
 
 
 def lean_of(solc, sol, contract, omit):
+    import os, tempfile
     assert pathlib.Path(solc).read_bytes() == b"solc 0.0.0\\n"
+    assert os.path.dirname(solc) == tempfile.gettempdir(), solc
     return "-- ast of " + hashlib.sha256(pathlib.Path(sol).read_bytes()).hexdigest() + "\\n"
 """
 
 
+RECIPE = "solc_version=0.0.0\nsolc_sha256={}\n"
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def setUpModule():
+    """gen.py copied beside a gen.pins of the synthetic importer and recipe."""
+    global GEN_DIR, GEN
+    GEN_DIR = tempfile.mkdtemp()
+    GEN = pathlib.Path(GEN_DIR) / "gen.py"
+    shutil.copy(HERE / "gen.py", GEN)
+    (GEN.parent / "gen.pins").write_text(
+        "# synthetic\n"
+        f"{sha(IMPORTER.encode())}  scripts/verify/uniswap_v2_sources.py\n"
+        f"{sha(RECIPE.format(sha(SOLC)).encode())}  scripts/verify/uniswap_v2_gen.sh\n"
+    )
+
+
+def tearDownModule():
+    shutil.rmtree(GEN_DIR)
 
 
 def tree(root, roots=ROOTS):
@@ -64,9 +87,7 @@ def tree(root, roots=ROOTS):
         (port / rel).parent.mkdir(parents=True, exist_ok=True)
         (port / rel).write_bytes(data)
     (root / "scripts/verify/uniswap_v2_sources.py").write_text(IMPORTER)
-    (root / "scripts/verify/uniswap_v2_gen.sh").write_text(
-        f"solc_version=0.0.0\nsolc_sha256={sha(SOLC)}\n"
-    )
+    (root / "scripts/verify/uniswap_v2_gen.sh").write_text(RECIPE.format(sha(SOLC)))
     (root / ".cache/solc-0.0.0").write_bytes(SOLC)
     (root / "Contracts/UniswapV2/ERC20").mkdir(parents=True)
     (root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(
@@ -98,7 +119,7 @@ def fresh(path, runtime=RUNTIME, files=("UniswapV2ERC20.sol",)):
     return path
 
 
-def gen(root, emit, name="erc20_any", *extra, flat_sha=None):
+def gen(root, emit, name="erc20_any", *extra, flat_sha=None, tmpdir=None):
     """gen.py with FLAT_SHA256 the flattened port's current digest unless FLAT_SHA is given."""
     if flat_sha is None:
         flat_sha = sha(
@@ -106,6 +127,8 @@ def gen(root, emit, name="erc20_any", *extra, flat_sha=None):
         )
     env = {k: v for k, v in os.environ.items() if k not in ("SOLC", "FLAT_SHA256")}
     env["FLAT_SHA256"] = flat_sha
+    if tmpdir:
+        env["TMPDIR"] = str(tmpdir)
     return subprocess.run(
         [sys.executable, str(GEN), str(root), str(emit), name, *extra],
         capture_output=True,
@@ -299,6 +322,28 @@ class GenTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--statement-out needs --check", r.stderr)
         self.assertFalse(out.exists())
+
+    def test_refuses_an_unpinned_importer_or_recipe(self):
+        # The checkout's importer or recipe changed: refused before it runs or is read for solc.
+        for rel, extra in [
+            ("scripts/verify/uniswap_v2_sources.py", "\nopen('/dev/null')\n"),
+            ("scripts/verify/uniswap_v2_gen.sh", "# changed\n"),
+        ]:
+            with self.subTest(rel):
+                tree(self.root)
+                p = self.root / rel
+                p.write_text(p.read_text() + extra)
+                self.refused(f"{rel} is not the one gen.pins pins", fresh(self.emit))
+                shutil.rmtree(self.root)
+
+    def test_solc_runs_from_a_private_copy(self):
+        # The importer checks that solc is in TMPDIR; the copy is gone afterwards.
+        tree(self.root)
+        priv = pathlib.Path(self.tmp.name) / "priv"
+        priv.mkdir()
+        r = gen(self.root, fresh(self.emit), tmpdir=priv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(priv.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 copies of every byte they read that no other process can reach.
 
     confine.py --seal SEAL_JSON --seal-sha SHA256 --toolchain DIR --certify BIN
-               --certify-sha SHA256 --out DIR -- CMD...
+               --certify-sha SHA256 --out DIR [--gen] -- CMD...
 
 The session is a new user and mount namespace (util-linux unshare). In it, a fresh tmpfs covers
 /var/tmp and holds the session's root, ROOT (plan.ROOT), and on it four more fresh tmpfs: the
@@ -29,6 +29,15 @@ the originals outside changes it: whatever an original held while it was copied,
 the copy, and the copy's digest is what was checked. The four tmpfs are then remounted read-only
 and CMD runs without capabilities (setpriv: an empty bounding set, no inheritable or ambient
 capabilities and no_new_privs), so it cannot remount them writable or mount anything.
+
+With --gen, the generation check runs first, as a step of its own (session.sh gen): in a new PID
+namespace, without capabilities, with the session's root read-only and a fresh tmpfs at ROOT/gen
+its only writable place (ROOT/gen/out as its WORK, ROOT/gen/tmp as its TMPDIR). When it exits,
+every process it started is killed with the namespace. Only then are ROOT/work and ROOT/tmp made,
+and exactly its outputs (GEN_OUT: fresh.json, Statement.lean, gen_check.log, gen_check.time and
+steps) are copied from ROOT/gen/out into WORK, their digests recorded in confine.json; it must
+exit 0 and write no other file. After CMD those files must still hold those digests, except that
+steps, which CMD's steps append to, need only still begin with the generation step's bytes.
 
 WORK also gets seal.json, the seal's bytes the session checked, for the command to read instead
 of the seal's path. CMD then runs with RUNNER, CERTIFY, LEAN, TC, WORK, TMPDIR and SEALED_ROOT
@@ -66,6 +75,8 @@ import plan
 
 ROOT = plan.ROOT
 COVER = os.path.dirname(ROOT)
+# What the generation step (--gen) writes, copied into WORK.
+GEN_OUT = ("fresh.json", "Statement.lean", "gen_check.log", "gen_check.time", "steps")
 # The command runs without any capability in the session's user namespace.
 NO_CAPS = [
     "setpriv",
@@ -95,12 +106,16 @@ def parse(argv):
     head, cmd = argv[:i], argv[i + 1 :]
     if not cmd:
         fail("no command")
+    gen = "--gen" in head
+    if gen:
+        head.remove("--gen")
     a = {
         k: opt(head, f"--{k}")
         for k in ("seal", "seal-sha", "toolchain", "certify", "certify-sha", "out")
     }
     for k in ("seal", "toolchain", "certify", "out"):
         a[k] = os.path.realpath(a[k])
+    a["gen"] = gen
     return a, cmd
 
 
@@ -216,6 +231,12 @@ def copy_in(src, dst):
     return h.hexdigest()
 
 
+def head_digest(path, size=None):
+    """The SHA-256 of PATH's first SIZE bytes, or of all of them."""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read(size)).hexdigest()
+
+
 def seal_dirs(root):
     """Makes every directory under ROOT, and ROOT, read-only (0500)."""
     for d, _, _ in os.walk(root, topdown=False):
@@ -295,6 +316,35 @@ def publish(work, parent_fd, name):
     return names
 
 
+def generate(env, runner):
+    """Runs session.sh gen with the session's root read-only and a fresh tmpfs at ROOT/gen its
+    only writable place, in a new PID namespace whose processes all die with it, and returns its
+    output directory, which must hold exactly GEN_OUT."""
+    g = f"{ROOT}/gen"
+    tmpfs(g, "erc20_any_gen")
+    out, tmp = f"{g}/out", f"{g}/tmp"
+    for d in (out, tmp):
+        os.mkdir(d, 0o700)
+    mount("-o", "remount,bind,ro,nosuid,nodev", COVER)
+    genv = dict(env, WORK=out, TMPDIR=tmp)
+    cmd = ["unshare", "--pid", "--fork", "--kill-child", "--", *NO_CAPS]
+    cmd += ["bash", f"{runner}/erc20_any/session.sh", "gen"]
+    rc = subprocess.run(cmd, env=genv, check=False).returncode
+    mount("-o", "remount,bind,rw,nosuid,nodev", COVER)
+    if rc != 0:
+        for n in ("gen_check.log", "steps"):
+            if os.path.isfile(f"{out}/{n}"):
+                sys.stderr.write(pathlib.Path(out, n).read_text(errors="replace"))
+        fail(f"the generation step exited {rc}")
+    got = sorted(os.listdir(out))
+    if got != sorted(GEN_OUT):
+        fail(f"the generation step wrote {got}, not {sorted(GEN_OUT)}")
+    for n in got:
+        if not stat.S_ISREG(os.lstat(f"{out}/{n}").st_mode):
+            fail(f"the generation step's {n} is not a regular file")
+    return out
+
+
 def inside(a, cmd):
     parent_fd = os.open(os.path.dirname(a["out"]), os.O_RDONLY | os.O_DIRECTORY)
     seal_body = pathlib.Path(a["seal"]).read_bytes()
@@ -312,8 +362,7 @@ def inside(a, cmd):
     )
     cert = f"{bindir}/certify"
     work, tmp = f"{ROOT}/work", f"{ROOT}/tmp"
-    for d in (ROOT, work, tmp):
-        os.mkdir(d, 0o700)
+    os.mkdir(ROOT, 0o700)
     for d in (sealed, tc, bindir, runner):
         tmpfs(d, "erc20_any_" + os.path.basename(d))
     run_list, run_n = copy_tree(str(HERE.parent), runner, lambda rel: True)
@@ -330,6 +379,39 @@ def inside(a, cmd):
     os.chmod(bindir, 0o500)
     for d in (sealed, tc, bindir, runner):
         mount("-o", "remount,bind,ro,nosuid,nodev", d)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in ("LEAN_SRC_PATH", "CERTIFY_TRUSTED_ROOTS", "LEAN_PATH", "LEAN_SYSROOT")
+    }
+    env.update(
+        ERC20_ANY_CONFINED="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        RUNNER=runner,
+        CERTIFY=cert,
+        LEAN=f"{tc}/bin/lean",
+        TC=tc,
+        WORK=work,
+        TMPDIR=tmp,
+        SEALED_ROOT=sealed,
+        LEAN_PATH=f"{sealed}/lib:{sealed}/sys/lib/lean",
+        LEAN_SYSROOT=f"{sealed}/sys",
+    )
+    gen_out = generate(env, runner) if a["gen"] else None
+    for d in (work, tmp):
+        os.mkdir(d, 0o700)
+    gen_sha, gen_steps = {}, 0
+    if gen_out:
+        gen_sha = {n: copy_in(f"{gen_out}/{n}", f"{work}/{n}") for n in GEN_OUT}
+        gen_steps = os.path.getsize(f"{work}/steps")
+        # The command's steps append to the generation step's.
+        os.chmod(f"{work}/steps", 0o600)
+        r = subprocess.run(
+            ["umount", os.path.dirname(gen_out)], capture_output=True, check=False
+        )
+        if r.returncode != 0:
+            fail(f"cannot unmount the generation step's tmpfs: {r.stderr.strip()}")
     pathlib.Path(work, "seal.json").write_bytes(seal_body)
     pathlib.Path(work, "toolchain.files").write_text(tc_list)
     pathlib.Path(work, "runner.files").write_text(run_list)
@@ -350,27 +432,10 @@ def inside(a, cmd):
             "runner": run_n,
         },
     }
+    if a["gen"]:
+        session["gen"] = gen_sha
     pathlib.Path(work, "confine.json").write_text(
         json.dumps(session, indent=1, sort_keys=True) + "\n"
-    )
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in ("LEAN_SRC_PATH", "CERTIFY_TRUSTED_ROOTS", "LEAN_PATH", "LEAN_SYSROOT")
-    }
-    env.update(
-        ERC20_ANY_CONFINED="1",
-        PYTHONDONTWRITEBYTECODE="1",
-        RUNNER=runner,
-        CERTIFY=cert,
-        LEAN=f"{tc}/bin/lean",
-        TC=tc,
-        WORK=work,
-        TMPDIR=tmp,
-        SEALED_ROOT=sealed,
-        LEAN_PATH=f"{sealed}/lib:{sealed}/sys/lib/lean",
-        LEAN_SYSROOT=f"{sealed}/sys",
     )
     rc = subprocess.run([*NO_CAPS, *cmd], env=env, check=False).returncode
     bad = [f"the command exited {rc}"] if rc != 0 else []
@@ -380,6 +445,12 @@ def inside(a, cmd):
         if not read_only(d)
     ]
     bad += [f"snapshot: {x}" for x in plan.seal_problems(s, sealed)]
+    bad += [
+        f"the generation step's {n} changed"
+        for n, d in gen_sha.items()
+        if not os.path.isfile(f"{work}/{n}")
+        or head_digest(f"{work}/{n}", gen_steps if n == "steps" else None) != d
+    ]
     if bad:
         failed = os.path.basename(a["out"]) + ".failed"
         os.mkdir(failed, 0o755, dir_fd=parent_fd)

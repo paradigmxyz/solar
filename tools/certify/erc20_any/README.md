@@ -36,18 +36,31 @@ specification.
    the session publishes its files (to `OUT/session`) only if the command exited 0 and all of that
    held. The copies are memory: the snapshot, the toolchain's `bin` and `lib/lean` and the runner.
 
-   In the session (`session.sh run`), `gen.py --check` accepts the checkout's generated modules as
-   this run's and writes the statement it generated, and `plan.py preflight` refuses a snapshot
-   module that has a toolchain module's name. Then, in this order:
+   In the session, `confine.py --gen` first runs `gen.py --check` as a step of its own
+   (`session.sh gen`): in a new PID namespace, without capabilities, with the session's root
+   read-only and a fresh tmpfs its only writable place. It accepts the checkout's generated
+   modules as this run's and writes the statement it generated; every process it started dies
+   with its namespace, and exactly its outputs (the emit, the statement, its log, time and step
+   line) are copied into the work directory, with their digests in `confine.json`, which must
+   still hold after the run (the steps file need only still begin with its line). It runs the
+   importer and reads the solc recipe only with the SHA-256 `gen.pins` records for each, from the
+   bytes it checked, and runs solc from a private copy.
+   Then (`session.sh run`) `plan.py preflight` refuses, before any `lean` process, a snapshot whose
+   `sys` tree, on Lean's search path, is not the recorded toolchain's (every file under
+   `sys/lib/lean` with the toolchain's digest at the same path, and each module with exactly the
+   toolchain's files beside its `.olean`), and a snapshot module that has a toolchain module's
+   name. Then, in this order:
    - `certify check-final` reads the snapshot's modules as data (no code of theirs runs);
    - the binding (`plan.py bind`) is a `lean` process that imports Lean alone and reads the
      checked environment from the snapshot as data (`loadExts := false`), so no initializer, macro,
      elaborator or attribute of the snapshot's modules runs or is in scope. It checks that
      `Final.final` is a theorem of `Final.Statement` and that the claim, the statement's last
      conjunct, is exactly `SolidCore.Verify.Generic.Expected` applied to `src`, `specAny` or
-     `specScoped` and `runtimeBytes`; it prints the module of every constant the claim reaches
-     and a canonical text of each constant of `Final` it reaches (a reached constant of the
-     statement module must be one of them);
+     `specScoped` and `runtimeBytes`. Then, for the whole of `Final.Statement`, every conjunct,
+     it prints the module of every constant it reaches, a canonical text of each constant of
+     `Final` it reaches (a reached constant of the statement module must be one of them) and the
+     name and type of each stage export constant it names (the bytecode and manifest fields),
+     which must be a definition and whose value and module it does not follow;
    - the listing of the claim's environment (`plan.py claim-env`), read as data the same way;
    - `plan.py pinned`: every module of that environment is the base pins' (EXPECT_BASE_PINS:
      `plan.py pins` of the independently built and admitted solidity-lean base, the same package
@@ -55,17 +68,22 @@ specification.
      opens for it: `.olean`, `.olean.private`, `.olean.server`, `.ir` and `.ir.sig` (the `.ir`
      files hold the code the interpreter runs for the module);
    - only then the claim (`plan.py claim`), the one `lean` process that imports modules and so runs
-     their code: it elaborates the statement's definitions again, without `Statement`, in
-     `Certified.erc20_any.Claim` with only the pinned modules among its imports, and prints the
-     same texts and every module of its environment.
+     their code: it elaborates the statement module's whole text again, `Statement` included, in
+     `Certified.erc20_any.Claim` with only the pinned modules among its imports and each stage
+     export constant the statement may name declared as an axiom of its type (the generated
+     modules that define them are not pinned), and prints the same texts for `Statement` and
+     every module of its environment. A statement naming any other stage export constant is
+     refused before it runs.
 
    `plan.py write` refuses unless the two texts agree (so no notation, instance or macro of an
    unpinned module, such as the stage export, changed how the claim elaborated in the build; the
    texts hold `runtimeBytes`, which the claim elaborates from the generated statement, this run's
    emit byte for byte), the claim's environment is the one listed and pinned before it ran, and
    every module the checked claim reaches is the base pins' or the recorded toolchain's, apart from
-   the statement module, whose constants the texts compare. The statement's other conjuncts are
-   proved too, but the claim is its last. It writes the run manifest `OUT/session/run.json`: the checkout's HEAD, the
+   the statement module, whose constants the texts compare, and the stage constants' names and
+   types agree. So the checked `Statement` is, conjunct for conjunct, the one elaborated from
+   pinned modules, with only the stage constants' values left to the build; the bytes conjunct
+   binds the bytecode's to `runtimeBytes`. It writes the run manifest `OUT/session/run.json`: the checkout's HEAD, the
    fresh emit, the certify and solar executables, the toolchain, the seal, the pins, the session's
    outputs by name and digest, every input file's digest and every module of the final theorem's
    closure at its path in the session. It prints the manifest's SHA-256 and never replaces an

@@ -44,6 +44,11 @@ end Certified.{NAME}.Final
 """
 
 
+# What bind and claim print for the stage export's bytecode, which the statement names (the
+# form a real run prints).
+STAGE_LINE = "stage _.7:SolarTV.6:Export.14:UniswapV2ERC20.8:bytecode [] (a (c _.4:List 0) (c _.3:Nat))\n"
+
+
 def run(*args, env=None):
     return subprocess.run(
         [sys.executable, str(PLAN), *map(str, args)],
@@ -123,10 +128,11 @@ def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, ro
     )
     (work / "bind.log").write_text(
         "module Init.Prelude\nmodule Verify.Generic.Expected\n"
-        f"module {NAME}.Statement\nclaim def @_.7:specAny\n"
+        f"module {NAME}.Statement\nclaim def @_.7:specAny\n{STAGE_LINE}"
     )
     (work / "claim.log").write_text(
         "env Init.Prelude\nenv Verify.Generic.Expected\nclaim def @_.7:specAny\n"
+        + STAGE_LINE
     )
     (work / "claim_env.log").write_text(
         "env Init.Prelude\nenv Verify.Generic.Expected\n"
@@ -756,9 +762,16 @@ class PlanTest(unittest.TestCase):
             + plan.BIND_RUN.replace("@M@", f"{NAME}.Final")
             .replace("@F@", plan.FINAL_NS)
             .replace("@E@", plan.EXPECTED)
-            .replace("@S@", plan.STATEMENT_MOD),
+            .replace("@S@", plan.STATEMENT_MOD)
+            .replace("@STOP@", plan.STOP),
         )
         self.assertIn("(loadExts := false)", plan.BIND_RUN)
+        # The whole statement is bound, every conjunct; the stage export's constants are named
+        # with their types and must be definitions.
+        self.assertIn('#[f ++ "Statement".toName]', plan.BIND_RUN)
+        self.assertIn(
+            '"SolarTV.Export.UniswapV2ERC20.bytecode"', r.stdout.split("let stop")[1]
+        )
         self.assertNotIn("import " + NAME, r.stdout)
 
     def test_claim_env_source(self):
@@ -873,6 +886,56 @@ class PlanTest(unittest.TestCase):
         self.refused(run("preflight", *args, "--record", self.co.record), msg)
         self.refused(self.co.write(out2), msg)
 
+    def test_preflight_refuses_a_sys_tree_other_than_the_toolchain(self):
+        # The snapshot's sys tree, on Lean's search path, is checked before any lean process: a
+        # sys module whose bytes, or whose loaded files, are not the recorded toolchain's.
+        self.co.prepare(self.out)
+        work = self.out / "session"
+        good = (work / "toolchain.files").read_text()
+        prelude = sha_of(self.co.mods["Init.Prelude"])
+        private = sha_of(self.co.mods["Init.Prelude"] + ".private")
+        for why, lst, msg in [
+            (
+                "a substituted module",
+                good.replace(prelude, "1" * 64),
+                "sys/lib/lean/Init/Prelude.olean is not the recorded toolchain's",
+            ),
+            (
+                "a loaded file the toolchain lacks",
+                "".join(x for x in good.splitlines(True) if not x.startswith(private)),
+                "sys/lib/lean/Init/Prelude.olean.private is not the toolchain's",
+            ),
+            (
+                "a loaded file the snapshot lacks",
+                good + "2" * 64 + "  ./lib/lean/Init/Prelude.ir\n",
+                "sys/lib/lean/Init/Prelude.ir is missing beside its module",
+            ),
+        ]:
+            with self.subTest(why):
+                (work / "toolchain.files").write_text(lst)
+                self.co.record.write_text(hashlib.sha256(lst.encode()).hexdigest())
+                args = [self.out / "seal.json", self.co.seal_sha[self.out]]
+                r = run(
+                    "preflight",
+                    *args,
+                    work / "toolchain.files",
+                    "--record",
+                    self.co.record,
+                )
+                self.refused(r, msg)
+                self.assertIn("is not the recorded toolchain's (", r.stderr)
+                self.refused(self.co.write(self.out), msg)
+                self.refused(self.pinned(work / "claim_env.log"), msg)
+
+    def test_toolchain_problems(self):
+        tcl = {"./lib/lean/Init/Prelude.olean": "a"}
+        s = {"files": {"sys/lib/lean/Init/Prelude.olean": "a", "lib/X.olean": "b"}}
+        self.assertEqual(plan.toolchain_problems(s, tcl), [])
+        s["files"]["sys/bin/lean"] = "c"
+        self.assertEqual(
+            plan.toolchain_problems(s, tcl), ["sys/bin/lean is not under sys/lib/lean"]
+        )
+
     def test_a_copy_of_the_snapshot_is_checked_by_its_bytes(self):
         self.co.prepare(self.out)
         s = json.loads((self.out / "seal.json").read_text())
@@ -902,8 +965,8 @@ class PlanTest(unittest.TestCase):
         r = run("claim", self.co.fresh, self.co.statement, "--pins", self.co.pins)
         self.assertEqual(r.returncode, 0, r.stderr)
         src = r.stdout
-        # Only the pinned import; the claim's definitions in Claim; no Statement, which names the
-        # stage export.
+        # Only the pinned import; the whole statement module in Claim, its Statement included,
+        # with the stage export's constants declared as axioms of their types.
         self.assertTrue(
             src.startswith(
                 "import Verify.Generic.Expected\nimport Lean.Elab.Command\n\n"
@@ -911,13 +974,26 @@ class PlanTest(unittest.TestCase):
             src[:200],
         )
         self.assertNotIn("uv2_erc20", src)
-        self.assertNotIn("def Statement", src)
+        self.assertIn("def Statement : Prop :=\n", src)
+        self.assertIn(plan.CLAIM + "\n", src)
         self.assertNotIn("Final", src)
-        self.assertIn(f"namespace Certified.{NAME}.Claim\n", src)
+        self.assertIn(
+            "axiom SolarTV.Export.UniswapV2ERC20.bytecode : List Nat\n\n"
+            f"namespace Certified.{NAME}.Claim\n",
+            src,
+        )
+        for n, ty in plan.STAGE.items():
+            self.assertIn(f"axiom {n} : {ty}\n", src)
         self.assertIn("def runtimeBytes : List Nat := [96, 128]\n", src)
         self.assertTrue(
-            src.endswith(plan.ENC + plan.CLAIM_RUN.replace("@C@", plan.CLAIM_NS))
+            src.endswith(
+                plan.ENC
+                + plan.CLAIM_RUN.replace("@C@", plan.CLAIM_NS).replace(
+                    "@STOP@", plan.STOP
+                )
+            )
         )
+        self.assertIn('#[p ++ "Statement".toName]', plan.CLAIM_RUN)
         empty = self.tmp / "pins-other"
         empty.write_text("0" * 64 + "  Other.olean\n")
         self.refused(
@@ -946,6 +1022,51 @@ class PlanTest(unittest.TestCase):
         p.write_text(p.read_text().replace("claim def @_.7:specAny'\n", ""))
         self.refused(
             self.co.write(self.out), "not the claim elaborated from the pinned modules"
+        )
+
+    def test_checked_statement_other_than_the_claim_is_refused(self):
+        # A checked Statement with a conjunct replaced by True (or a stage constant of another
+        # type) prints another text for the statement than the claim elaborated from the
+        # generated statement does.
+        for why, log, old, new in [
+            (
+                "a conjunct replaced by True",
+                "bind.log",
+                "claim def @_.7:specAny\n",
+                "claim def @_.7:specAny\nclaim def @_.9:Statement [] Prop True\n",
+            ),
+            (
+                "a stage constant of another type",
+                "bind.log",
+                STAGE_LINE,
+                STAGE_LINE.replace("(a (c _.4:List 0) (c _.3:Nat))", "(c _.3:Nat)"),
+            ),
+            ("a stage constant not reached", "claim.log", STAGE_LINE, ""),
+        ]:
+            with self.subTest(why):
+                out = self.tmp / why.replace(" ", "_")
+                out.mkdir()
+                self.co.prepare(out)
+                p = out / "session" / log
+                p.write_text(p.read_text().replace(old, new))
+                self.refused(
+                    self.co.write(out),
+                    "not the claim elaborated from the pinned modules",
+                )
+
+    def test_statement_naming_another_stage_constant_is_refused(self):
+        self.co.statement.write_text(
+            STATEMENT.replace(
+                "  -- bytes\n",
+                "  SolarTV.Export.UniswapV2ERC20.Evm11.x = 0 ∧\n  -- bytes\n",
+            )
+        )
+        msg = (
+            "names SolarTV.Export.UniswapV2ERC20.Evm11.x, which is not a stage constant"
+        )
+        self.refused(run("bind", self.co.fresh, self.co.statement), msg)
+        self.refused(
+            run("claim", self.co.fresh, self.co.statement, "--pins", self.co.pins), msg
         )
 
     def test_unpinned_or_changed_modules_are_refused(self):
