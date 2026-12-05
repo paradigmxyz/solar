@@ -8,9 +8,10 @@
 
 use crate::{
     Error, Result, generic, guard,
-    lake::{LakeLean, LakeSettings},
+    lake::{LakeLean, LakeSettings, Log},
     pins, provenance,
     run::{self, Layout, Solar},
+    sandbox::{RUN_OUT, RUN_REPLAY},
     solc,
     step::{self, Step},
     util,
@@ -368,11 +369,15 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
     Ok((path, commit, caveats))
 }
 
+/// The run directory's step log, which the driver opens through its held handle.
+const RUN_LOG: &str = "lake.log";
+
 /// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
 /// run's `Certified/NAME/` besides those `scripts/certify` wrote there
 /// ([`provenance::is_generated_output`]): the run's copy of its source `NAME.sol`, the bytecode
 /// pin `bytecode.hex`, the facts, solc's AST, the request and its mutants, the pins, Lean's
-/// documents, the verdict, the receipt manifest and the admissions.
+/// documents under `out/`, the pinned replay's `replay/`, the step log, the verdict, the
+/// receipt manifest and the admissions.
 pub fn is_run_output(path: &str) -> bool {
     let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
         return false;
@@ -401,8 +406,8 @@ pub fn is_run_output(path: &str) -> bool {
         ]
         .iter()
         .any(|f| file == f.as_str())
-        || ["pins.json", "check_final.json", "solc_ast.json"].contains(&file)
-        || [layout.facts_dir.as_str(), "admission"]
+        || ["pins.json", "check_final.json", "solc_ast.json", RUN_LOG].contains(&file)
+        || [layout.facts_dir.as_str(), "admission", RUN_OUT, RUN_REPLAY]
             .iter()
             .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
 }
@@ -567,6 +572,10 @@ pub fn run_prepare(
     let staging = Arc::new(util::private_run_dir(root, Path::new(run::RUNS_DIR), &name)?);
     let dir = staging.path();
     let staged = staging.shown().display();
+    // The only directories a Lean step may write in: the rest of the run's directory, the
+    // request and the documents it names, is mounted read-only into every step.
+    staging.mkdir(RUN_OUT)?;
+    staging.mkdir(RUN_REPLAY)?;
     let export = run::compile_and_export(
         &Solar { path: solar_path.clone() },
         &lean_dir,
@@ -661,9 +670,16 @@ pub fn run_prepare(
     if args.prepare_only {
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
-        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        // PREPARED only once the final checks pass: the request, its source and every document
+        // it names are still the bytes it names, read through the handle, and the directory's
+        // name still names it. A refused run leaves no verdict that says otherwise.
         staging.check_digest(Path::new(&layout.request), &request_sha256)?;
+        staging.check_digest(Path::new(&request.source.path), &request.source.sha256)?;
+        for d in &request.documents {
+            staging.check_digest(Path::new(&d.path), &d.sha256)?;
+        }
         staging.check_named()?;
+        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -682,7 +698,8 @@ pub fn run_prepare(
         guard::clean_build(&lean_dir)?;
     }
     caveats.extend(provenance::Caveats::clean_build(&penv));
-    let log = lean_dir.join(format!(".lake/certify-{name}.log"));
+    // The log of every lake process, in the run's directory, opened through its handle.
+    let log = Log::Held { dir: staging.clone(), name: RUN_LOG.into() };
     // Each module builds through the step wrapper: the read-only home but the package's build and
     // the run's directory, mounted from the handle it inherits, and a child cgroup of
     // CERTIFY_CGROUP_PARENT when the caller delegates one.
@@ -724,7 +741,10 @@ pub fn run_prepare(
         crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
-    lean.replay_receipt = Some(dir.join(&layout.replay));
+    // The replay writes its receipt in the run's out directory; the driver keeps the bytes it read
+    // and checked there as the run's receipt.
+    let replay_out = dir.join(RUN_OUT).join(&layout.replay);
+    lean.replay_receipt = Some(replay_out.clone());
     lean.staging = Some(staging.clone());
     lean.expect(&request_path, request_sha256);
     let tier = tier_name(request.tier);
@@ -808,9 +828,12 @@ pub fn run_prepare(
         ),
     }));
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
-    let mut receipts = vec![layout.request.clone()];
-    if dir.join(&layout.replay).is_file() {
-        receipts.push(layout.replay.clone());
+    let mut receipts = vec![(layout.request.clone(), request_sha256)];
+    if record.replay.is_some()
+        && let Some(bytes) = lean.output(&replay_out)
+    {
+        util::write(&dir.join(&layout.replay), bytes)?;
+        receipts.push((layout.replay.clone(), util::sha256(bytes)));
     }
     let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
     let finish = run::Finish {
@@ -824,13 +847,14 @@ pub fn run_prepare(
         env: env.0.clone(),
         options,
         source: source_in_run,
+        source_sha256: util::sha256(&source_bytes),
         compiler: export.manifest.compiler.version.clone(),
         solar_sha256: util::sha256_file(&solar_path)?,
         negatives,
         admission: step::admissions(&admission_dir)?,
         receipts,
     };
-    run::finish(dir, &layout, &export, record, verdict.clone(), finish)?;
+    run::finish(dir, Some(&staging), &layout, &export, record, verdict.clone(), finish)?;
     let _ = writeln!(out, "{}", verdict.line);
     Ok(verdict.exit)
 }
@@ -848,7 +872,7 @@ pub fn argument_caveats(args: &RunArgs) -> Vec<String> {
 /// The lake of a run's Lean steps in the checkout `lean_dir`: every lake process that builds
 /// (the modules step and each build) runs through `CERTIFY_WRAP`, as `scripts/certify`'s
 /// `run` ran them; the kernel replay and the final check never do.
-pub fn run_lake(lake: &Path, lean_dir: &Path, settings: &LakeSettings, log: PathBuf) -> LakeLean {
+pub fn run_lake(lake: &Path, lean_dir: &Path, settings: &LakeSettings, log: Log) -> LakeLean {
     LakeLean::new(lake.to_path_buf(), lean_dir.to_path_buf(), settings.clone(), log)
 }
 
@@ -1211,7 +1235,7 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
         let lean_dir = tmp.path().join("lean");
         std::fs::create_dir(&lean_dir).unwrap();
         let mut lean =
-            run_lake(Path::new("lake"), &lean_dir, &settings, tmp.path().join("lake.log"));
+            run_lake(Path::new("lake"), &lean_dir, &settings, tmp.path().join("lake.log").into());
         let step = Step { unit: "build-X".into(), ..Default::default() };
         lean.build_prefix = step_prefix(Path::new("/bin/solar-certify"), &step);
         lean.checker = Some(crate::lake::Checker {
@@ -1281,7 +1305,10 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/foo/certify_request.json",
             "Certified/foo/certify_request.evm-add-sub.json",
             "Certified/foo/pins.json",
-            "Certified/foo/lean_report.json",
+            "Certified/foo/out/lean_report.json",
+            "Certified/foo/out/check_final.json",
+            "Certified/foo/replay/.lake/build/x.olean",
+            "Certified/foo/lake.log",
             "Certified/foo/replay_receipt.json",
             "Certified/foo/check_final.json",
             "Certified/foo/verdict.json",
@@ -1303,6 +1330,9 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/foo/sub/bytecode.hex",
             "Certified/foo/certify_request..json",
             "Certified/foo/facts",
+            "Certified/foo/out",
+            "Certified/foo/replay/",
+            "Certified/foo/sub/lake.log",
             "Certified/Foo/pins.json",
             "Other/foo/pins.json",
             "Certified/foo/sub/pins.json",
@@ -1426,9 +1456,12 @@ CERTIFY_EXAMPLES is not UTF-8
             "solc_ast.json",
             "certify_request.json",
             "certify_request.evm-add-sub.json",
-            "lean_report.json",
+            "out/lean_report.json",
+            "out/replay_receipt.json",
+            "out/check_final.json",
+            "replay/.lake/build/x.olean",
+            "lake.log",
             "replay_receipt.json",
-            "check_final.json",
             "record.json",
             "verdict.json",
             "MANIFEST.json",

@@ -21,6 +21,8 @@ use solar_certify_schema::{
 };
 use std::{
     collections::BTreeSet,
+    fs::File,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -46,37 +48,43 @@ pub const CLEAN_BUILD_CACHES: [&str; 5] =
 /// `CERTIFY_CLEAN_BUILD=1`: removes every build directory of the checkout and its path
 /// dependencies (outside `.lake/packages`, whose git-pinned packages stay trusted by directory)
 /// and the caches [CLEAN_BUILD_CACHES] names in its `.lake`, so every module of the package is
-/// compiled again from its source. A link among them is removed, not followed.
+/// compiled again from its source. A link among them is removed, not followed. The caches are
+/// removed through a handle on `.lake` opened without following a link, and a `.lake` that is a
+/// link is refused before anything is removed.
 pub fn clean_build(lean_dir: &Path) -> Result<()> {
-    fn walk(dir: &Path, packages: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+    fn walk(dir: &Path, skip: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         let entries = std::fs::read_dir(dir)
             .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
         for entry in entries {
             let entry = entry.map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
             let path = entry.path();
             let ty = entry.file_type().map_err(|e| Error::io("reading a file type", e))?;
-            if !ty.is_dir() || path == packages {
+            if !ty.is_dir() || path == skip {
                 continue;
             }
             if path.ends_with(".lake/build") {
                 found.push(path);
             } else {
-                walk(&path, packages, found)?;
+                walk(&path, skip, found)?;
             }
         }
         Ok(())
     }
     let lake = lean_dir.join(".lake");
+    let held = open_lake(&lake)?;
+    // The package's own .lake goes by its handle below: the walk never enters it (nor, with it,
+    // .lake/packages).
     let mut doomed = Vec::new();
-    walk(lean_dir, &lake.join("packages"), &mut doomed).map_err(|e| {
+    walk(lean_dir, &lake, &mut doomed).map_err(|e| {
         Error::refused(format!(
             "cannot remove the build directories of {}: {e}",
             lean_dir.display()
         ))
     })?;
-    // The caches by name, as `rm -rf` does: a link there (which the walk does not enter) is
-    // removed, never followed.
-    doomed.extend(CLEAN_BUILD_CACHES.iter().map(|c| lake.join(c)));
+    // The caches by name below the handle, as `rm -rf` does: a link there is removed, never
+    // followed.
+    let below = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    doomed.extend(CLEAN_BUILD_CACHES.iter().map(|c| below.join(c)));
     for path in doomed {
         let removed = match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
@@ -86,10 +94,54 @@ pub fn clean_build(lean_dir: &Path) -> Result<()> {
         match removed {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::refused(format!("cannot remove {}: {e}", path.display()))),
+            Err(e) => {
+                let shown = match path.strip_prefix(&below) {
+                    Ok(rel) => lake.join(rel),
+                    Err(_) => path.clone(),
+                };
+                return Err(Error::refused(format!("cannot remove {}: {e}", shown.display())));
+            }
         }
     }
-    util::create_dir(&lake.join("build"))
+    match std::fs::create_dir(below.join("build")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(Error::io(format!("creating {}", lake.join("build").display()), e)),
+    }
+}
+
+/// The checkout's `.lake`, made where missing and opened as a directory without following a
+/// link: a `.lake` that is a link, or no directory, is refused.
+fn open_lake(lake: &Path) -> Result<File> {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(lake)
+    };
+    let opened = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(lake) {
+            Ok(()) => open(),
+            Err(c) if c.kind() == std::io::ErrorKind::AlreadyExists => open(),
+            Err(c) => Err(c),
+        },
+        other => other,
+    };
+    // Linux answers O_NOFOLLOW on a link with ELOOP, or with ENOTDIR beside O_DIRECTORY.
+    opened.map_err(|e| match e.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR)
+            if std::fs::symlink_metadata(lake).is_ok_and(|m| m.is_symlink()) =>
+        {
+            Error::refused(format!(
+                "{} is a symbolic link: a clean build never removes what it points at",
+                lake.display()
+            ))
+        }
+        Some(libc::ELOOP | libc::ENOTDIR) => {
+            Error::refused(format!("{} is not a directory", lake.display()))
+        }
+        _ => Error::io(format!("opening {}", lake.display()), e),
+    })
 }
 
 /// A [`Lean`] whose builds can run each module under its own command prefix.
@@ -101,6 +153,11 @@ pub trait StepLean: Lean {
     fn check_frozen(&mut self) -> Result<()> {
         Ok(())
     }
+
+    /// The report a step wrote at `path`.
+    fn read_report(&self, path: &Path) -> Result<String> {
+        util::read_to_string(path)
+    }
 }
 
 impl StepLean for lake::LakeLean {
@@ -110,6 +167,10 @@ impl StepLean for lake::LakeLean {
 
     fn check_frozen(&mut self) -> Result<()> {
         Self::check_frozen(self)
+    }
+
+    fn read_report(&self, path: &Path) -> Result<String> {
+        Self::read_report(self, path)
     }
 }
 
@@ -283,7 +344,7 @@ pub fn run_controls(
                     }
                     lean.set_build_prefix(Vec::new());
                 }
-                let text = util::read_to_string(&report_path).ok()?;
+                let text = lean.read_report(&report_path).ok()?;
                 LeanReport::read(&text).ok().map(|r| refused_classes(&r))
             })();
             Control { id: negative.id, expected: negative.expected_class, got }
@@ -384,6 +445,45 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
 .lake/certify-runs/r.0/certify_request.json: true
 .lake/packages/mathlib/.lake/build: true
 vendor/evm/.lake/build: false
+"#]]
+        );
+    }
+
+    /// A `.lake` that is a link is refused before anything is removed: what it points at stays.
+    #[test]
+    fn clean_build_refuses_a_linked_lake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("lean"), dir.path().join("outside"));
+        for d in ["build/lib", "config", "certify-tool"] {
+            std::fs::create_dir_all(outside.join(d)).unwrap();
+            std::fs::write(outside.join(d).join("canary"), "kept").unwrap();
+        }
+        std::fs::create_dir_all(root.join("vendor/evm/.lake/build")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".lake")).unwrap();
+        let e = clean_build(&root).unwrap_err().to_string();
+        let mut out = vec![e.replace(dir.path().to_str().unwrap(), "<tmp>")];
+        for d in ["build/lib", "config", "certify-tool"] {
+            out.push(format!("{d}/canary: {}", outside.join(d).join("canary").exists()));
+        }
+        out.push(format!("vendor build: {}", root.join("vendor/evm/.lake/build").exists()));
+        // A .lake that is a file is no directory.
+        std::fs::remove_file(root.join(".lake")).unwrap();
+        std::fs::write(root.join(".lake"), "").unwrap();
+        out.push(
+            clean_build(&root)
+                .unwrap_err()
+                .to_string()
+                .replace(dir.path().to_str().unwrap(), "<tmp>"),
+        );
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+<tmp>/lean/.lake is a symbolic link: a clean build never removes what it points at
+build/lib/canary: true
+config/canary: true
+certify-tool/canary: true
+vendor build: true
+<tmp>/lean/.lake is not a directory
 "#]]
         );
     }

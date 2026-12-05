@@ -183,6 +183,20 @@ impl HeldDir {
     /// relative to the one before it without following a symbolic link, so a file put in its
     /// place since the run wrote it, whether a link or another file renamed over it, is refused.
     pub fn check_digest(&self, rel: &Path, digest: &Sha256Hex) -> Result<()> {
+        let bytes = self.read(rel)?;
+        if sha256(&bytes) != *digest {
+            return Err(Error::refused(format!(
+                "{} is not the file the run wrote: its contents changed",
+                self.shown.join(rel).display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The bytes of `rel`, a plain relative path to a regular file below the open directory,
+    /// read through the directory's handle, each component opened relative to the one before it
+    /// without following a symbolic link; refuses a link, a missing file or anything else.
+    pub fn read(&self, rel: &Path) -> Result<Vec<u8>> {
         let rel = plain(rel, &self.shown)?;
         let refuse = |why: &str| {
             Error::refused(format!(
@@ -190,17 +204,13 @@ impl HeldDir {
                 self.shown.join(&rel).display()
             ))
         };
-        let bytes = self.read_below(&rel).map_err(|e| match e {
+        self.read_below(&rel).map_err(|e| match e {
             Errno::ELOOP => refuse("it is a symbolic link"),
             Errno::ENOENT => refuse("it is missing"),
             Errno::ENOTDIR => refuse("its path holds a symbolic link or a file"),
             Errno::EINVAL => refuse("it is not a regular file"),
             e => refuse(&format!("it cannot be read ({e})")),
-        })?;
-        if sha256(&bytes) != *digest {
-            return Err(refuse("its contents changed"));
-        }
-        Ok(())
+        })
     }
 
     /// The bytes of the regular file `rel` (plain components) below the open directory, read
@@ -245,6 +255,50 @@ impl HeldDir {
         self.fd.as_raw_fd()
     }
 
+    /// Makes the directory `name`, one plain component, in the open directory through its
+    /// handle; one already there must be a directory, never a symbolic link.
+    pub fn mkdir(&self, name: &str) -> Result<()> {
+        let at = self.shown.join(name);
+        one_name(name, &self.shown)?;
+        match mkdirat(&self.fd, name, Mode::from_bits_truncate(0o700)) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(e) => return Err(Error::io(format!("creating {}", at.display()), e.into())),
+        }
+        match fstatat(&self.fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFDIR => Ok(()),
+            _ => Err(Error::refused(format!("{} is not a directory", at.display()))),
+        }
+    }
+
+    /// The regular file `name`, one plain component, in the open directory, opened for
+    /// appending through its handle and made when it is missing; a symbolic link there is
+    /// refused, never followed.
+    pub fn open_append(&self, name: &str) -> Result<File> {
+        let at = self.shown.join(name);
+        one_name(name, &self.shown)?;
+        let flags = OFlag::O_WRONLY
+            | OFlag::O_APPEND
+            | OFlag::O_CREAT
+            | OFlag::O_NOFOLLOW
+            | OFlag::O_CLOEXEC
+            | OFlag::O_NONBLOCK;
+        let fd = openat(&self.fd, name, flags, Mode::from_bits_truncate(0o600)).map_err(
+            |e| match e {
+                Errno::ELOOP => Error::refused(format!(
+                    "{} is a symbolic link: a run's log is never followed elsewhere",
+                    at.display()
+                )),
+                e => Error::io(format!("opening {}", at.display()), e.into()),
+            },
+        )?;
+        let st =
+            fstat(&fd).map_err(|e| Error::io(format!("opening {}", at.display()), e.into()))?;
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(Error::refused(format!("{} is not a regular file", at.display())));
+        }
+        Ok(File::from(fd))
+    }
+
     fn stat_held(&self) -> Result<FileStat> {
         fstat(&self.fd)
             .map_err(|e| Error::io(format!("reading {}", self.shown.display()), e.into()))
@@ -261,6 +315,15 @@ fn plain(rel: &Path, under: &Path) -> Result<PathBuf> {
             rel.display(),
             under.display()
         )))
+    }
+}
+
+/// Refuses unless `name` is one plain path component.
+fn one_name(name: &str, under: &Path) -> Result<()> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(Error::refused(format!("{name} is not a plain name in {}", under.display()))),
     }
 }
 

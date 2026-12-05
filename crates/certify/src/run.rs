@@ -8,7 +8,7 @@
 
 use crate::{
     Error, Result,
-    util::{self, sha256},
+    util::{self, HeldDir, sha256},
 };
 use solar_certify_schema::{
     Body, Kind, Sha256,
@@ -258,7 +258,7 @@ impl Default for Layout {
             stages_dir: "gen".into(),
             facts_dir: "facts".into(),
             request: "certify_request.json".into(),
-            report: "lean_report.json".into(),
+            report: "out/lean_report.json".into(),
             replay: "replay_receipt.json".into(),
             record: "record.json".into(),
             verdict: "verdict.json".into(),
@@ -943,6 +943,8 @@ pub struct Finish {
     pub options: Vec<String>,
     /// The source, relative to the run's directory.
     pub source: String,
+    /// The SHA-256 of the source the run compiled.
+    pub source_sha256: Sha256,
     /// The compiler's version string.
     pub compiler: String,
     /// The solar binary's SHA-256.
@@ -951,34 +953,50 @@ pub struct Finish {
     pub negatives: Vec<String>,
     /// The memory-capped units the run admitted.
     pub admission: Vec<Admission>,
-    /// Further receipts the run left (the request, Lean's report...), relative to the run's
-    /// directory; each must exist.
-    pub receipts: Vec<String>,
+    /// Further receipts the run left (the request, the replay's receipt...), relative to the run's
+    /// directory, each with the SHA-256 the driver took when it wrote or read it.
+    pub receipts: Vec<(String, Sha256)>,
 }
 
-/// Writes the record, the verdict, `receipts.sha256` and the receipt manifest into `dir`, and
-/// returns the manifest.
+/// Writes the record, `receipts.sha256`, the receipt manifest and, last, the verdict into `dir`,
+/// and returns the manifest. The receipts are the digests the driver took, never taken again from
+/// the files: before anything is written, the source, each export and each further receipt must
+/// still be those bytes, read through `held`, the run's directory's handle, when there is one
+/// ([HeldDir::check_digest]); a file changed since is refused. A verdict on disk thus means every
+/// other file of the run was written.
 pub fn finish(
     dir: &Path,
+    held: Option<&HeldDir>,
     layout: &Layout,
     export: &Export,
     record: Record,
     verdict: Verdict,
     finish: Finish,
 ) -> Result<RunManifest> {
+    let check = |rel: &str, digest: &Sha256| -> Result<()> {
+        match held {
+            Some(held) => held.check_digest(Path::new(rel), digest),
+            None if util::sha256_file(&dir.join(rel))? == *digest => Ok(()),
+            None => Err(Error::refused(format!(
+                "{} is not the file the run wrote: its contents changed",
+                dir.join(rel).display()
+            ))),
+        }
+    };
+    let mut receipts = export.exports.clone();
+    receipts.insert(finish.source.clone(), finish.source_sha256);
+    for (r, digest) in &finish.receipts {
+        receipts.insert(r.clone(), *digest);
+    }
+    for (r, digest) in &receipts {
+        check(r, digest)?;
+    }
+    let source_sha256 = finish.source_sha256;
     let record_text = record.clone().write();
     util::write(&dir.join(&layout.record), &record_text)?;
     let verdict_text = verdict.clone().write();
-    util::write(&dir.join(&layout.verdict), &verdict_text)?;
-    let source_sha256 = util::sha256_file(&dir.join(&finish.source))?;
-
-    let mut receipts = export.exports.clone();
     receipts.insert(layout.record.clone(), sha256(record_text.as_bytes()));
     receipts.insert(layout.verdict.clone(), sha256(verdict_text.as_bytes()));
-    receipts.insert(finish.source.clone(), source_sha256);
-    for r in &finish.receipts {
-        receipts.insert(r.clone(), util::sha256_file(&dir.join(r))?);
-    }
     util::write(&dir.join(&layout.receipts), receipts_file(&receipts))?;
 
     let manifest = RunManifest {
@@ -1004,6 +1022,7 @@ pub fn finish(
         receipts,
     };
     util::write(&dir.join(&layout.manifest), manifest.clone().write())?;
+    util::write(&dir.join(&layout.verdict), &verdict_text)?;
     Ok(manifest)
 }
 
@@ -1438,9 +1457,12 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
         let report: LeanReport = fixture("lean_report.json");
         let replay: ReplayReceipt = fixture("replay_receipt.json");
         let verdict: Verdict = fixture("verdict.json");
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("Entry.sol"), "contract Entry {}\n").unwrap();
-        std::fs::write(dir.path().join("certify_request.json"), request.clone().write()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let held = util::private_run_dir(tmp.path(), Path::new("runs"), "r").unwrap();
+        let dir = held.path();
+        std::fs::write(dir.join("Entry.sol"), "contract Entry {}\n").unwrap();
+        std::fs::write(dir.join("certify_request.json"), request.clone().write()).unwrap();
+        util::write(&dir.join("gen/Entry/stages.json"), "m").unwrap();
         let mut exports = BTreeMap::new();
         exports.insert("gen/Entry/stages.json".to_string(), sha256(b"m"));
         let export = Export {
@@ -1466,14 +1488,44 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
             env: BTreeMap::new(),
             options: vec!["-Ogas".into()],
             source: "Entry.sol".into(),
+            source_sha256: sha256(b"contract Entry {}\n"),
             compiler: "0.8.39".into(),
             solar_sha256: sha256(b"solar"),
             negatives: Vec::new(),
             admission: Vec::new(),
-            receipts: vec!["certify_request.json".into()],
+            receipts: vec![("certify_request.json".into(), sha256(request.write().as_bytes()))],
         };
         let layout = Layout::default();
-        let written = finish(dir.path(), &layout, &export, record, verdict, finish_inputs).unwrap();
+        // A receipt, the source or an export changed since the driver took its digest: refused
+        // before anything is written, through the handle or by path.
+        for (file, changed) in [
+            ("certify_request.json", "{}"),
+            ("Entry.sol", "contract Other {}\n"),
+            ("gen/Entry/stages.json", "n"),
+        ] {
+            let before = std::fs::read(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), changed).unwrap();
+            for held in [Some(&held), None] {
+                let e = finish(
+                    dir,
+                    held,
+                    &layout,
+                    &export,
+                    record.clone(),
+                    verdict.clone(),
+                    finish_inputs.clone(),
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(e.ends_with("is not the file the run wrote: its contents changed"), "{e}");
+                for f in ["record.json", "verdict.json", "receipts.sha256", "MANIFEST.json"] {
+                    assert!(!dir.join(f).exists(), "{file}: {f} written");
+                }
+            }
+            std::fs::write(dir.join(file), before).unwrap();
+        }
+        let written =
+            finish(dir, Some(&held), &layout, &export, record, verdict, finish_inputs).unwrap();
         let paths: Vec<&str> = written.receipts.keys().map(String::as_str).collect();
         assert_data_eq!(
             paths.join("\n"),
@@ -1485,12 +1537,11 @@ record.json
 verdict.json
 "#]]
         );
-        let receipts = std::fs::read_to_string(dir.path().join("receipts.sha256")).unwrap();
+        let receipts = std::fs::read_to_string(dir.join("receipts.sha256")).unwrap();
         assert_eq!(receipts, receipts_file(&written.receipts));
-        let back =
-            RunManifest::read(&std::fs::read_to_string(dir.path().join("MANIFEST.json")).unwrap())
-                .unwrap();
+        let back = RunManifest::read(&std::fs::read_to_string(dir.join("MANIFEST.json")).unwrap())
+            .unwrap();
         assert_eq!(back, written);
-        Record::read(&std::fs::read_to_string(dir.path().join("record.json")).unwrap()).unwrap();
+        Record::read(&std::fs::read_to_string(dir.join("record.json")).unwrap()).unwrap();
     }
 }

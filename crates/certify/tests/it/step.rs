@@ -159,16 +159,18 @@ fn a_build_gets_the_run_directory_from_its_handle() {
         "#!/bin/sh\nmkdir -p .lake/build/lib/lean\nexec \"$(dirname \"$0\")/lean\" X.lean -o \"$PWD/.lake/build/lib/lean/X.olean\"\n",
     );
     // A stand-in lean that reads the request at the run's fixed path, says it is ready, waits to
-    // be let go, writes its part's report beside the request and waits until the name is back.
+    // be let go, tries to overwrite the request, writes its part's report in the run's writable
+    // out/ and waits until the name is back.
     script(
         &tc.join("bin/lean"),
         "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done
 d=/tmp/certify-run
 cat \"$d/request.json\" > /dev/null || exit 3
-: > \"$d/ready\"
+: > \"$d/out/ready\"
 n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
-echo part > \"$d/X.report.json\"
-: > \"$d/done\"
+if (echo overwritten > \"$d/request.json\") 2>/dev/null; then : > \"$d/out/overwrote\"; fi
+echo part > \"$d/out/X.report.json\"
+: > \"$d/out/done\"
 n=0; while [ ! -f \"$d/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
 echo olean > \"$out\"\n",
     );
@@ -189,6 +191,9 @@ echo olean > \"$out\"\n",
     );
     let request = staging.path().join("request.json");
     solar_certify::util::write(&request, "{}").unwrap();
+    for d in solar_certify::sandbox::RUN_OUTPUTS {
+        staging.mkdir(d).unwrap();
+    }
     lean.staging = Some(staging.clone());
     lean.expect(&request, solar_certify::util::sha256(b"{}"));
     lean.current = Some(request);
@@ -209,11 +214,11 @@ echo olean > \"$out\"\n",
     let (held, shown) = (staging.path().to_path_buf(), staging.shown().to_path_buf());
     let (moved, link_to) = (home.join("moved"), outside.clone());
     let racer = std::thread::spawn(move || {
-        wait_for("the build to start", || held.join("ready").exists());
+        wait_for("the build to start", || held.join("out/ready").exists());
         std::fs::rename(&shown, &moved).unwrap();
         std::os::unix::fs::symlink(&link_to, &shown).unwrap();
         std::fs::write(held.join("go"), "").unwrap();
-        wait_for("the build's report", || held.join("done").exists());
+        wait_for("the build's report", || held.join("out/done").exists());
         std::fs::remove_file(&shown).unwrap();
         std::fs::rename(&moved, &shown).unwrap();
         std::fs::write(held.join("back"), "").unwrap();
@@ -222,6 +227,12 @@ echo olean > \"$out\"\n",
     racer.join().unwrap();
     built.unwrap();
     assert_eq!(std::fs::read_to_string(build.join("lib/lean/X.olean")).unwrap(), "olean\n");
-    assert_eq!(std::fs::read_to_string(staging.path().join("X.report.json")).unwrap(), "part\n");
+    assert_eq!(
+        std::fs::read_to_string(staging.path().join("out/X.report.json")).unwrap(),
+        "part\n"
+    );
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    // The request is mounted read-only into the step: its write failed and the bytes are kept.
+    assert_eq!(std::fs::read_to_string(staging.path().join("request.json")).unwrap(), "{}");
+    assert!(!staging.path().join("out/overwrote").exists());
 }

@@ -47,6 +47,17 @@ pub const RUN_MOUNT: &str = "/tmp/certify-run";
 /// its own fresh `/tmp`.
 pub const RUN_MOUNT_VAR: &str = "CERTIFY_RUN_MOUNT";
 
+/// The run directory's subdirectory a step writes its answers to: the one part of the run's
+/// directory, with [`RUN_REPLAY`], that a step may write ([`SandboxConfig::with_run_writing`]).
+pub const RUN_OUT: &str = "out";
+
+/// The run directory's subdirectory the replay writes its closure to.
+pub const RUN_REPLAY: &str = "replay";
+
+/// The run directory's subdirectories a step may write; the rest of it, the request and the
+/// source it names, is read-only to every step.
+pub const RUN_OUTPUTS: [&str; 2] = [RUN_OUT, RUN_REPLAY];
+
 /// One mount a sandbox makes, in its namespace only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mount {
@@ -61,15 +72,19 @@ pub enum Mount {
     },
     /// A fresh tmpfs over `path`, skipped when `path` is not a directory.
     Tmpfs(PathBuf),
-    /// The directory open at `fd` mounted, writable and `nosuid,nodev`, at `at`, a new directory
-    /// of a fresh tmpfs mounted before it: from the descriptor, never by a name, so whatever the
-    /// directory is named, or whatever another name now holds, the command writes to the open
-    /// directory there. A sandbox mounts at most one.
+    /// The directory open at `fd` mounted, read-only and `nosuid,nodev`, at `at`, a new directory
+    /// of a fresh tmpfs mounted before it, with each directory of `writable` in it mounted
+    /// writable again: from the descriptor, never by a name, so whatever the directory is named,
+    /// or whatever another name now holds, the command sees the open directory there, and each
+    /// writable directory is opened below it without following a symbolic link. A sandbox mounts
+    /// at most one.
     Held {
         /// The open directory, inherited by the process that enters the sandbox.
         fd: RawFd,
         /// Where the command sees it.
         at: PathBuf,
+        /// The directories in it, each one plain name, that stay writable.
+        writable: Vec<String>,
     },
 }
 
@@ -117,9 +132,18 @@ impl SandboxConfig {
         Self { mounts, pid_namespace: true, cwd: None }
     }
 
-    /// This sandbox with the run's open directory `fd` mounted at [`RUN_MOUNT`] ([`Mount::Held`]).
+    /// This sandbox with the run's open directory `fd` mounted read-only at [`RUN_MOUNT`]
+    /// ([`Mount::Held`]), with the mounts below it as they are.
     pub fn with_run(mut self, fd: RawFd) -> Self {
-        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT) });
+        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT), writable: Vec::new() });
+        self
+    }
+
+    /// [`Self::with_run`] with the directories `writable` of the run's directory, such as
+    /// [`RUN_OUTPUTS`], mounted writable again.
+    pub fn with_run_writing(mut self, fd: RawFd, writable: &[&str]) -> Self {
+        let writable = writable.iter().map(|w| w.to_string()).collect();
+        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT), writable });
         self
     }
 }
@@ -129,7 +153,7 @@ impl SandboxConfig {
 enum Prepared {
     Bind { path: CString, remount: MsFlags },
     Tmpfs { path: CString },
-    Held { at: CString, remount: MsFlags },
+    Held { at: CString, remount: MsFlags, rw_remount: MsFlags, writable: Vec<CString> },
 }
 
 /// Everything the hook needs, made before the fork.
@@ -208,7 +232,7 @@ impl Plan {
                     mounts.push(Prepared::Tmpfs { path: c_path(path)? })
                 }
                 Mount::Tmpfs(_) => {}
-                Mount::Held { fd, at } => {
+                Mount::Held { fd, at, writable } => {
                     if held.replace(*fd).is_some() {
                         return Err(Error::refused("a sandbox mounts at most one held directory"));
                     }
@@ -230,12 +254,28 @@ impl Plan {
                         )));
                     }
                     let open = c_path(Path::new(&format!("/proc/self/fd/{fd}")))?;
-                    let remount = MsFlags::MS_BIND
+                    let rw_remount = MsFlags::MS_BIND
                         | MsFlags::MS_REMOUNT
                         | MsFlags::MS_NOSUID
                         | MsFlags::MS_NODEV
                         | locked_flags(&open)?;
-                    mounts.push(Prepared::Held { at: c_path(at)?, remount });
+                    let remount = rw_remount | MsFlags::MS_RDONLY;
+                    let writable = writable
+                        .iter()
+                        .map(|w| {
+                            let mut parts = Path::new(w).components();
+                            match (parts.next(), parts.next()) {
+                                (Some(std::path::Component::Normal(_)), None) => {
+                                    c_path(Path::new(w))
+                                }
+                                _ => Err(Error::refused(format!(
+                                    "{w} is not a plain name of a directory in {}",
+                                    at.display()
+                                ))),
+                            }
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    mounts.push(Prepared::Held { at: c_path(at)?, remount, rw_remount, writable });
                 }
             }
         }
@@ -405,14 +445,21 @@ fn enter(plan: &Plan) -> io::Result<()> {
                 let p = path.as_c_str();
                 mount(Some(c"tmpfs"), p, Some(c"tmpfs"), MsFlags::empty(), None::<&CStr>)?;
             }
-            Prepared::Held { at, remount } => {
+            Prepared::Held { at, remount, rw_remount, writable } => {
                 let p = at.as_c_str();
                 // SAFETY: mkdir on a valid C string; the fresh tmpfs holds nothing yet.
                 if unsafe { libc::mkdir(p.as_ptr(), 0o700) } != 0 {
                     return Err(last_error());
                 }
-                mount(Some(c"."), p, None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
+                // NOTE: recursive, since a held directory a sandbox mounts again (a build's
+                // Lean in its own sandbox) carries its writable directories as locked submounts.
+                let bind = MsFlags::MS_BIND | MsFlags::MS_REC;
+                mount(Some(c"."), p, None::<&CStr>, bind, None::<&CStr>)?;
                 mount(Some(c"."), p, None::<&CStr>, *remount, None::<&CStr>)?;
+                for name in writable {
+                    // open p/name nofollow; bind it onto itself; remount the new mount writable
+                    bind_writable(p, name, *rw_remount)?;
+                }
             }
         }
     }
@@ -422,6 +469,46 @@ fn enter(plan: &Plan) -> io::Result<()> {
         return Err(last_error());
     }
     drop_privileges(&plan.inner_uid_map, &plan.inner_gid_map)
+}
+
+/// Binds the directory `name` of the read-only mount at `at` onto itself and remounts the new
+/// mount with `remount` (writable). Opened by descriptor without following a symbolic link, so
+/// a link put there binds nothing outside the mount. Async-signal-safe.
+fn bind_writable(at: &CStr, name: &CStr, remount: MsFlags) -> io::Result<()> {
+    let dir = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_RDONLY | libc::O_CLOEXEC;
+    // SAFETY: open and openat on valid C strings; each descriptor is closed below.
+    let top = unsafe { libc::open(at.as_ptr(), dir) };
+    if top < 0 {
+        return Err(last_error());
+    }
+    let bound = (|| {
+        // fchdir name; mount . . bind
+        enter_below(top, name)?;
+        mount(Some(c"."), c".", None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
+        // fchdir name again, now the new mount; mount . . remount
+        enter_below(top, name)?;
+        mount(Some(c"."), c".", None::<&CStr>, remount, None::<&CStr>)?;
+        Ok(())
+    })();
+    // SAFETY: close on a descriptor this function opened.
+    unsafe { libc::close(top) };
+    bound
+}
+
+/// Makes `name` in the directory open at `top` the current directory, opened without following a
+/// symbolic link. Async-signal-safe.
+fn enter_below(top: libc::c_int, name: &CStr) -> io::Result<()> {
+    let dir = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_RDONLY | libc::O_CLOEXEC;
+    // SAFETY: openat on a valid C string; the descriptor is closed below.
+    let fd = unsafe { libc::openat(top, name.as_ptr(), dir) };
+    if fd < 0 {
+        return Err(last_error());
+    }
+    // SAFETY: fchdir and close on a descriptor this function opened.
+    let entered = unsafe { libc::fchdir(fd) };
+    let err = if entered != 0 { Some(last_error()) } else { None };
+    unsafe { libc::close(fd) };
+    err.map_or(Ok(()), Err)
 }
 
 /// The refusal when user namespaces cannot be used.
@@ -1176,11 +1263,40 @@ a link to a directory: ok
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::rename(&shown, root.join("moved")).unwrap();
         std::os::unix::fs::symlink(&outside, &shown).unwrap();
-        let cfg = SandboxConfig::home(&root, &outside).with_run(held.fd());
-        let script = format!("echo in > {RUN_MOUNT}/x");
+        held.mkdir(RUN_OUT).unwrap();
+        std::fs::write(
+            root.join("moved/request"),
+            "kept
+",
+        )
+        .unwrap();
+        let cfg = SandboxConfig::home(&root, &outside).with_run_writing(held.fd(), &[RUN_OUT]);
+        // Only out/ is writable: the request and the directory itself are read-only.
+        let script = format!(
+            "echo in > {RUN_MOUNT}/out/x; echo changed > {RUN_MOUNT}/request || echo request kept;              touch {RUN_MOUNT}/y || echo no new file"
+        );
         let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
-        assert_eq!(status, "");
-        assert_eq!(util::read_to_string(&root.join("moved/x")).unwrap(), "in\n");
+        assert!(status.contains("request kept") && status.contains("no new file"), "{status}");
+        assert_eq!(
+            util::read_to_string(&root.join("moved/out/x")).unwrap(),
+            "in
+"
+        );
+        assert_eq!(
+            util::read_to_string(&root.join("moved/request")).unwrap(),
+            "kept
+"
+        );
+        assert!(!root.join("moved/y").exists());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // A writable directory linked elsewhere is never followed: the sandbox does not start.
+        std::os::unix::fs::symlink(&outside, root.join("moved").join(RUN_REPLAY)).unwrap();
+        let cfg = SandboxConfig::home(&root, &outside).with_run_writing(held.fd(), &RUN_OUTPUTS);
+        let script = format!("echo in > {RUN_MOUNT}/{RUN_REPLAY}/x");
+        let started = spawn(Command::new("sh").args(["-c", &script]), &cfg);
+        if let Ok(mut child) = started {
+            assert!(!child.wait().unwrap().success());
+        }
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
@@ -1206,15 +1322,24 @@ a link to a directory: ok
         let mut no_fresh = base();
         no_fresh.mounts.clear();
         let mut elsewhere = base();
-        elsewhere.mounts.push(Mount::Held { fd, at: "/var/certify-run".into() });
+        elsewhere.mounts.push(Mount::Held {
+            fd,
+            at: "/var/certify-run".into(),
+            writable: Vec::new(),
+        });
         let mut not_dir = base();
-        not_dir.mounts.push(Mount::Held { fd: file.as_raw_fd(), at: RUN_MOUNT.into() });
+        not_dir.mounts.push(Mount::Held {
+            fd: file.as_raw_fd(),
+            at: RUN_MOUNT.into(),
+            writable: Vec::new(),
+        });
         let out = [
             refusal(base().with_run(fd)),
             refusal(no_fresh.with_run(fd)),
             refusal(elsewhere),
             refusal(base().with_run(fd).with_run(fd)),
             refusal(not_dir),
+            refusal(base().with_run_writing(fd, &["out/x"])),
         ];
         assert_data_eq!(
             out.join("\n"),
@@ -1224,6 +1349,7 @@ ok
 /var/certify-run is not a new directory of a fresh temporary directory the sandbox mounts before it
 a sandbox mounts at most one held directory
 descriptor <file> is not an open directory to mount at /tmp/certify-run
+out/x is not a plain name of a directory in /tmp/certify-run
 "#]]
         );
     }

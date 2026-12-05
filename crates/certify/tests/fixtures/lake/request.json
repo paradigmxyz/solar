@@ -49,7 +49,7 @@
       "expected_class": "stage mismatch",
       "id": "stage-opcode"
     },
-    "report": "lean_report.json",
+    "report": "out/lean_report.json",
     "routes": [
       {
         "function": "Entry.echo",

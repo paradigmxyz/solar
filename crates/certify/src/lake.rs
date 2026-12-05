@@ -38,7 +38,7 @@
 use crate::{
     Error, Result,
     run::{self, Published},
-    sandbox::{self, RUN_MOUNT, SandboxConfig},
+    sandbox::{self, RUN_MOUNT, RUN_OUTPUTS, SandboxConfig},
     util::{self, HeldDir},
 };
 use solar_certify_schema::{
@@ -49,8 +49,11 @@ use solar_certify_schema::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::OpenOptions,
-    os::{fd::RawFd, unix::process::CommandExt},
+    fs::{File, OpenOptions},
+    os::{
+        fd::RawFd,
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -167,6 +170,57 @@ pub fn split_wrap(wrap: &str) -> Vec<String> {
     first.split([' ', '\t']).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
+/// Where every process's output goes, for people; the driver never reads it.
+#[derive(Clone, Debug)]
+pub enum Log {
+    /// A file by path, made with its directory where missing; a symbolic link there is refused.
+    Path(PathBuf),
+    /// The file `name` in the run's directory, opened through the directory's handle
+    /// ([HeldDir::open_append]), never by a name a process outside the driver can redirect.
+    Held {
+        /// The run's directory.
+        dir: Arc<HeldDir>,
+        /// The log's name in it.
+        name: String,
+    },
+}
+
+impl Log {
+    /// The log, opened for appending.
+    pub fn open(&self) -> Result<File> {
+        match self {
+            Self::Path(log) => {
+                if let Some(parent) = log.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
+                }
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(log)
+                    .map_err(|e| Error::io(format!("opening {}", log.display()), e))
+            }
+            Self::Held { dir, name } => dir.open_append(name),
+        }
+    }
+}
+
+impl From<PathBuf> for Log {
+    fn from(path: PathBuf) -> Self {
+        Self::Path(path)
+    }
+}
+
+impl fmt::Display for Log {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(log) => write!(f, "{}", log.display()),
+            Self::Held { dir, name } => write!(f, "{}", dir.shown().join(name).display()),
+        }
+    }
+}
+
 /// A process to run: its program and arguments, the variables it gets beyond the driver's own
 /// environment, and its working directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,27 +238,18 @@ pub struct Invocation {
 
 impl Invocation {
     /// The command, its output appended to `log`.
-    pub fn command(&self, log: &Path) -> Result<Command> {
+    pub fn command(&self, log: &Log) -> Result<Command> {
         let (program, args) =
             self.argv.split_first().ok_or_else(|| Error::Other("an empty command line".into()))?;
-        if let Some(parent) = log.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
-        }
-        let open = || {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log)
-                .map_err(|e| Error::io(format!("opening {}", log.display()), e))
-        };
+        let stdout = log.open()?;
+        let stderr = stdout.try_clone().map_err(|e| Error::io(format!("opening {log}"), e))?;
         let mut cmd = Command::new(program);
         cmd.args(args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.dir)
             .stdin(Stdio::null())
-            .stdout(open()?)
-            .stderr(open()?);
+            .stdout(stdout)
+            .stderr(stderr);
         if let Some(fd) = self.keep_fd {
             // SAFETY: fcntl on a descriptor, in the child only.
             unsafe {
@@ -221,12 +266,12 @@ impl Invocation {
 
     /// Runs it to completion, its output appended to `log`; its exit status, or none when a
     /// signal ended it.
-    pub fn run(&self, log: &Path) -> Result<Option<i32>> {
+    pub fn run(&self, log: &Log) -> Result<Option<i32>> {
         self.run_in(log, None)
     }
 
     /// [Self::run], in the sandbox `cfg` describes when there is one ([sandbox::sandboxed]).
-    pub fn run_in(&self, log: &Path, cfg: Option<&SandboxConfig>) -> Result<Option<i32>> {
+    pub fn run_in(&self, log: &Log, cfg: Option<&SandboxConfig>) -> Result<Option<i32>> {
         let mut cmd = self.command(log)?;
         if let Some(cfg) = cfg {
             sandbox::check_userns()?;
@@ -260,10 +305,12 @@ pub struct LakeLean {
     /// none.
     pub build_prefix: Vec<String>,
     /// Where every process's output goes, for people; the driver never reads it.
-    pub log: PathBuf,
-    /// Where the replay writes its receipt; by default `replay_receipt.json` beside the request.
+    pub log: Log,
+    /// Where the replay writes its receipt; by default `out/replay_receipt.json` beside the
+    /// request.
     pub replay_receipt: Option<PathBuf>,
-    /// Where the final check writes its report; by default `check_final.json` beside the request.
+    /// Where the final check writes its report; by default `out/check_final.json` beside the
+    /// request.
     pub check_final_report: Option<PathBuf>,
     /// The frozen checker every certify step runs; none refuses them.
     pub checker: Option<Checker>,
@@ -272,15 +319,19 @@ pub struct LakeLean {
     pub iso: Option<IsoLean>,
     /// The run's private directory, held open: every request and report of the certify steps is
     /// below it and the driver names it by its handle. With it each certify step runs in a
-    /// sandbox where the home is read-only but the package's build directory and the directory is
-    /// mounted at [RUN_MOUNT] from its handle ([sandbox::Mount::Held]), where the step gets its
-    /// request, and each build gets the handle; before each step the request must still be the one
-    /// the run wrote ([Self::expect], [HeldDir::check_digest]). None runs the steps as given.
+    /// sandbox where the home is read-only but the package's build directory, and the directory
+    /// is mounted read-only at [RUN_MOUNT] from its handle ([sandbox::Mount::Held]), where the
+    /// step gets its request, with only its [RUN_OUTPUTS] writable, and each build gets the
+    /// handle; before each step the request must still be the one the run wrote ([Self::expect],
+    /// [HeldDir::check_digest]), and every answer is read through the handle. None runs the steps
+    /// as given.
     pub staging: Option<Arc<HeldDir>>,
     /// The requests the run wrote below [Self::staging], by path, and their SHA-256.
     pub requests: BTreeMap<PathBuf, Sha256>,
     /// The request the last modules step was asked about, whose modules the builds build.
     pub current: Option<PathBuf>,
+    /// The bytes of each answer a step wrote, by path, as the driver read and checked them.
+    pub outputs: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 /// Where the builds run lake from: the bin directory of [`crate::sandbox::sysroot`], first on
@@ -424,13 +475,18 @@ fn remove_tree(path: &Path) -> Result<()> {
 
 impl LakeLean {
     /// lake in `project` with `settings`, logging to `log`.
-    pub fn new(lake: PathBuf, project: PathBuf, settings: LakeSettings, log: PathBuf) -> Self {
+    pub fn new(
+        lake: PathBuf,
+        project: PathBuf,
+        settings: LakeSettings,
+        log: impl Into<Log>,
+    ) -> Self {
         Self {
             lake,
             project,
             settings,
             build_prefix: Vec::new(),
-            log,
+            log: log.into(),
             replay_receipt: None,
             check_final_report: None,
             checker: None,
@@ -438,7 +494,23 @@ impl LakeLean {
             staging: None,
             requests: BTreeMap::new(),
             current: None,
+            outputs: BTreeMap::new(),
         }
+    }
+
+    /// The bytes the step that wrote `path` answered with, as the driver read them ([Lean]);
+    /// none when no step answered there.
+    pub fn output(&self, path: &Path) -> Option<&[u8]> {
+        self.outputs.get(path).map(Vec::as_slice)
+    }
+
+    /// The report at `path`: with a run directory ([Self::staging]), read through its handle
+    /// without following a link ([HeldDir::read]); else by its path.
+    pub fn read_report(&self, path: &Path) -> Result<String> {
+        let Some(staging) = &self.staging else { return util::read_to_string(path) };
+        let bytes = staging.read(&staging.below(path)?)?;
+        String::from_utf8(bytes)
+            .map_err(|_| Error::refused(format!("{} is not UTF-8", path.display())))
     }
 
     /// Records `request`, below [Self::staging], as one the run wrote with the SHA-256 `digest`,
@@ -480,7 +552,7 @@ impl LakeLean {
             return Err(Error::refused(format!(
                 "solidity-lean's certify executable does not build ({}; see {})",
                 exit_words(status),
-                self.log.display()
+                self.log
             )));
         }
         util::create_dir(tool)?;
@@ -569,10 +641,11 @@ impl LakeLean {
         Invocation { argv, env, dir: self.project.clone(), keep_fd }
     }
 
-    /// `lake env CERTIFY replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
-    /// replay's cap and shard count: DIR is the frozen checker's toolchain, whose `bin/lean` the
-    /// replay checks its kernel against.
-    pub fn replay_invocation(&self, request: &Path) -> Invocation {
+    /// `lake env CERTIFY replay REQUEST --toolchain DIR --document OUT`, never through
+    /// `CERTIFY_WRAP`, with the replay's cap and shard count: DIR is the frozen checker's
+    /// toolchain, whose `bin/lean` the replay checks its kernel against, and OUT where it writes
+    /// its receipt.
+    pub fn replay_invocation(&self, request: &Path, out: &Path) -> Invocation {
         let s = &self.settings;
         let mut env = s.env();
         env.push(("CERTIFY_REPLAY_MEMORY".into(), s.replay_memory_mb.to_string()));
@@ -581,17 +654,15 @@ impl LakeLean {
         if let Some(c) = &self.checker {
             argv.extend(["--toolchain".into(), c.toolchain.display().to_string()]);
         }
+        argv.extend(["--document".into(), out.display().to_string()]);
         Invocation { argv, env, dir: self.project.clone(), keep_fd: None }
     }
 
-    /// `lake env CERTIFY check-final REQUEST`, never through `CERTIFY_WRAP`.
-    pub fn check_final_invocation(&self, request: &Path) -> Invocation {
-        Invocation {
-            argv: self.certify(false, "check-final", request),
-            env: self.settings.env(),
-            dir: self.project.clone(),
-            keep_fd: None,
-        }
+    /// `lake env CERTIFY check-final REQUEST --report OUT`, never through `CERTIFY_WRAP`.
+    pub fn check_final_invocation(&self, request: &Path, out: &Path) -> Invocation {
+        let mut argv = self.certify(false, "check-final", request);
+        argv.extend(["--report".into(), out.display().to_string()]);
+        Invocation { argv, env: self.settings.env(), dir: self.project.clone(), keep_fd: None }
     }
 
     /// Where the modules step writes its report: the request's `report`, relative to it.
@@ -624,29 +695,32 @@ impl LakeLean {
 
     /// The sandbox of a certify step with a run directory ([Self::staging]): the home read-only
     /// but the package's build directory (lake's lock), fresh temporary directories, and the run's
-    /// directory at [RUN_MOUNT] from its handle, the one other place it may write.
+    /// directory read-only at [RUN_MOUNT] from its handle, but its [RUN_OUTPUTS], the one other
+    /// place it may write.
     fn step_sandbox(&self) -> Result<Option<SandboxConfig>> {
         let Some(staging) = &self.staging else { return Ok(None) };
         let build = self.project.join(".lake/build");
         util::create_dir(&build)?;
-        Ok(Some(SandboxConfig::home_from_env(build)?.with_run(staging.fd())))
+        let cfg = SandboxConfig::home_from_env(build)?;
+        Ok(Some(cfg.with_run_writing(staging.fd(), &RUN_OUTPUTS)))
     }
 
     fn replay_receipt_path(&self, request: &Path) -> PathBuf {
-        self.replay_receipt.clone().unwrap_or_else(|| beside(request, "replay_receipt.json"))
+        self.replay_receipt.clone().unwrap_or_else(|| beside(request, "out/replay_receipt.json"))
     }
 
     fn check_final_path(&self, request: &Path) -> PathBuf {
-        self.check_final_report.clone().unwrap_or_else(|| beside(request, "check_final.json"))
+        self.check_final_report.clone().unwrap_or_else(|| beside(request, "out/check_final.json"))
     }
 
     /// Runs `inv`, about `request`, after removing a stale `out`, then reads the document it
     /// wrote there. With a run directory ([Self::staging]), `request` must still be the one the run
     /// wrote ([Self::check_request]), `out` is below the directory's handle, where the stale report
-    /// is removed and the new one read, and the step runs in its sandbox ([Self::step_sandbox]);
-    /// the directory must still have its name once it ends.
+    /// is removed and the new one read without following a link, and the step runs in its
+    /// sandbox ([Self::step_sandbox]); the directory must still have its name once it ends. The
+    /// bytes read are kept ([Self::output]).
     fn answer<T: Body>(
-        &self,
+        &mut self,
         request: &Path,
         inv: &Invocation,
         out: &Path,
@@ -668,7 +742,7 @@ impl LakeLean {
                 return Err(Error::refused(format!(
                     "{what} failed ({}; see {})",
                     exit_words(status),
-                    self.log.display()
+                    self.log
                 )));
             }
         }
@@ -679,8 +753,16 @@ impl LakeLean {
                 out.display()
             )));
         }
-        T::read(&util::read_to_string(out)?)
-            .map_err(|e| Error::refused(format!("{what} wrote {}: {e}", out.display())))
+        let bytes = match &self.staging {
+            Some(staging) => staging.read(&staging.below(out)?)?,
+            None => util::read(out)?,
+        };
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| Error::refused(format!("{what} wrote {}: not UTF-8", out.display())))?;
+        let doc = T::read(text)
+            .map_err(|e| Error::refused(format!("{what} wrote {}: {e}", out.display())))?;
+        self.outputs.insert(out.to_path_buf(), bytes);
+        Ok(doc)
     }
 }
 
@@ -711,7 +793,7 @@ impl Lean for LakeLean {
                 return Err(Error::refused(format!(
                     "{module} does not check ({}; see {})",
                     exit_words(status),
-                    self.log.display()
+                    self.log
                 )));
             }
         }
@@ -722,7 +804,7 @@ impl Lean for LakeLean {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
-        let inv = self.replay_invocation(&self.handed(request)?);
+        let inv = self.replay_invocation(&self.handed(request)?, &self.handed(&out)?);
         self.answer(request, &inv, &out, &certify_step("replay"))
     }
 
@@ -730,7 +812,7 @@ impl Lean for LakeLean {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
-        let inv = self.check_final_invocation(&self.handed(request)?);
+        let inv = self.check_final_invocation(&self.handed(request)?, &self.handed(&out)?);
         self.answer(request, &inv, &out, &certify_step("check-final"))
     }
 }
@@ -974,7 +1056,7 @@ mod tests {
             "/opt/lean/bin/lake".into(),
             "/work/lean".into(),
             settings,
-            "/work/lean/.lake/certify-r.log".into(),
+            PathBuf::from("/work/lean/.lake/certify-r.log"),
         );
         l.build_prefix = vec!["sandbox".into(), "/work/lean/.lake/build".into()];
         l.checker = Some(Checker {
@@ -993,8 +1075,8 @@ mod tests {
         let all = [
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
-            l.replay_invocation(req),
-            l.check_final_invocation(req),
+            l.replay_invocation(req, Path::new("/work/run/out/replay_receipt.json")),
+            l.check_final_invocation(req, Path::new("/work/run/out/check_final.json")),
         ]
         .map(|i| i.to_string())
         .join("\n\n");
@@ -1022,14 +1104,14 @@ CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
 CERTIFY_REPLAY_MEMORY=8000
 CERTIFY_REPLAY_SHARDS=1
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean --document /work/run/out/replay_receipt.json
 
 cd /work/lean
 LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json --report /work/run/out/check_final.json
 "#]]
         );
     }
@@ -1265,7 +1347,7 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         // A stand-in lake: `build certify` makes the package's certify, which writes the replay's
         // receipt; `env PROG ARGS` runs PROG; `exe certify ARGS` the package's certify.
         let certify = format!(
-            "#!/bin/sh\necho \"built $*\" >> {ran}\n[ \"$1\" = replay ] && cp {receipt} \"$(dirname \"$2\")/replay_receipt.json\"\nexit 0\n",
+            "#!/bin/sh\necho \"built $*\" >> {ran}\nif [ \"$1\" = replay ]; then\n  for a; do [ \"$p\" = --document ] && o=$a; p=$a; done\n  mkdir -p \"$(dirname \"$o\")\" && cp {receipt} \"$o\"\nfi\nexit 0\n",
             ran = ran.display(),
             receipt = fixture("replay_receipt.json").display()
         );
@@ -1324,7 +1406,7 @@ planted, check-final: the checkout has executables lake env would run before the
 changed <tmp>/lean/.lake/certify-tool/certify: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/driver: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/lean/lakefile.lean: building the proof changed the toolchain, the frozen checker or the driver
-built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provenance/toolchain
+built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provenance/toolchain --document <tmp>/lean/run/out/replay_receipt.json
 
 "#]]
         );
@@ -1338,8 +1420,11 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         let req = util::read_to_string(&fixture("request.json")).unwrap();
         util::write(&request, &req).unwrap();
         // A stale report is removed before lake runs, never read.
-        util::write(&run.join("lean_report.json"), util::read(&fixture("modules.json")).unwrap())
-            .unwrap();
+        util::write(
+            &run.join("out/lean_report.json"),
+            util::read(&fixture("modules.json")).unwrap(),
+        )
+        .unwrap();
         let log = t.path().join("lake.log");
         let mut ok =
             LakeLean::new("true".into(), t.path().into(), LakeSettings::default(), log.clone());
@@ -1356,7 +1441,7 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
             e.starts_with("lake env .lake/certify-tool/certify modules wrote no lean_report at "),
             "{e}"
         );
-        assert!(!run.join("lean_report.json").exists());
+        assert!(!run.join("out/lean_report.json").exists());
         ok.iso = Some(sysroot(t.path(), Some(0)));
         ok.build(&["A".into()]).unwrap();
 
@@ -1375,7 +1460,7 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
 
         let mut missing =
             LakeLean::new(t.path().join("no-lake"), t.path().into(), LakeSettings::default(), log);
-        let e = refusal(missing.modules_invocation(&request).run(&t.path().join("l")));
+        let e = refusal(missing.modules_invocation(&request).run(&t.path().join("l").into()));
         assert!(e.starts_with("running "), "{e}");
         missing.iso = Some(sysroot(t.path(), None));
         let e = refusal(missing.build(&["A".into()]));
@@ -1385,6 +1470,53 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
     /// With a run directory, a certify step runs in its sandbox and gets its request at
     /// [RUN_MOUNT], mounted from the directory's handle: a request renamed over, linked in place or
     /// never written by the run is refused before the step, and a step during which the directory
+    /// A run's log is opened through the run's directory's handle: a link planted in its place is
+    /// refused before the process starts, never followed, and so is a link at a log by path.
+    #[test]
+    fn a_log_link_is_never_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let staging = Arc::new(util::private_run_dir(root, Path::new("runs"), "r").unwrap());
+        let outside = root.join("outside.log");
+        util::write(&outside, "kept\n").unwrap();
+        let ran = root.join("ran");
+        let inv = Invocation {
+            argv: vec!["sh".into(), "-c".into(), format!("echo out; : > {}", ran.display())],
+            env: Vec::new(),
+            dir: root.into(),
+            keep_fd: None,
+        };
+        let held = Log::Held { dir: staging.clone(), name: "lake.log".into() };
+        inv.run(&held).unwrap();
+        let mut out = vec![format!(
+            "log: {}",
+            util::read_to_string(&staging.path().join("lake.log")).unwrap().trim_end()
+        )];
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::remove_file(staging.path().join("lake.log")).unwrap();
+        std::os::unix::fs::symlink(&outside, staging.path().join("lake.log")).unwrap();
+        out.push(refusal(inv.run(&held)).replace(staging.shown().to_str().unwrap(), "<run>"));
+        out.push(format!("ran: {}", ran.exists()));
+        std::os::unix::fs::symlink(&outside, root.join("link.log")).unwrap();
+        out.push(
+            refusal(inv.run(&Log::Path(root.join("link.log"))))
+                .replace(root.to_str().unwrap(), "<tmp>"),
+        );
+        out.push(format!("ran: {}", ran.exists()));
+        out.push(format!("outside: {}", util::read_to_string(&outside).unwrap().trim_end()));
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+log: out
+<run>/lake.log is a symbolic link: a run's log is never followed elsewhere
+ran: false
+opening <tmp>/link.log: Too many levels of symbolic links (os error 40)
+ran: false
+outside: kept
+"#]]
+        );
+    }
+
     /// is moved, a link to another put where it was, and then put back writes only to the run's
     /// directory.
     #[test]
@@ -1400,14 +1532,15 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         let root = t.path().canonicalize().unwrap();
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        // A stand-in certify: records the request it got beside it; for a request whose directory
-        // holds a race file, says it is ready and waits for a go file first; then writes the
-        // report beside the request, says it is done and, racing, waits for a back file.
+        // A stand-in certify: records the request it got in the run's out directory and tries to
+        // overwrite the request and to write beside it; for a request whose directory holds a race
+        // file, says it is ready and waits for a go file first; then writes the report, says it is
+        // done and, racing, waits for a back file.
         let certify = root.join("certify");
         util::write(
             &certify,
             format!(
-                "#!/bin/sh\nd=$(dirname \"$2\")\necho \"$2\" >> \"$d/ran\"\nif [ -f \"$d/race\" ]; then\n  : > \"$d/ready\"\n  n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\ncp {report} \"$d/lean_report.json\"\n: > \"$d/done\"\nif [ -f \"$d/race\" ]; then\n  n=0; while [ ! -f \"$d/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\n",
+                "#!/bin/sh\nd=$(dirname \"$2\"); o=\"$d/out\"\necho \"$2\" >> \"$o/ran\"\n(echo '{{}}' > \"$2\") 2>/dev/null && : > \"$o/overwrote\"\n(: > \"$d/beside\") 2>/dev/null && : > \"$o/beside\"\nif [ -f \"$d/race\" ]; then\n  : > \"$o/ready\"\n  n=0; while [ ! -f \"$o/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\ncp {report} \"$o/lean_report.json\"\n: > \"$o/done\"\nif [ -f \"$d/race\" ]; then\n  n=0; while [ ! -f \"$o/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done\nfi\n",
                 report = fixture("modules.json").display(),
             ),
         )
@@ -1428,13 +1561,17 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         });
         let staged = |lean: &mut LakeLean| {
             let staging = Arc::new(util::private_run_dir(&root, Path::new("runs"), "r").unwrap());
+            for d in RUN_OUTPUTS {
+                staging.mkdir(d).unwrap();
+            }
             let request = staging.path().join("request.json");
             util::write(&request, &req).unwrap();
             lean.staging = Some(staging.clone());
             lean.expect(&request, digest);
             (staging, request)
         };
-        let ran = |s: &HeldDir| std::fs::read_to_string(s.path().join("ran")).unwrap_or_default();
+        let ran =
+            |s: &HeldDir| std::fs::read_to_string(s.path().join("out/ran")).unwrap_or_default();
         let name = |e: String, s: &HeldDir| e.replace(s.shown().to_str().unwrap(), "<run>");
         let mut out = Vec::new();
 
@@ -1442,6 +1579,12 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         let (staging, request) = staged(&mut lean);
         out.push(format!("modules: {}", lean.modules(&request).unwrap().module));
         out.push(format!("handed: {}", ran(&staging).trim_end()));
+        // The request is mounted read-only: the step can neither overwrite it nor write beside it.
+        let kept = util::sha256(&util::read(&request).unwrap()) == digest;
+        out.push(format!("request kept: {kept}"));
+        let wrote = ["overwrote", "beside"].map(|f| staging.path().join("out").join(f).exists());
+        out.push(format!("overwrote, wrote beside: {wrote:?}"));
+        out.push(format!("beside: {}", staging.path().join("beside").exists()));
 
         // Renamed over before the step: refused, and the step never runs.
         let (staging, request) = staged(&mut lean);
@@ -1480,25 +1623,29 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
                 }
                 panic!("the step never wrote {f}");
             };
-            wait("ready");
+            wait("out/ready");
             std::fs::rename(&shown, &moved).unwrap();
             std::os::unix::fs::symlink(&link_to, &shown).unwrap();
-            util::write(&held.join("go"), "").unwrap();
-            wait("done");
+            util::write(&held.join("out/go"), "").unwrap();
+            wait("out/done");
             std::fs::remove_file(&shown).unwrap();
             std::fs::rename(&moved, &shown).unwrap();
-            util::write(&held.join("back"), "").unwrap();
+            util::write(&held.join("out/back"), "").unwrap();
         });
         let raced = lean.modules(&request).map(|r| r.module);
         racer.join().unwrap();
         out.push(format!("raced: {raced:?}"));
         out.push(format!("outside: {:?}", std::fs::read_dir(&outside).unwrap().count()));
-        out.push(format!("report kept: {}", staging.path().join("lean_report.json").is_file()));
+        let kept = staging.path().join("out/lean_report.json").is_file();
+        out.push(format!("report kept: {kept}"));
         assert_data_eq!(
             out.join("\n"),
             str![[r#"
 modules: Certified.r
 handed: /tmp/certify-run/request.json
+request kept: true
+overwrote, wrote beside: [false, false]
+beside: false
 <run>/request.json is not the file the run wrote: its contents changed
 ran: ""
 <run>/request.json is not the file the run wrote: it is a symbolic link

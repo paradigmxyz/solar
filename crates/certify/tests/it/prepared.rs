@@ -52,7 +52,7 @@ impl Scratch {
     /// had, where the first git the driver starts once the run's request is written runs `action`
     /// on the run's private directory `$d`, once.
     fn act_on_the_request(&self, name: &str, action: &str) -> Output {
-        let name = format!("{name}_{}", std::process::id());
+        let name = run_name(name);
         self.prepare_with_git(
             &name,
             &format!(
@@ -62,6 +62,22 @@ impl Scratch {
             ),
         )
     }
+}
+
+/// The name [Scratch::act_on_the_request] gives a run named `name`.
+fn run_name(name: &str) -> String {
+    format!("{name}_{}", std::process::id())
+}
+
+/// Whether any private directory of the run named `name`, or one it was moved to, holds a
+/// verdict.
+fn has_verdict(name: &str) -> bool {
+    let prefix = format!("{}.", run_name(name));
+    std::fs::read_dir(runs()).unwrap().any(|e| {
+        let e = e.unwrap();
+        e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix))
+            && e.path().join("verdict.json").symlink_metadata().is_ok()
+    })
 }
 
 /// Where the driver makes each run's private directory.
@@ -229,16 +245,18 @@ fn a_private_run_directory_swapped_for_a_link_is_refused() {
     let out = s.act_on_the_request("swapped_dir", &action);
     assert_data_eq!(
         format!(
-            "outside: {} {}\n{}",
+            "outside: {} {}\n{}\nverdict on disk: {}",
             names(&outside),
             std::fs::read_to_string(outside.join("certify_request.json")).unwrap(),
             refusal(&out),
+            has_verdict("swapped_dir"),
         ),
         str![[r#"
 outside: certify_request.json planted
 prepared: false
 exit: Some(1)
 last: [..]/swapped_dir_[..].[..] no longer names the directory the run opened: it was moved or replaced
+verdict on disk: false
 "#]]
     );
 }
@@ -272,7 +290,12 @@ fn a_replaced_request_is_refused() {
         ),
     );
     assert_data_eq!(
-        format!("renamed over:\n{}\nlinked:\n{}", refusal(&renamed), refusal(&linked)),
+        format!(
+            "renamed over:\n{}\nlinked:\n{}\nverdict on disk: {}",
+            refusal(&renamed),
+            refusal(&linked),
+            has_verdict("renamed_over") || has_verdict("linked"),
+        ),
         str![[r#"
 renamed over:
 prepared: false
@@ -282,6 +305,46 @@ linked:
 prepared: false
 exit: Some(1)
 last: [..]/linked_[..].[..]/certify_request.json is not the file the run wrote: it is a symbolic link
+verdict on disk: false
+"#]]
+    );
+}
+
+/// A run whose staged source or a document its request names is overwritten in place once the
+/// request is written is refused before `PREPARED`, and leaves no verdict: each is read again
+/// through the run's open directory and must have the digest the request names.
+#[test]
+fn a_changed_input_is_refused_before_prepared() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
+    let action = format!("printf '//\\n' >> \"$d/{}.sol\"", run_name("source_changed"));
+    let source = s.act_on_the_request("source_changed", &action);
+    std::fs::remove_file(s.tmp.path().join("acted")).unwrap();
+    let ast = s.act_on_the_request("ast_changed", "printf ' ' >> \"$d/solc_ast.json\"");
+    assert_data_eq!(
+        format!(
+            "source:\n{}\nsolc AST:\n{}\nverdict on disk: {}",
+            refusal(&source),
+            refusal(&ast),
+            has_verdict("source_changed") || has_verdict("ast_changed"),
+        ),
+        str![[r#"
+source:
+prepared: false
+exit: Some(1)
+last: [..]/source_changed_[..].[..]/source_changed_[..].sol is not the file the run wrote: its contents changed
+solc AST:
+prepared: false
+exit: Some(1)
+last: [..]/ast_changed_[..].[..]/solc_ast.json is not the file the run wrote: its contents changed
+verdict on disk: false
 "#]]
     );
 }

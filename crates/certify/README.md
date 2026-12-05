@@ -75,14 +75,27 @@ prints `certify: error: MESSAGE` and exits non-zero:
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
   (not `.lake/packages`) and, by name, the `.lake` caches `guard::CLEAN_BUILD_CACHES` lists
   (`build`, `config`, `certify-tool`, `certify-sysroot`, `certify-toolchain`) first; without
-  it the run records the trusted-build caveat.
+  it the run records the trusted-build caveat. The checkout's `.lake` is opened once without
+  following a link and the caches are removed through that handle; a `.lake` that is a symbolic
+  link is refused, so what it points at is never removed.
 - Each Lean step sees the run's directory at `/tmp/certify-run` (`sandbox::RUN_MOUNT`), in its
   sandbox's own fresh `/tmp`, mounted from the descriptor the driver holds, never by its name:
   the `modules`, `replay` and `check-final` steps run in a sandbox whose home is read-only but
   the package's `.lake/build` and that mount; each build's step wrapper gets the descriptor
   (`--run-fd`) and mounts it the same way, and the further sandbox of each Lean process mounts
   it again over its own fresh `/tmp` (`CERTIFY_RUN_MOUNT`). A process outside that renames the
-  directory or links another in its place cannot redirect a step's writes.
+  directory or links another in its place cannot redirect a step's writes. The mount is
+  read-only but for the run's `out/` (Lean's report, the replay's receipt and the final check's
+  document) and `replay/` (the pinned replay's closure), each mounted writable over it, so no
+  step can change the request, the source or the documents it names. The driver reads Lean's
+  documents through the held directory, and copies the replay's receipt to `replay_receipt.json`.
+  The output of every lake process goes to the run's `lake.log`, opened through the held
+  directory and never through a link.
+- The run ends with the digests the driver took, never taken again: before the record, receipts,
+  manifest or verdict is written, the source, every export, the request and the replay's receipt
+  are read again through the held directory and must still have them. The verdict is written
+  last, by an atomic rename, as is `PREPARED`'s, only after the request, its source and every
+  document it names pass the same check; a refused run leaves no verdict.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
   mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
@@ -122,7 +135,10 @@ Relative to the run's own directory under `target/certify/runs` (`run::Layout`),
 | `gen/<Contract>/stages.json` and its stages | `stage_manifest`, `stage` | solar `-Zemit-lean-stages` |
 | `facts/<Contract>/interface.json`, `source_facts.json` | `interface`, `source_facts` | solar `-Zemit-certify-facts` |
 | `certify_request.json` | `certify_request` | the driver |
-| `lean_report.json`, `replay_receipt.json` | `lean_report`, `replay_receipt` | Lean |
+| `out/lean_report.json`, `out/replay_receipt.json`, `out/check_final.json` | `lean_report`, `replay_receipt` | Lean |
+| `replay/` | the pinned replay's closure | Lean |
+| `replay_receipt.json` | `replay_receipt`, the bytes the driver read from `out/` | the driver |
+| `lake.log` | the output of every lake process | the driver |
 | `record.json`, `verdict.json`, `MANIFEST.json` | `record`, `verdict`, `run_manifest` | the driver |
 | `receipts.sha256` | one `<sha256>  <path>` line per receipt | the driver |
 

@@ -154,7 +154,8 @@ fn run_in(
         Some(rw) => {
             let mut cfg = SandboxConfig::home_from_env(rw)?;
             if let Some(fd) = step.run_fd {
-                cfg = cfg.with_run(fd);
+                // A build's Lean writes its per-module reports in the run's out directory.
+                cfg = cfg.with_run_writing(fd, &sandbox::RUN_OUTPUTS);
             }
             sandbox::spawn(cmd, &cfg)?
         }
