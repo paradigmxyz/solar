@@ -51,6 +51,9 @@ type R<T> = Result<T, (Span, String)>;
 /// full query (see `Enc::check`).
 const GROUND_FIRST_MS: u64 = 3000;
 
+/// The budget of the side query asking whether the reentrancy lock is held (`Enc::lock_held`).
+const LOCK_QUERY_MS: u64 = 5000;
+
 /// The most bits a power or shift folds into a decimal literal. A spec check substitutes
 /// sampled values, so an exponent of 2^25 would otherwise write a 10 MB literal to the solver;
 /// larger powers keep the symbolic encoding a proof uses.
@@ -10150,8 +10153,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let guard = self.guard.clone();
         // A side query: unknown and sat both leave the lock taken as open, the sound choice, so
-        // z3 runs alone without MBQI rather than searching for a model under quantified facts.
-        let ms = self.smt.timeout_ms();
+        // z3 runs alone without MBQI rather than searching for a model under quantified facts. A
+        // held lock follows from the guard at once, so a short budget loses nothing.
+        let ms = self.smt.timeout_ms().min(LOCK_QUERY_MS);
         matches!(self.smt.check_side(&guard, &t, ms), Res::Unsat)
     }
 
