@@ -1,7 +1,7 @@
 //! `run --prepare-only` in a scratch checkout whose runs are under `Certified/`, as the pinned
 //! checkout's are: what it leaves in the checkout and how it exits.
 
-use super::{Scratch, solar};
+use super::{Scratch, git, solar};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
 use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
@@ -359,6 +359,71 @@ prepared: false
 exit: Some(1)
 last: [..]/stage_changed_[..].[..]/[..]Evm1.json is not the file the run wrote: its contents changed
 verdict on disk: false
+"#]]
+    );
+}
+
+/// A checkout with a negative-control table is refused before anything is compiled, prepared or
+/// not, and leaves no verdict: the driver credits no negative control yet. With
+/// `--no-negatives`, whose caveat keeps a run below `CERTIFIED`, the same checkout prepares.
+#[test]
+fn a_negatives_table_is_refused() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let lean = PathBuf::from(s.path("lean"));
+    let table = lean.join(solar_certify::guard::NEGATIVES_TABLE);
+    std::fs::create_dir_all(table.parent().unwrap()).unwrap();
+    std::fs::write(&table, "{}\n").unwrap();
+    git(&lean, &["add", "-A"]);
+    git(&lean, &["commit", "-q", "-m", "negatives table"]);
+    let run = |name: &str, flags: &[&str]| {
+        let mut cmd = s.driver();
+        cmd.env("SOLIDITY_LEAN_DIR", &lean)
+            .env("CERTIFY_ALLOW_UNPINNED", "1")
+            .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
+            .args(["run", &s.path("counter.sol"), "--name", &run_name(name)])
+            .args(flags);
+        cmd.output().unwrap()
+    };
+    let prepared = run("table_prepared", &["--prepare-only"]);
+    let full = run("table_run", &[]);
+    assert_data_eq!(
+        format!(
+            "prepared:
+{}
+run:
+{}
+verdict on disk: {}",
+            refusal(&prepared),
+            refusal(&full),
+            has_verdict("table_prepared") || has_verdict("table_run"),
+        ),
+        str![[r#"
+prepared:
+prepared: false
+exit: Some(1)
+last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+run:
+prepared: false
+exit: Some(1)
+last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+verdict on disk: false
+"#]]
+    );
+    if !s.can_prepare() {
+        return;
+    }
+    let skipped = run("table_skipped", &["--prepare-only", "--no-negatives"]);
+    assert_data_eq!(
+        refusal(&skipped),
+        str![[r#"
+prepared: true
+exit: Some(0)
+last: certify: warning: solidity-lean at [..], not the pinned [..]
 "#]]
     );
 }

@@ -559,6 +559,11 @@ pub fn run_prepare(
     let solar_sha = util::sha256_file(&solar_path)?.to_string();
     caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
     let _ = writeln!(out, "solar sha256 {solar_sha}");
+    // No negative control is credited yet: a checkout with their table runs only with
+    // --no-negatives, refused here before anything is compiled or built.
+    if !args.no_negatives {
+        guard::refuse_negatives_table(&lean_dir)?;
+    }
 
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
@@ -775,33 +780,17 @@ pub fn run_prepare(
             Err(e) => return Err(e),
         };
 
-    // The negative controls, against the expected classes the pinned checkout holds.
+    // The negative controls: none runs or is credited yet (guard::refuse_negatives_table).
     let mut negatives = Vec::new();
     if status != Status::Rejected {
         let _ = writeln!(out, "== 5. negative controls");
-        let table_path = lean_dir.join(guard::NEGATIVES_TABLE);
         if args.no_negatives {
             // The caveat is the run's already (argument_caveats).
             let _ = writeln!(out, "skipped (--no-negatives)");
             negatives.push(guard::NEGATIVES_SKIPPED.to_string());
-        } else if table_path.is_file() {
-            let table = crate::negatives::Table::load(&table_path)?;
-            let stages_dir = dir.join(layout.stage_manifest(&export.contract));
-            let stages_dir = stages_dir.parent().expect("a file has a parent");
-            let mutants = guard::write_mutants(dir, stages_dir, &export, &request, &table)?;
-            for (path, mutant) in &mutants {
-                lean.expect(path, util::sha256(mutant.clone().write().as_bytes()));
-            }
-            let controls = guard::run_controls(&mut lean, &mutants, &prefix);
-            for c in &controls {
-                let _ = writeln!(out, "{}", c.line());
-                negatives.push(c.line());
-            }
-            if let Some(failed) = controls.iter().find(|c| !c.passed()) {
-                status = Status::Rejected;
-                outcome = Outcome::Rejected(format!("negative control: {}", failed.line()));
-            }
         } else {
+            // Checked again after the builds: a table that appeared since is refused too.
+            guard::refuse_negatives_table(&lean_dir)?;
             let caveat = guard::no_table_caveat();
             let _ = writeln!(out, "{caveat}");
             negatives.push(caveat.clone());

@@ -125,21 +125,12 @@ prints `certify: error: MESSAGE` and exits non-zero:
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
-- The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
-  checkout's `Certify/Negative/negatives-table.json`. For each mutation, the first stage with a
-  site for it is edited, written beside the original with a copy of the stage manifest, and
-  named by `certify_request.<id>.json`, whose `negative` carries the id and expected class; the
-  mutant passes only on a refusal from its own proof check (`guard::run_controls`): its modules
-  build in order, and the first whose build runs and fails to check must have written
-  `<module>.report.json` beside the request's report, as `#certify` names it, with its
-  `request_sha256` probe the SHA-256 of the mutant's request and at least one named theorem
-  refused with that class. That report is removed before the build, so only the build can have
-  written it, and read through the output directory the mutant's steps hold. A module list that
-  does not hold up, builds that all check, a failed build that wrote no report of its own (a Lean
-  that never started), a report of another module or request, a failure without a class and a
-  build stopped by anything else (a request that changed, a step that refused to start) fail the
-  control; no other report is read. Without the table no control runs, the run records a caveat
-  and cannot reach `CERTIFIED`.
+- The negative controls: the driver runs and credits none yet. A pinned checkout with anything at
+  `Certify/Negative/negatives-table.json` (a link included) is refused before anything is
+  compiled, prepared or not, unless the run passes `--no-negatives`, and is checked again
+  after the builds (`guard::refuse_negatives_table`). A run with `--no-negatives` records
+  its caveat, and one without the table records that no control ran; neither reaches
+  `CERTIFIED`.
 - solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
   `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
   SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.
