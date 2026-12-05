@@ -763,7 +763,8 @@ class PlanTest(unittest.TestCase):
             .replace("@F@", plan.FINAL_NS)
             .replace("@E@", plan.EXPECTED)
             .replace("@S@", plan.STATEMENT_MOD)
-            .replace("@STOP@", plan.STOP),
+            .replace("@STOP@", plan.STOP)
+            .replace("@HOMES@", plan.HOMES),
         )
         self.assertIn("(loadExts := false)", plan.BIND_RUN)
         # The whole statement is bound, every conjunct; the stage export's constants are named
@@ -773,6 +774,31 @@ class PlanTest(unittest.TestCase):
             '"SolarTV.Export.UniswapV2ERC20.bytecode"', r.stdout.split("let stop")[1]
         )
         self.assertNotIn("import " + NAME, r.stdout)
+        # Each stage constant must be defined in its generated module, not in the statement
+        # module or any other; the claim, where they are stand-ins, passes no modules.
+        self.assertIn(
+            '("SolarTV.Export.UniswapV2ERC20.bytecode", "uv2_erc20.gen.UniswapV2ERC20.Bytecode")',
+            r.stdout,
+        )
+        self.assertIn(
+            '("SolarTV.Export.UniswapV2ERC20.Manifest.compiler", '
+            '"uv2_erc20.gen.UniswapV2ERC20.Manifest")',
+            r.stdout,
+        )
+        self.assertIn(
+            'unless m == some h do throw s!"{n} is not defined in {h}"', plan.ENC
+        )
+        self.assertIn("stop true homes #[", plan.BIND_RUN)
+        self.assertIn("stop false #[] #[", plan.CLAIM_RUN)
+
+    def test_statement_without_the_stage_module_import_is_refused(self):
+        mod = "uv2_erc20.gen.UniswapV2ERC20.Bytecode"
+        self.co.statement.write_text(STATEMENT.replace(f"import {mod}\n", ""))
+        msg = f"names SolarTV.Export.UniswapV2ERC20.bytecode but does not import {mod}"
+        self.refused(run("bind", self.co.fresh, self.co.statement), msg)
+        self.refused(
+            run("claim", self.co.fresh, self.co.statement, "--pins", self.co.pins), msg
+        )
 
     def test_claim_env_source(self):
         r = run("claim-env", self.co.fresh, self.co.statement, "--pins", self.co.pins)

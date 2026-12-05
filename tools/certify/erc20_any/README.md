@@ -43,8 +43,11 @@ specification.
    with its namespace, and exactly its outputs (the emit, the statement, its log, time and step
    line) are copied into the work directory, with their digests in `confine.json`, which must
    still hold after the run (the steps file need only still begin with its line). It runs the
-   importer and reads the solc recipe only with the SHA-256 `gen.pins` records for each, from the
-   bytes it checked, and runs solc from a private copy.
+   importer, the frontend it runs (`scripts/solc_ast_to_lean_source.py` and the
+   `scripts/harness_cache.py` it loads) and the solc recipe only with the SHA-256 `gen.pins`
+   records for each, from a private copy in `TMPDIR` of the bytes it checked (the stage sources,
+   the flattened port and solc among them), with no `PYTHON` or `CONTEST_` variable of the caller
+   and the frontend's solc AST cache off, so solc parses the copied port every time.
    Then (`session.sh run`) `plan.py preflight` refuses, before any `lean` process, a snapshot whose
    `sys` tree, on Lean's search path, is not the recorded toolchain's (every file under
    `sys/lib/lean` with the toolchain's digest at the same path, and each module with exactly the
@@ -60,7 +63,9 @@ specification.
      it prints the module of every constant it reaches, a canonical text of each constant of
      `Final` it reaches (a reached constant of the statement module must be one of them) and the
      name and type of each stage export constant it names (the bytecode and manifest fields),
-     which must be a definition and whose value and module it does not follow;
+     which must be a definition of its generated module (`uv2_erc20.gen.UniswapV2ERC20.Bytecode`
+     or `.Manifest`, which the statement module must import; one defined anywhere else, the
+     statement module among them, is refused) and whose value and module it does not follow;
    - the listing of the claim's environment (`plan.py claim-env`), read as data the same way;
    - `plan.py pinned`: every module of that environment is the base pins' (EXPECT_BASE_PINS:
      `plan.py pins` of the independently built and admitted solidity-lean base, the same package

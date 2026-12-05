@@ -148,6 +148,18 @@ STAGE = {
     "SolarTV.Export.UniswapV2ERC20.bytecode": "List Nat",
 }
 STOP = ", ".join(f'"{n}"' for n in STAGE)
+# The generated module each stage constant must be defined in, which the statement module imports:
+# a stage constant defined anywhere else (the statement module among them) is not the export's.
+STAGE_MODULE = {
+    n: "uv2_erc20.gen.UniswapV2ERC20."
+    + (
+        "Manifest"
+        if n.startswith("SolarTV.Export.UniswapV2ERC20.Manifest.")
+        else "Bytecode"
+    )
+    for n in STAGE
+}
+HOMES = ", ".join(f'("{n}", "{m}")' for n, m in STAGE_MODULE.items())
 # Past one tick of the coarsest file-time clock: a write after the seal's stamps changes a ctime.
 SETTLE = 0.1
 EXTS = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".ir.sig")
@@ -486,10 +498,11 @@ def const (p : Name) (c : ConstantInfo) : Except String String := do
 /-- Every constant ROOTS reach through types, values (not theorems' proofs) and inductives'
 constructors: the modules of the imported ones, and the text of each one under P. A constant of
 STOP is a stand-in: its name and type alone ("stage" text), its value and module not followed
-(with DEFS it must be a definition). A reached constant of the module OWN must be under P, where
-its text is compared. -/
+(with DEFS it must be a definition, of the module HOMES gives it). A reached constant of the module
+OWN must be under P, where its text is compared. -/
 def reach (env : Environment) (p : Name) (own : Name) (stop : Array Name) (defs : Bool)
-    (roots : Array Name) : Except String (Array Name × Array String × Array String) := do
+    (homes : Array (Name × Name)) (roots : Array Name) :
+    Except String (Array Name × Array String × Array String) := do
   let mut todo := roots
   let mut seen : NameSet := {}
   let mut modSeen : NameSet := {}
@@ -503,7 +516,11 @@ def reach (env : Environment) (p : Name) (own : Name) (stop : Array Name) (defs 
     seen := seen.insert n
     let some c := env.find? n | throw s!"{n} is not defined"
     if stop.contains n then
-      if defs && !(c matches .defnInfo _) then throw s!"{n} is not a definition"
+      if defs then
+        if !(c matches .defnInfo _) then throw s!"{n} is not a definition"
+        let some (_, h) := homes.find? (·.1 == n) | throw s!"{n} has no stage module"
+        let m := (env.getModuleIdxFor? n).map (env.header.moduleNames[·]!)
+        unless m == some h do throw s!"{n} is not defined in {h}"
       stages := stages.push (nm n ++ " [" ++ ",".intercalate (c.levelParams.map nm) ++ "] " ++
         expr p c.type)
       todo := todo ++ c.type.getUsedConstants
@@ -536,9 +553,9 @@ end ERC20AnyEnc
 # specAny and runtimeBytes, and to src, specScoped and runtimeBytes, after the same closed
 # arguments. Then what FINAL_NS.Statement, every conjunct of it, reaches: the module of every
 # constant ("module M"), the text of each constant of FINAL_NS ("claim TEXT") and the name and type
-# of each stage export constant of STAGE ("stage TEXT"), which must be a definition and whose value
-# and module are not followed; one per line. A constant of the statement module it reaches must be
-# under FINAL_NS.
+# of each stage export constant of STAGE ("stage TEXT"), which must be a definition of its
+# STAGE_MODULE and whose value and module are not followed; one per line. A constant of the
+# statement module it reaches must be under FINAL_NS.
 BIND_RUN = """open Lean in
 #eval show IO Unit from do
   let fail (m : String) : IO Unit := throw (IO.userError ("bind: " ++ m))
@@ -570,7 +587,8 @@ BIND_RUN = """open Lean in
       unless q == lead do fail "the claim's conjuncts differ before src"
     pre := some lead
   let stop := #[@STOP@].map String.toName
-  match ERC20AnyEnc.reach env f "@S@".toName stop true #[f ++ "Statement".toName] with
+  let homes := #[@HOMES@].map fun (n, m) => (n.toName, m.toName)
+  match ERC20AnyEnc.reach env f "@S@".toName stop true homes #[f ++ "Statement".toName] with
   | .error e => fail e
   | .ok (mods, encs, stages) =>
     for m in mods.qsort (·.toString < ·.toString) do IO.println s!"module {m}"
@@ -586,7 +604,7 @@ run_cmd do
   let env ← getEnv
   let p := "@C@".toName
   let stop := #[@STOP@].map String.toName
-  match ERC20AnyEnc.reach env p .anonymous stop false #[p ++ "Statement".toName] with
+  match ERC20AnyEnc.reach env p .anonymous stop false #[] #[p ++ "Statement".toName] with
   | .error e => throwError "claim: {e}"
   | .ok (_, encs, stages) =>
     for m in env.header.moduleNames.qsort (·.toString < ·.toString) do IO.println s!"env {m}"
@@ -606,8 +624,9 @@ CLAIM_ENV_RUN = """open Lean in
 
 def statement_parts(text, runtime):
     """The statement module's imports and body, refused unless it has the claim's shape: one
-    FINAL_NS namespace and no other mention of Final, one runtimeBytes that is RUNTIME, and one
-    Statement whose last conjunct is CLAIM and which holds BYTES_CONJUNCT."""
+    FINAL_NS namespace and no other mention of Final, one runtimeBytes that is RUNTIME, one
+    Statement whose last conjunct is CLAIM and which holds BYTES_CONJUNCT, and an import of the
+    STAGE_MODULE of every stage constant it names."""
     lines = text.split("\n")
     n = 0
     while n < len(lines) and lines[n].startswith("import "):
@@ -636,9 +655,14 @@ def statement_parts(text, runtime):
             "the Statement does not claim Expected of runtimeBytes, the stage export's bytecode"
         )
     for ref in re.findall(r"SolarTV\.Export\.[\w.]*", "\n".join(body)):
-        if ref.removesuffix(".take") not in STAGE:
+        const = ref.removesuffix(".take")
+        if const not in STAGE:
             fail(
                 f"the statement module names {ref}, which is not a stage constant it may name"
+            )
+        if f"import {STAGE_MODULE[const]}" not in imports:
+            fail(
+                f"the statement module names {ref} but does not import {STAGE_MODULE[const]}"
             )
     return imports, body
 
@@ -660,6 +684,7 @@ def bind_source(runtime, statement):
         .replace("@E@", EXPECTED)
         .replace("@S@", STATEMENT_MOD)
         .replace("@STOP@", STOP)
+        .replace("@HOMES@", HOMES)
     )
 
 

@@ -20,16 +20,22 @@ The imported AST is bound to the bytes solar compiled: the flattened port must h
 must be the importer's flattening of the stage sources (whose digests the stage manifest records),
 and solidity-lean's importer (scripts/verify/uniswap_v2_sources.py, with the solc that
 scripts/verify/uniswap_v2_gen.sh pins) run again on those bytes must reproduce
-Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read again afterwards and
-must still have FLAT_SHA256.
+Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read once: the importer
+reads only the private copy of those bytes.
 
-The importer and the recipe that pins solc are run or read only with the SHA-256 that gen.pins,
-beside this script, records for them (their bytes at tools/certify/solidity-lean.rev): each is
-read once, checked and then used from those bytes, and solc runs from a private copy of the bytes
-checked against the recipe's digest, made in TMPDIR. run.sh's session runs gen.py --check with
-python3 -I from its read-only copy of the runner, in a step of its own whose output directory
-holds nothing else (confine.py --gen); neg.sh's gen cases run the same pinned importer, without
-that step.
+The importer runs from a private directory made in TMPDIR, laid out as the checkout: the whole
+frontend chain (the importer, scripts/solc_ast_to_lean_source.py that it runs and
+scripts/harness_cache.py that the frontend loads), each copied from the bytes gen.pins, beside this
+script, records (their bytes at tools/certify/solidity-lean.rev); the stage sources, copied from
+the bytes checked against the manifest, which the importer flattens; the flattened port, copied
+from the bytes with FLAT_SHA256, which solc reads; and solc, copied from the bytes checked against
+the digest the pinned recipe records. Any other file of the chain is refused before anything runs.
+The frontend runs with no PYTHON variable but those that make it run as python3 -I would, and with
+its solc AST cache off, so solc parses the copied port every time. The frontend's output names the
+port it read by its absolute path: that one line, which must name the copy, is compared as naming
+the checkout's file. run.sh's session runs gen.py --check with python3 -I from its read-only copy
+of the runner, in a step of its own whose output directory holds nothing else (confine.py --gen);
+neg.sh's gen cases run the same pinned importer, without that step.
 """
 
 import argparse
@@ -38,6 +44,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +53,21 @@ import types
 # The SHA-256 of each solidity-lean file gen.py runs or reads to run solc ("SHA256  PATH" lines,
 # PATH relative to the checkout).
 PINS = pathlib.Path(__file__).resolve().parent / "gen.pins"
+# The importer's frontend chain, which runs from the private copy: the importer, the frontend it
+# runs and the module the frontend loads from beside it.
+IMPORTER = "scripts/verify/uniswap_v2_sources.py"
+FRONTEND = ("scripts/solc_ast_to_lean_source.py", "scripts/harness_cache.py")
+RECIPE = "scripts/verify/uniswap_v2_gen.sh"
+FLAT = "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+# What the frontend's environment keeps of python3 -I: the user's site directory, PYTHON variables
+# and the script's directory on the path are off, and so is its solc AST cache (on disk with
+# CONTEST_CACHE_DIR).
+FRONTEND_ENV = {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONSAFEPATH": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "CONTEST_DISABLE_CACHE": "1",
+}
 
 
 def fail(msg):
@@ -87,58 +109,99 @@ def pinned(root, rel):
 
 
 def importer(root):
-    """solidity-lean's importer of the port: the pinned bytes of the checkout's, run from those
-    bytes."""
-    rel = "scripts/verify/uniswap_v2_sources.py"
-    code = compile(pinned(root, rel), str(root / rel), "exec", dont_inherit=True)
+    """solidity-lean's importer of the port: the pinned bytes of ROOT's copy, run from those
+    bytes as ROOT's script."""
+    code = compile(
+        pinned(root, IMPORTER), str(root / IMPORTER), "exec", dont_inherit=True
+    )
     mod = types.ModuleType("uniswap_v2_sources")
-    mod.__file__ = str(root / rel)
+    mod.__file__ = str(root / IMPORTER)
     # The importer is the pinned bytes above, run as solidity-lean's script.
     exec(code, mod.__dict__)  # noqa: S102
     return mod
 
 
-def pinned_solc(root):
-    """The solc the pinned uniswap_v2_gen.sh pins (SOLC or its cached download): a private copy,
-    made in TMPDIR, of the bytes checked against its digest."""
-    recipe = pinned(root, "scripts/verify/uniswap_v2_gen.sh").decode()
+def solc_bytes(root):
+    """The solc the pinned uniswap_v2_gen.sh pins (SOLC or its cached download): the bytes checked
+    against its digest."""
+    recipe = pinned(root, RECIPE).decode()
     pin = re.search(
         r"^solc_version=(\S+)\nsolc_sha256=([0-9a-f]{64})$", recipe, re.MULTILINE
     )
     if not pin:
-        fail("scripts/verify/uniswap_v2_gen.sh pins no solc")
+        fail(f"{RECIPE} pins no solc")
     solc = pathlib.Path(os.environ.get("SOLC") or root / f".cache/solc-{pin.group(1)}")
     try:
         data = solc.read_bytes()
     except OSError:
         data = None
     if data is None or sha256(data) != pin.group(2):
-        fail(
-            f"{solc} is not the solc {pin.group(1)} scripts/verify/uniswap_v2_gen.sh pins"
-        )
-    fd, path = tempfile.mkstemp(prefix="solc-")
-    with os.fdopen(fd, "wb") as f:
+        fail(f"{solc} is not the solc {pin.group(1)} {RECIPE} pins")
+    return data
+
+
+def put(path, data, mode=0o400):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(path, "xb") as f:
         f.write(data)
-    os.chmod(path, 0o500)
-    return pathlib.Path(path)
+    os.chmod(path, mode)
 
 
-def bind_imported_ast(root, flat_path, flat, port):
-    """Refuse unless Source.lean is the importer's output on exactly the bytes in FLAT."""
-    imp = importer(root)
-    rows = [c for c in imp.CONTRACTS if c[0] == "UniswapV2ERC20"]
-    if len(rows) != 1:
-        fail("the importer does not import UniswapV2ERC20 exactly once")
-    contract, main_file, d, omit = rows[0]
-    if imp.flatten(port, main_file).encode() != flat:
-        fail(f"{flat_path.relative_to(root)} is not the stage sources' flattening")
-    solc = pinned_solc(root)
+def private_copy(root, stage_src, flat):
+    """A new directory in TMPDIR laid out as the checkout, holding only checked bytes: the
+    frontend chain gen.pins pins, the stage sources under port/, the flattened port and solc."""
+    chain = {rel: pinned(root, rel) for rel in (IMPORTER, *FRONTEND)}
+    solc = solc_bytes(root)
+    for rel, _, _ in stage_src:
+        parts = pathlib.PurePosixPath(rel).parts
+        if not parts or rel.startswith("/") or ".." in parts:
+            fail(f"the stage manifest names a source outside the port: {rel}")
+    priv = pathlib.Path(tempfile.mkdtemp(prefix="gen-")).resolve()
+    for rel, data in chain.items():
+        put(priv / rel, data)
+    for rel, data, _ in stage_src:
+        put(priv / "port" / rel, data)
+    put(priv / FLAT, flat)
+    put(priv / "solc", solc, 0o500)
+    return priv
+
+
+def bind_imported_ast(root, flat, stage_src):
+    """Refuse unless Source.lean is the pinned importer's output on exactly the bytes in FLAT, run
+    from the private copy."""
+    priv = private_copy(root, stage_src, flat)
+    saved = dict(os.environ)
     try:
-        ast = imp.lean_of(str(solc), flat_path, contract, omit)
-    except subprocess.CalledProcessError as e:
-        fail(f"the importer failed on {flat_path.relative_to(root)}: {e.stderr}")
+        imp = importer(priv)
+        rows = [c for c in imp.CONTRACTS if c[0] == "UniswapV2ERC20"]
+        if len(rows) != 1:
+            fail("the importer does not import UniswapV2ERC20 exactly once")
+        contract, main_file, d, omit = rows[0]
+        if imp.flatten(priv / "port", main_file).encode() != flat:
+            fail(f"{FLAT} is not the stage sources' flattening")
+        os.environ.clear()
+        os.environ.update(
+            {k: v for k, v in saved.items() if not k.startswith(("PYTHON", "CONTEST_"))}
+        )
+        os.environ.update(FRONTEND_ENV)
+        try:
+            ast = imp.lean_of(str(priv / "solc"), priv / FLAT, contract, omit)
+        except subprocess.CalledProcessError as e:
+            fail(f"the importer failed on {FLAT}: {e.stderr}")
     finally:
-        solc.unlink()
+        os.environ.clear()
+        os.environ.update(saved)
+        for p in priv.rglob("*"):
+            if p.is_dir():
+                p.chmod(0o700)
+        shutil.rmtree(priv)
+    # The frontend names the file it imported by its absolute path, once: the copy's, which
+    # stands for the checkout's.
+    name = "def importedSourceName : String := "
+    here, there = (f'"{r / FLAT}"' for r in (priv, root))
+    if ast.count(str(priv)) != 1 or ast.count(f"\n{name}{here}\n") != 1:
+        fail("the importer's output does not name the copied port once")
+    ast = ast.replace(f"\n{name}{here}\n", f"\n{name}{there}\n")
     imported = root / "Contracts/UniswapV2" / d / "Source.lean"
     if not imported.is_file() or imported.read_text() != ast:
         fail(
@@ -173,7 +236,7 @@ def main():
     if len(hexs) != 1:
         fail("expected exactly one UniswapV2ERC20 in the emit")
     runtime = bytes.fromhex(hexs[0])
-    flat_path = root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+    flat_path = root / FLAT
     flat = flat_path.read_bytes()
     if sha256(flat) != flat_sha:
         fail(f"{flat_path.relative_to(root)} is not the flattened port solar compiled")
@@ -214,9 +277,7 @@ def main():
     args = manifest["arguments"]
     if args[: len(opts)] != opts:
         fail("the stage export did not run with Certified/uv2_erc20/options")
-    bind_imported_ast(root, flat_path, flat, port)
-    if sha256(flat_path.read_bytes()) != flat_sha:
-        fail(f"{flat_path.relative_to(root)} changed while the importer read it")
+    bind_imported_ast(root, flat, stage_src)
 
     # The lakefile is checked before anything is written.
     lake = root / "lakefile.lean"

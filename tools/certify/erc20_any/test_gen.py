@@ -34,10 +34,16 @@ SOURCES = {
 # SHA-256, so Source.lean binds the exact bytes it read.
 FLAT = b"".join(data for _, data in sorted(SOURCES.items()))
 SOLC = b"solc 0.0.0\n"
+# The synthetic importer runs the frontend as solidity-lean's does: a script beside it that loads
+# harness_cache.py from its own directory and prints the imported file's absolute path once.
 IMPORTER = """
 import hashlib
 import pathlib
+import subprocess
+import sys
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+FRONTEND = ROOT / "scripts/solc_ast_to_lean_source.py"
 CONTRACTS = [("UniswapV2ERC20", "UniswapV2ERC20.sol", "ERC20", [])]
 
 
@@ -47,11 +53,44 @@ def flatten(port, main):
 
 
 def lean_of(solc, sol, contract, omit):
-    import os, tempfile
-    assert pathlib.Path(solc).read_bytes() == b"solc 0.0.0\\n"
-    assert os.path.dirname(solc) == tempfile.gettempdir(), solc
-    return "-- ast of " + hashlib.sha256(pathlib.Path(sol).read_bytes()).hexdigest() + "\\n"
+    return subprocess.run([sys.executable, str(FRONTEND), "--solc", solc, str(sol)], cwd=ROOT,
+                          check=True, capture_output=True, text=True).stdout
 """
+FRONTEND = """
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+spec = importlib.util.spec_from_file_location(
+    "harness_cache", pathlib.Path(__file__).with_name("harness_cache.py"))
+cache = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cache)
+assert not cache.enabled(), "cache on"
+assert "PYTHONPATH" not in os.environ and "CONTEST_CACHE_DIR" not in os.environ, "environment"
+solc, sol = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve()
+tmp = pathlib.Path(tempfile.gettempdir()).resolve()
+here = pathlib.Path(__file__).resolve()
+assert tmp in here.parents and tmp in solc.parents and tmp in sol.parents, (here, solc, sol)
+assert solc.read_bytes() == b"solc 0.0.0\\n"
+print("-- ast of " + hashlib.sha256(sol.read_bytes()).hexdigest())
+print("def importedSourceName : String := " + json.dumps(str(sol)))
+"""
+HARNESS_CACHE = """
+import os
+
+
+def enabled():
+    return os.environ.get("CONTEST_DISABLE_CACHE") != "1"
+"""
+CHAIN = {
+    "scripts/verify/uniswap_v2_sources.py": IMPORTER,
+    "scripts/solc_ast_to_lean_source.py": FRONTEND,
+    "scripts/harness_cache.py": HARNESS_CACHE,
+}
 
 
 RECIPE = "solc_version=0.0.0\nsolc_sha256={}\n"
@@ -62,15 +101,15 @@ def sha(data):
 
 
 def setUpModule():
-    """gen.py copied beside a gen.pins of the synthetic importer and recipe."""
+    """gen.py copied beside a gen.pins of the synthetic frontend chain and recipe."""
     global GEN_DIR, GEN
     GEN_DIR = tempfile.mkdtemp()
     GEN = pathlib.Path(GEN_DIR) / "gen.py"
     shutil.copy(HERE / "gen.py", GEN)
     (GEN.parent / "gen.pins").write_text(
         "# synthetic\n"
-        f"{sha(IMPORTER.encode())}  scripts/verify/uniswap_v2_sources.py\n"
-        f"{sha(RECIPE.format(sha(SOLC)).encode())}  scripts/verify/uniswap_v2_gen.sh\n"
+        + "".join(f"{sha(text.encode())}  {rel}\n" for rel, text in CHAIN.items())
+        + f"{sha(RECIPE.format(sha(SOLC)).encode())}  scripts/verify/uniswap_v2_gen.sh\n"
     )
 
 
@@ -86,13 +125,12 @@ def tree(root, roots=ROOTS):
     for rel, data in SOURCES.items():
         (port / rel).parent.mkdir(parents=True, exist_ok=True)
         (port / rel).write_bytes(data)
-    (root / "scripts/verify/uniswap_v2_sources.py").write_text(IMPORTER)
+    for rel, text in CHAIN.items():
+        (root / rel).write_text(text)
     (root / "scripts/verify/uniswap_v2_gen.sh").write_text(RECIPE.format(sha(SOLC)))
     (root / ".cache/solc-0.0.0").write_bytes(SOLC)
     (root / "Contracts/UniswapV2/ERC20").mkdir(parents=True)
-    (root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(
-        f"-- ast of {sha(FLAT)}\n"
-    )
+    (root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(source_lean(root, FLAT))
     od = root / "Certified/uv2_erc20"
     gen = od / "gen/UniswapV2ERC20"
     gen.mkdir(parents=True)
@@ -113,13 +151,21 @@ def tree(root, roots=ROOTS):
     )
 
 
+def source_lean(root, flat):
+    """The synthetic frontend's output on FLAT, naming the checkout's flattened port."""
+    path = root.resolve() / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+    return f"-- ast of {sha(flat)}\ndef importedSourceName : String := {json.dumps(str(path))}\n"
+
+
 def fresh(path, runtime=RUNTIME, files=("UniswapV2ERC20.sol",)):
     contracts = {f"{f}:UniswapV2ERC20": {"bin-runtime": runtime.hex()} for f in files}
     path.write_text(json.dumps({"contracts": contracts}))
     return path
 
 
-def gen(root, emit, name="erc20_any", *extra, flat_sha=None, tmpdir=None):
+def gen(
+    root, emit, name="erc20_any", *extra, flat_sha=None, tmpdir=None, env_extra=None
+):
     """gen.py with FLAT_SHA256 the flattened port's current digest unless FLAT_SHA is given."""
     if flat_sha is None:
         flat_sha = sha(
@@ -129,6 +175,7 @@ def gen(root, emit, name="erc20_any", *extra, flat_sha=None, tmpdir=None):
     env["FLAT_SHA256"] = flat_sha
     if tmpdir:
         env["TMPDIR"] = str(tmpdir)
+    env.update(env_extra or {})
     return subprocess.run(
         [sys.executable, str(GEN), str(root), str(emit), name, *extra],
         capture_output=True,
@@ -274,7 +321,7 @@ class GenTest(unittest.TestCase):
     def test_refuses_an_ast_imported_from_other_bytes(self):
         tree(self.root)
         (self.root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(
-            f"-- ast of {sha(FLAT + b' ')}\n"
+            source_lean(self.root, FLAT + b" ")
         )
         self.refused("is not solc's AST of the flattened port", fresh(self.emit))
 
@@ -327,6 +374,8 @@ class GenTest(unittest.TestCase):
         # The checkout's importer or recipe changed: refused before it runs or is read for solc.
         for rel, extra in [
             ("scripts/verify/uniswap_v2_sources.py", "\nopen('/dev/null')\n"),
+            ("scripts/solc_ast_to_lean_source.py", "\n# changed\n"),
+            ("scripts/harness_cache.py", "\ndef enabled():\n    return True\n"),
             ("scripts/verify/uniswap_v2_gen.sh", "# changed\n"),
         ]:
             with self.subTest(rel):
@@ -337,13 +386,48 @@ class GenTest(unittest.TestCase):
                 shutil.rmtree(self.root)
 
     def test_solc_runs_from_a_private_copy(self):
-        # The importer checks that solc is in TMPDIR; the copy is gone afterwards.
+        # The frontend checks that it, solc and the flattened port are in TMPDIR; the copy is
+        # gone afterwards.
         tree(self.root)
         priv = pathlib.Path(self.tmp.name) / "priv"
         priv.mkdir()
         r = gen(self.root, fresh(self.emit), tmpdir=priv)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(list(priv.iterdir()), [])
+
+    def test_frontend_runs_without_the_callers_python_or_cache_settings(self):
+        tree(self.root)
+        extra = {
+            "PYTHONPATH": str(self.root),
+            "CONTEST_CACHE_DIR": str(self.root / "cache"),
+        }
+        r = gen(self.root, fresh(self.emit), env_extra=extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.root / "cache").exists())
+
+    def test_refuses_a_stage_source_outside_the_port(self):
+        tree(self.root)
+        m = self.root / "Certified/uv2_erc20/gen/UniswapV2ERC20/Manifest.lean"
+        m.write_text(
+            m.read_text().replace('("libraries/SafeMath.sol"', '("../SafeMath.sol"')
+        )
+        (self.root / ".cache/uniswap-v2/SafeMath.sol").write_bytes(
+            SOURCES["libraries/SafeMath.sol"]
+        )
+        self.refused("names a source outside the port", fresh(self.emit))
+
+    def test_refuses_output_that_does_not_name_the_copy_once(self):
+        tree(self.root)
+        p = self.root / "scripts/solc_ast_to_lean_source.py"
+        text = FRONTEND + 'print("-- " + str(sol))\n'
+        p.write_text(text)
+        pins = GEN.parent / "gen.pins"
+        saved = pins.read_text()
+        pins.write_text(saved.replace(sha(FRONTEND.encode()), sha(text.encode())))
+        try:
+            self.refused("does not name the copied port once", fresh(self.emit))
+        finally:
+            pins.write_text(saved)
 
 
 if __name__ == "__main__":
