@@ -1,0 +1,20 @@
+{
+  "discovery": "undecided",
+  "engines": {
+    "interval": {
+      "I_math": [
+        "x1 <= x0",
+        "x3 <= x0",
+        "x3 <= 1",
+        "x4 <= x0"
+      ],
+      "failed": 1,
+      "mu_math": "x1",
+      "verdict": "candidate fails"
+    }
+  },
+  "exit": 2,
+  "fn": "ok_transfer",
+  "format": "loop infer 1",
+  "target": "returns-arg:0"
+}

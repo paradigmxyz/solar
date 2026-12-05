@@ -1,0 +1,14 @@
+warning[6321]: unnamed return variable can remain unassigned
+   ╭▸ ROOT/tests/ui/codegen/lowering/modifier_placeholder_reruns.sol:LL:CC
+   │
+LL │     function stacked() public once once once returns (uint256) {
+   │                                                       ━━━━━━━
+   │
+   ╰ help: add an explicit return with value to all non-reverting code paths or name the variable
+
+warning[5740]: unreachable code
+   ╭▸ ROOT/tests/ui/codegen/lowering/modifier_placeholder_reruns.sol:LL:CC
+   │
+LL │         for (uint256 i = 0; i < 10; i++) {
+   ╰╴                                    ━━━
+

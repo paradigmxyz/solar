@@ -1,0 +1,32 @@
+{
+  "body": {
+    "final_evm_ir": "Evm8.json",
+    "function": "f",
+    "outcome": {
+      "outOfGas": {
+        "numbers": {
+          "body": "2",
+          "entry": "1",
+          "exit": "3",
+          "exit_gas": "2563606",
+          "fuel": "231584178474632390847141970017375815706539969331281128078915168015826259279874",
+          "gas": null,
+          "header": 5,
+          "iterations": null,
+          "limit": {
+            "arg": 0
+          },
+          "max_item_cost": "29",
+          "max_iterations": "14391281068580",
+          "memory": "6",
+          "per_iteration_gas": "1281800"
+        },
+        "why": "the fixed bound 148422299984391899293933288584136160286321466344418074985776731181343049572471246606 is at least 2^64"
+      }
+    },
+    "selector": null
+  },
+  "kind": "loop_fuel",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

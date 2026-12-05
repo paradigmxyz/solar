@@ -1,0 +1,73 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "proxy_forwarding_cross_block.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 48,
+      "hex": "346024576130006040525f546130005f5f375f5f365f845af4156028573d5f5f3e3d5ff35b5f5ffd5b3d5f5f3e3d5ffd",
+      "sha256": "2d2b9a8c5fa8c401543fe35b3518b7f81fe496773337032b231d5427c39b07d9"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "FixedRangeProxy",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.FixedRangeProxy",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
+    "sources": [
+      {
+        "path": "proxy_forwarding_cross_block.sol",
+        "sha256": "9d29a773943e418b6013ae8ad6dbacb6774dc963a7e395ef1858ee298d7a2edd"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "7cf03937d2630005fc900b416a7b3155e8a7c8be3017c04f7c6161772f5bdf83"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "27214958e1aae2d0b142364fd22d8f3be3cac3b212f315ae5690ad3f02105977"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "3d14f3b66bd6bbe2cd61156d1d7a9b6ca2dd16f21c04a4dd82a00660c878c26a"
+      }
+    ]
+  }
+}

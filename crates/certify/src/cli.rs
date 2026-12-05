@@ -1,0 +1,1518 @@
+//! The command line of `solar-certify`.
+//!
+//! `solar-certify run FILE.sol [--contract C] [--name NAME] [--loops N] [--tier T] [-- OPTIONS]`
+//! runs the steps of `scripts/certify` that come before Lean, in its order and with its messages:
+//! the environment and argument checks, the pinned solidity-lean checkout, the solar binary and its
+//! provenance, the compile and the export, and the `certify_request` Lean reads. Every refusal
+//! prints `certify: error: MESSAGE` and exits with the refusal's status.
+
+use crate::{
+    Error, Result, generic, guard,
+    lake::{LakeLean, LakeSettings, Log},
+    pins, provenance,
+    run::{self, Layout, Solar},
+    sandbox::{RUN_OUT, RUN_REPLAY},
+    solc,
+    step::{self, Step},
+    util,
+    verdict::{self, Outcome},
+};
+use clap::{Parser, Subcommand, ValueEnum};
+use solar_certify_schema::{
+    Body,
+    interface::Interface,
+    lean::{LeanReport, TheoremStatus},
+    request::Tier,
+    run::{Code, Status},
+    source::SourceFacts,
+};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    sync::Arc,
+};
+
+/// The environment variables that change what the driver does; a run records them as set.
+pub const ENV_VARS: &[&str] = &[
+    "CI",
+    "GITHUB_ACTIONS",
+    "SOLIDITY_LEAN_DIR",
+    "SOLAR",
+    "CERTIFY_SKIP_BUILD",
+    "CERTIFY_EXAMPLES",
+    "CERTIFY_ALLOW_UNPINNED",
+    "CERTIFY_ALLOW_FOREIGN_SOLAR",
+    "CERTIFY_PIN_BASE",
+    "CERTIFY_SOLAR_SHA256",
+    "CERTIFY_CLEAN_BUILD",
+    "CERTIFY_WRAP",
+    "CERTIFY_LAKE_JOBS",
+    "CERTIFY_REPLAY_SHARDS",
+    "CERTIFY_REPLAY_MEMORY",
+    "CERTIFY_RECEIPTS_DIR",
+    "LEAN_MEMORY",
+    "LEAN_NUM_THREADS",
+    "CARGO_BUILD_JOBS",
+    "CARGO_TARGET_DIR",
+    "CERTIFY_CGROUP_PARENT",
+    "SOLC",
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
+];
+
+/// The fixture cgroup and /proc roots of the admission's tests (`tools/certify/admit_test.sh`): the
+/// driver reads only the system's cgroups, and refuses a run with any of them set before anything
+/// else, as `scripts/certify` and `admit.sh` did.
+pub const FIXTURE_ROOT_VARS: &[&str] = &[
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
+];
+
+/// The variables of [`ENV_VARS`] whose value the driver only tests for presence or compares with a
+/// word (`CI=true`, `GITHUB_ACTIONS` set, `CERTIFY_ALLOW_UNPINNED=1`...): one that is not UTF-8
+/// counts as set and equals no word, as the shell reads it. The driver parses the value of every
+/// other one, which must be UTF-8 ([`check_encoding`]).
+pub const PRESENCE_VARS: &[&str] = &[
+    "CI",
+    "GITHUB_ACTIONS",
+    "CERTIFY_ALLOW_UNPINNED",
+    "CERTIFY_ALLOW_FOREIGN_SOLAR",
+    "CERTIFY_SKIP_BUILD",
+    "CERTIFY_CLEAN_BUILD",
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
+];
+
+/// Refuses a variable of [`ENV_VARS`] that `get` finds set to a value that is not UTF-8, unless it
+/// is one of [`PRESENCE_VARS`].
+pub fn check_encoding(get: impl Fn(&str) -> Option<OsString>) -> Result<()> {
+    for var in ENV_VARS.iter().filter(|v| !PRESENCE_VARS.contains(v)) {
+        if get(var).is_some_and(|v| v.to_str().is_none()) {
+            return Err(Error::refused(format!("{var} is not UTF-8")));
+        }
+    }
+    Ok(())
+}
+
+/// The environment a run sees: the variables of [`ENV_VARS`] that are set. Taken once, so that
+/// every check reads the same values and tests pass their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Env(pub BTreeMap<String, String>);
+
+impl Env {
+    /// The process's environment, restricted to [`ENV_VARS`]. A value that is not UTF-8 is kept,
+    /// lossily, so that it counts as set ([`check_encoding`] refuses one the driver parses).
+    pub fn from_process() -> Self {
+        Self(
+            ENV_VARS
+                .iter()
+                .filter_map(|k| {
+                    std::env::var_os(k).map(|v| (k.to_string(), v.to_string_lossy().into_owned()))
+                })
+                .collect(),
+        )
+    }
+
+    /// A variable's value, when set; an empty value counts as unset, as the shell driver's
+    /// default expansions read it.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// Whether the run is in CI (`CI=true` or `GITHUB_ACTIONS` set).
+    pub fn in_ci(&self) -> bool {
+        self.get("CI") == Some("true") || self.get("GITHUB_ACTIONS").is_some()
+    }
+}
+
+/// The refusal of `--tier open-functional`.
+pub const OPEN_TIER_REFUSED: &str = "--tier open-functional is not supported yet: the driver has no route for a contract that calls out";
+
+/// The tier a run asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum TierArg {
+    /// Equivalence with a gas bound, termination and resources, without a specification.
+    Compiled,
+    /// Equivalence, termination and the specification.
+    Functional,
+    /// Equivalence and termination of a contract that calls out; refused, as the driver has no
+    /// route for one yet.
+    OpenFunctional,
+    /// The strongest tier.
+    Certified,
+    /// The creation and the runtime.
+    Lifecycle,
+}
+
+impl From<TierArg> for Tier {
+    fn from(t: TierArg) -> Self {
+        match t {
+            TierArg::Compiled => Self::Compiled,
+            TierArg::Functional => Self::Functional,
+            TierArg::OpenFunctional => Self::OpenFunctional,
+            TierArg::Certified => Self::Certified,
+            TierArg::Lifecycle => Self::Lifecycle,
+        }
+    }
+}
+
+/// solar's certification driver.
+#[derive(Debug, Parser)]
+#[command(name = "solar-certify", version, about)]
+pub struct Cli {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Cmd,
+}
+
+/// The driver's commands.
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    /// Prepares a run: checks, checkout, compile, export and the request Lean reads.
+    Run(RunArgs),
+    /// Checks `tools/certify/pins.json` against the files it is generated from, or regenerates
+    /// it from a solidity-lean checkout at the pin.
+    /// Runs one step of a run in its own cgroup and sandbox (the driver's own wrapper).
+    #[command(hide = true)]
+    Step(StepArgs),
+    /// Runs the toolchain's lean in a further sandbox (the lean of a build's sysroot).
+    #[command(hide = true)]
+    LeanIso {
+        /// lean's arguments.
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
+    Pins {
+        /// Regenerate the file from this solidity-lean checkout instead of checking it.
+        #[arg(long, value_name = "DIR")]
+        write: Option<PathBuf>,
+    },
+}
+
+/// The arguments of `run`.
+#[derive(Debug, clap::Args)]
+pub struct RunArgs {
+    /// The source file.
+    pub file: PathBuf,
+    /// The contract; default: the one contract of FILE with runtime code.
+    #[arg(long)]
+    pub contract: Option<String>,
+    /// The run's name; default: FILE's base name in lowercase letters, digits and _.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Claims that the run's loops make at most N iterations in all (0 removes the claim).
+    #[arg(long, value_name = "N")]
+    pub loops: Option<String>,
+    /// The tier to ask for.
+    #[arg(long, value_enum, default_value = "certified")]
+    pub tier: TierArg,
+    /// Stops after the request: prints the PREPARED line, runs no proof.
+    #[arg(long)]
+    pub prepare_only: bool,
+    /// Skips the negative controls, a caveat that keeps the run below CERTIFIED.
+    #[arg(long)]
+    pub no_negatives: bool,
+    /// The lake program.
+    #[arg(long, default_value = "lake")]
+    pub lake: PathBuf,
+    /// solar's options; default: the run's options file, else -Ogas --evm-version osaka.
+    #[arg(last = true, allow_hyphen_values = true)]
+    pub options: Vec<String>,
+}
+
+/// Runs the binary with the process's arguments and environment.
+pub fn main() -> ExitCode {
+    let command: Vec<String> = std::env::args().collect();
+    let cli = Cli::parse();
+    let env = Env::from_process();
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    if let Err(e) = check_encoding(|k| std::env::var_os(k)) {
+        let _ = writeln!(stderr, "certify: error: {e}");
+        return ExitCode::from(u8::try_from(e.exit()).unwrap_or(1));
+    }
+    let root = workspace_root();
+    let result = match cli.command {
+        Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
+        Cmd::Step(s) => step_command(&s),
+        Cmd::LeanIso { args } => crate::sandbox::lean_iso(&args),
+        Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
+    };
+    match result {
+        Ok(exit) => ExitCode::from(u8::try_from(exit).unwrap_or(1)),
+        Err(e) => {
+            // The admission and isolation checks name themselves, as their scripts did, and the
+            // checkout's refusals are the driver's error lines already, as checkout.sh's were.
+            let msg = e.to_string();
+            // A refusal that is a verdict line (BLOCKED, REJECTED) is printed as it is.
+            let named = [
+                "certify: error: ",
+                "box_admit: ",
+                "lean_iso: ",
+                "guard_build: ",
+                "BLOCKED: ",
+                "REJECTED: ",
+            ];
+            if named.iter().any(|p| msg.starts_with(p)) {
+                let _ = writeln!(stderr, "{msg}");
+            } else {
+                let _ = writeln!(stderr, "certify: error: {msg}");
+            }
+            ExitCode::from(u8::try_from(e.exit()).unwrap_or(1))
+        }
+    }
+}
+
+/// The solar checkout the driver belongs to: two directories above this crate's manifest when
+/// it is there, else the current directory.
+pub fn workspace_root() -> PathBuf {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if here.join("tools/certify").is_dir() {
+        here.canonicalize().unwrap_or(here)
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+}
+
+/// A positive integer from the environment, or its default.
+fn positive(env: &Env, key: &str, default: u64) -> Result<u64> {
+    let refused = || Error::refused(format!("{key} must be a positive integer"));
+    match env.get(key) {
+        None => Ok(default),
+        Some(v) if !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()) => {
+            v.parse().map_err(|_| refused())
+        }
+        Some(_) => Err(refused()),
+    }
+}
+
+/// The checks of the environment that come before anything else (`scripts/certify`'s prologue);
+/// returns the caveats they add.
+pub fn check_env(env: &Env) -> Result<Vec<String>> {
+    if let Some(var) = FIXTURE_ROOT_VARS.iter().find(|v| env.get(v).is_some()) {
+        return Err(Error::refused(format!(
+            "{var} is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh"
+        )));
+    }
+    positive(env, "CERTIFY_LAKE_JOBS", 1)?;
+    let memory = positive(env, "LEAN_MEMORY", 3000)?;
+    positive(env, "CERTIFY_REPLAY_MEMORY", memory)?;
+    if env.in_ci() {
+        for var in ["CERTIFY_ALLOW_UNPINNED", "CERTIFY_ALLOW_FOREIGN_SOLAR"] {
+            if env.get(var).is_some() {
+                return Err(Error::refused(format!("{var} is refused in CI")));
+            }
+        }
+    }
+    let mut caveats = Vec::new();
+    if let Some(wrap) = env.get("CERTIFY_WRAP") {
+        caveats.push(format!("provenance: the builds ran through CERTIFY_WRAP={wrap}"));
+    }
+    Ok(caveats)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| Error::io("running git", e))?;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
+}
+
+/// Step 2: the solar binary (`SOLAR`, else this checkout's `target/debug/solar`, built unless
+/// `CERTIFY_SKIP_BUILD`), an ELF executable whose commit's compiler sources are this checkout's
+/// committed ones unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`. Returns the binary, its commit and the
+/// caveats.
+pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<String>)> {
+    let path = match env.get("SOLAR") {
+        Some(s) => PathBuf::from(s),
+        None => {
+            if env.get("CERTIFY_SKIP_BUILD").is_none() {
+                let jobs = env.get("CARGO_BUILD_JOBS").unwrap_or("2");
+                // Through CERTIFY_WRAP, as `scripts/certify`'s `run cargo build`.
+                let mut argv = crate::lake::split_wrap(env.get("CERTIFY_WRAP").unwrap_or(""));
+                argv.extend(
+                    ["cargo", "build", "--locked", "-j", jobs, "--bin", "solar"].map(String::from),
+                );
+                let status = Command::new(&argv[0])
+                    .current_dir(root)
+                    .args(&argv[1..])
+                    .status()
+                    .map_err(|e| Error::io(format!("running {}", argv[0]), e))?;
+                if !status.success() {
+                    return Err(Error::refused("cargo cannot build solar"));
+                }
+            }
+            env.get("CARGO_TARGET_DIR")
+                .map_or_else(|| root.join("target"), PathBuf::from)
+                .join("debug/solar")
+        }
+    };
+    let path = path.canonicalize().unwrap_or(path);
+    provenance::check_solar_binary(&path)?;
+    let commit = provenance::solar_commit(&path, None)?;
+    let caveats =
+        provenance::check_foreign_solar(root, &path, &commit, &pins::Env::new(env.0.clone()))?
+            .into_iter()
+            .collect();
+    Ok((path, commit, caveats))
+}
+
+/// The run directory's step log, which the driver opens through its held handle.
+const RUN_LOG: &str = "lake.log";
+
+/// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
+/// run's `Certified/NAME/` besides those `scripts/certify` wrote there
+/// ([`provenance::is_generated_output`]): the run's copy of its source `NAME.sol`, the bytecode
+/// pin `bytecode.hex`, the facts, solc's AST, the request and its mutants, the pins, Lean's
+/// documents under `out/`, the pinned replay's `replay/`, the step log, the verdict, the
+/// receipt manifest and the admissions.
+pub fn is_run_output(path: &str) -> bool {
+    let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
+        return false;
+    };
+    let mut n = name.bytes();
+    if !matches!(n.next(), Some(b'a'..=b'z'))
+        || !n.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    let layout = Layout::default();
+    let mutant = file
+        .strip_prefix("certify_request.")
+        .and_then(|r| r.strip_suffix(".json"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'));
+    mutant
+        || file.strip_suffix(".sol") == Some(name)
+        || file == "bytecode.hex"
+        || [
+            &layout.request,
+            &layout.report,
+            &layout.replay,
+            &layout.verdict,
+            &layout.manifest,
+            &layout.receipts,
+        ]
+        .iter()
+        .any(|f| file == f.as_str())
+        || ["pins.json", "check_final.json", "solc_ast.json", RUN_LOG].contains(&file)
+        || [layout.facts_dir.as_str(), "admission", RUN_OUT, RUN_REPLAY]
+            .iter()
+            .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
+}
+
+/// Whether `path` (relative to the solidity-lean checkout) is an output either driver writes
+/// under `Certified/NAME/` ([`provenance::is_generated_output`], [`is_run_output`]), which the
+/// checkout's provenance does not count.
+pub fn is_driver_output(path: &str) -> bool {
+    provenance::is_generated_output(path) || is_run_output(path)
+}
+
+/// Step 2's provenance, `scripts/certify`'s: a caveat that starts with `provenance:` for a
+/// solidity-lean checkout `lean_dir` that is not its commit outside the outputs the drivers
+/// write ([`is_driver_output`]), for driver or compiler
+/// sources of the solar checkout `root` that are not its commit, and for the solar binary's
+/// digest `solar_sha`: one this run did not build (`SOLAR` or `CERTIFY_SKIP_BUILD`) whatever it
+/// is, one it built when `CERTIFY_SOLAR_SHA256` records another. Each keeps the run below
+/// `CERTIFIED`.
+pub fn provenance_caveats(
+    root: &Path,
+    lean_dir: &Path,
+    env: &Env,
+    solar_sha: &str,
+) -> Result<Vec<String>> {
+    let tree = |what: &str, e: Error| Error::refused(format!("clean_tree on {what} fails: {e}"));
+    let allow: &dyn Fn(&str) -> bool = &is_driver_output;
+    let opts = provenance::CleanTree { allow: Some(allow), ..Default::default() };
+    let dirty = provenance::clean_tree(lean_dir, &opts)
+        .map_err(|e| tree("the solidity-lean checkout", e))?;
+    let mut caveats = Vec::new();
+    if !dirty.is_empty() {
+        caveats.push(provenance::Caveats::solidity_lean_dirty(&dirty));
+    }
+    caveats.extend(
+        provenance::solar_checkout_caveat(root).map_err(|e| tree("the solar checkout", e))?,
+    );
+    let built = env.get("SOLAR").is_none() && env.get("CERTIFY_SKIP_BUILD").is_none();
+    caveats.extend(provenance::Caveats::solar_digest(
+        built,
+        solar_sha,
+        env.get("CERTIFY_SOLAR_SHA256"),
+    ));
+    Ok(caveats)
+}
+
+/// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
+/// record, verdict and receipt manifest. Prints the steps' lines to `out` and the verdict's line
+/// last; returns the exit status.
+pub fn run_prepare(
+    root: &Path,
+    env: &Env,
+    args: &RunArgs,
+    command: &[String],
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Result<i32> {
+    // NOTE: the open tier states a contract that calls out, and the fragment check below refuses
+    // every call, so the driver has no route for it yet: the tier is refused, never run as another.
+    if args.tier == TierArg::OpenFunctional {
+        return Err(Error::refused(OPEN_TIER_REFUSED));
+    }
+    let mut caveats = check_env(env)?;
+    if !args.file.is_file() {
+        return Err(Error::refused(format!("no such file {}", args.file.display())));
+    }
+    let file = args.file.canonicalize().map_err(|e| Error::io("reading the source", e))?;
+    let name = args.name.clone().unwrap_or_else(|| run::default_name(&file));
+    run::check_name(&name)?;
+    if let Some(c) = &args.contract {
+        run::check_contract(c)?;
+    }
+    if let Some(l) = &args.loops
+        && run::check_number("--loops", l).is_err()
+    {
+        return Err(Error::refused(format!("--loops {l} is not a number")));
+    }
+    let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
+
+    let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
+    let run_rel = format!("{examples}/{name}");
+    let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
+    for note in &co.notes {
+        let _ = writeln!(err, "{note}");
+    }
+    if let Some(line) = co.provenance_line(&run_rel) {
+        let _ = writeln!(out, "{line}");
+    }
+    caveats.extend(co.caveat());
+    let lean_dir = co.dir.clone();
+    let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
+    // NOTE: the run directory, which holds the run's inputs, is confined to the checkout before
+    // anything is written to it, the source copy first: none of its components may be a symbolic
+    // link, and it stays open, so every read and write of the inputs goes through the directory
+    // that was checked and none lands outside the checkout when it is moved or linked afterwards.
+    let held = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
+    let inputs = held.path();
+    let source_rel = format!("{run_rel}/{name}.sol");
+    let source = inputs.join(format!("{name}.sol"));
+    let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
+        && source.canonicalize().ok().as_deref() == Some(file.as_path());
+    if !in_place {
+        util::write(&source, util::read(&file)?)?;
+    }
+    let options_file = inputs.join("options");
+    let mut options = args.options.clone();
+    if options.is_empty() {
+        if options_file.is_file() {
+            let text = util::read_to_string(&options_file)?;
+            options = text.split('\n').map(str::to_string).collect();
+            // The file's last newline ends its last line, as the shell driver's mapfile reads it.
+            if text.ends_with('\n') || text.is_empty() {
+                options.pop();
+            }
+            run::check_options(&format!("{run_rel}/options"), &options)?;
+        } else {
+            options = run::DEFAULT_OPTIONS.iter().map(|s| s.to_string()).collect();
+        }
+    }
+    run::check_options("the solar options", &options)?;
+    util::write(&options_file, options.iter().map(|o| format!("{o}\n")).collect::<String>())?;
+    let loops_file = inputs.join("loops");
+    match args.loops.as_deref() {
+        Some("0") => {
+            let _ = std::fs::remove_file(&loops_file);
+        }
+        Some(l) => util::write(&loops_file, format!("{l}\n"))?,
+        None => {}
+    }
+    if loops_file.exists() {
+        let l = util::read_to_string(&loops_file)?;
+        run::check_number(&format!("{run_rel}/loops"), l.strip_suffix('\n').unwrap_or(&l))?;
+    }
+    let heartbeats = match std::fs::read_to_string(inputs.join("heartbeats")) {
+        Ok(h) => run::check_number(&format!("{run_rel}/heartbeats"), h.trim_end())?,
+        Err(_) => run::DEFAULT_HEARTBEATS,
+    };
+    // An empty recdepth raises nothing, as the shell driver's `[[ -z $recdepth ]]` read it; an
+    // empty heartbeats is refused, as it was there.
+    let max_rec_depth = match std::fs::read_to_string(inputs.join("recdepth")) {
+        Ok(d) if d.trim().is_empty() => None,
+        Ok(d) => Some(run::check_number(&format!("{run_rel}/recdepth"), d.trim_end())?),
+        Err(_) => None,
+    };
+
+    let _ = writeln!(out, "== 2. solar");
+    let (solar_path, commit, solar_caveats) = solar_binary(root, env)?;
+    caveats.extend(solar_caveats);
+    let _ = writeln!(out, "solar {commit}");
+    let solar_sha = util::sha256_file(&solar_path)?.to_string();
+    caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
+    let _ = writeln!(out, "solar sha256 {solar_sha}");
+    // No negative control is credited yet: a checkout with their table runs only with
+    // --no-negatives, refused here before anything is compiled or built.
+    if !args.no_negatives {
+        guard::refuse_negatives_table(&lean_dir)?;
+    }
+
+    let _ =
+        writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
+    let layout = Layout::default();
+    // NOTE: everything the run writes from here, the source it compiled, the request, the
+    // documents it names and Lean's reports, goes to a fresh directory private to the driver,
+    // held open, under the driver's own target/certify/runs, outside the checkout, where no cache
+    // cleanup reaches. Each Lean step sees it at the sandbox's fixed path, mounted from its handle,
+    // never by its name; the request must still be the bytes the driver wrote, read again through
+    // the handle, before it is reported, before PREPARED and before each Lean step.
+    let staging = Arc::new(util::private_run_dir(root, Path::new(run::RUNS_DIR), &name)?);
+    let dir = staging.path();
+    let staged = staging.shown().display();
+    // The only directories a Lean step may write in: the rest of the run's directory, the
+    // request and the documents it names, is mounted read-only into every step.
+    staging.mkdir(RUN_OUT)?;
+    staging.mkdir(RUN_REPLAY)?;
+    let export = run::compile_and_export(
+        &Solar { path: solar_path.clone() },
+        &lean_dir,
+        &run_rel,
+        inputs,
+        dir,
+        &source_rel,
+        args.contract.as_deref(),
+        &options,
+        &layout,
+        err,
+    )?;
+    let _ = write!(out, "{}", run::export_summary(&export.manifest));
+    // The bytes the stage manifest was checked against, never read again.
+    let source_bytes = export.source.clone();
+    let source_in_run = format!("{name}.sol");
+    let source = dir.join(&source_in_run);
+    util::write(&source, &source_bytes)?;
+    // The generic route's envelope, before any build: a source outside the subset, or a runtime
+    // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
+    let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;
+    let iface: Interface = read_doc(&dir.join(layout.interface(&export.contract)))?;
+    let tier_req: Tier = args.tier.into();
+    let generic_opts = generic::Options {
+        natspec: matches!(tier_req, Tier::Functional | Tier::Certified),
+        lifecycle: tier_req == Tier::Lifecycle,
+        invariants: false,
+    };
+    let envelope = generic::envelope(&facts, &iface, &generic_opts);
+    let blocked = match envelope.blocked() {
+        Some(b) => Some(b),
+        None => generic::bytecode_blocked(&export.bytecode).map_err(Error::refused)?,
+    };
+    if let Some(blocked) = blocked {
+        let outcome = Outcome::Blocked(blocked);
+        let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
+        let verdict = verdict::verdict(&outcome, &names);
+        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        let _ = writeln!(out, "{}", verdict.line);
+        return Ok(verdict.exit);
+    }
+    // The routes, before any build: a loop the route cannot place refuses the run.
+    let routes = generic::routes(&facts, &iface, &envelope).map_err(Error::refused)?;
+    // The pins travel with the request, so Lean checks the same inputs the driver did.
+    let pins_path = root.join(pins::PINS_PATH);
+    let pins_text = util::read_to_string(&pins_path)?;
+    let pins_doc = pins::read_pins(&pins_path)?;
+    pins::check_agrees(&pins_doc, root)?;
+    util::write(&dir.join("pins.json"), &pins_text)?;
+    let pins_sha = util::sha256(pins_text.as_bytes());
+    let mut request = run::request(
+        &export,
+        &run::RequestInputs {
+            name: &name,
+            module: format!("{examples}.{name}"),
+            tier: args.tier.into(),
+            source: &source_in_run,
+            pins: Some(("pins.json", pins_sha)),
+            heartbeats,
+            max_rec_depth,
+        },
+        &source_bytes,
+        &layout,
+    );
+    // The routes and constructor widths, as the generic route decides them from the facts.
+    request.routes = routes;
+    request.constructor_widths = generic::constructor_widths(&envelope);
+    // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
+    // without the pinned solc stops here, before its request.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let solc_path = env.get("SOLC").map(PathBuf::from);
+    let solc_bin =
+        solc::find_solc(solc_path.as_deref(), Some(&lean_dir), home.as_deref(), &pins_doc.solc)?;
+    let out_path = dir.join("solc_ast.json");
+    solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path)?;
+    request.documents.push(solar_certify_schema::request::DocumentRef {
+        kind: solar_certify_schema::Kind::SolcAst,
+        path: "solc_ast.json".into(),
+        sha256: util::sha256_file(&out_path)?,
+    });
+    let (request_path, request_sha256) = run::write_request(dir, &layout, &request)?;
+    staging.check_digest(Path::new(&layout.request), &request_sha256)?;
+    staging.check_named()?;
+    let _ = writeln!(out, "request: {staged}/{}", layout.request);
+    let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
+    let names = |record: Option<String>| verdict::Names {
+        name: name.clone(),
+        contract: Some(export.contract.clone()),
+        record,
+        ..Default::default()
+    };
+    if args.prepare_only {
+        let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
+        let verdict = verdict::verdict(&outcome, &names(None));
+        // PREPARED only once the final checks pass: the request's inputs pass the very check
+        // each step's loader makes (run::request_inputs): the request, its source, every
+        // document it names and every stage its stage manifest names are still the bytes
+        // recorded for them, read through the handle without following a link, and the
+        // directory's name still names it. A refused run leaves no verdict that says otherwise.
+        run::request_inputs(&staging, Path::new(&layout.request), &request_sha256)?;
+        staging.check_named()?;
+        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        let _ = writeln!(out, "{}", verdict.line);
+        return Ok(verdict.exit);
+    }
+
+    let _ = writeln!(out, "== 4. Lean");
+    caveats.extend(argument_caveats(args));
+    let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    // NOTE: no lake process starts before its builds are admitted: CERTIFY_LAKE_JOBS Lean processes
+    // of LEAN_MEMORY MB must fit the run's own capped cgroup without swap, one job included
+    // (admit.sh JOBS MB). The refusals before Lean and --prepare-only start none, so they run
+    // outside such a cgroup.
+    crate::resources::Roots::system()
+        .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())?;
+    let penv = pins::Env::new(env.0.clone());
+    if penv.is_one("CERTIFY_CLEAN_BUILD") {
+        guard::clean_build(&lean_dir)?;
+    }
+    caveats.extend(provenance::Caveats::clean_build(&penv));
+    // The log of every lake process, in the run's directory, opened through its handle.
+    let log = Log::Held { dir: staging.clone(), name: RUN_LOG.into() };
+    // Each module builds through the step wrapper: the read-only home but the package's build and
+    // the run's directory, mounted from the handle it inherits, and a child cgroup of
+    // CERTIFY_CGROUP_PARENT when the caller delegates one.
+    let exe = std::env::current_exe().map_err(|e| Error::io("finding solar-certify", e))?;
+    let build_dir = lean_dir.join(".lake/build");
+    let admission_dir = dir.join("admission");
+    let _ = std::fs::remove_dir_all(&admission_dir);
+    let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
+    let step_memory = settings.memory_mb.saturating_mul(settings.jobs);
+    let prefix = |unit: &str| -> Vec<String> {
+        let step = Step {
+            rw: Some(build_dir.clone()),
+            cgroup_parent: cgroup_parent.clone(),
+            memory_mb: step_memory,
+            unit: unit.to_string(),
+            admission: cgroup_parent
+                .as_ref()
+                .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
+            run_fd: Some(staging.fd()),
+            // Each build's request and the output directories its steps hold, which the build
+            // puts in front of the wrapper's `--` (LakeLean::build_invocation).
+            request: None,
+            outputs: Vec::new(),
+        };
+        step_prefix(&exe, &step)
+    };
+    let mut lean = run_lake(&args.lake, &lean_dir, &settings, log);
+    // The checker: the toolchain tools/certify/toolchain.sha256 records, and the package's certify
+    // executable frozen outside its build directory before any module of the run builds.
+    let receipts = env
+        .get("CERTIFY_RECEIPTS_DIR")
+        .map_or_else(|| lean_dir.join(".lake/certify-toolchain"), PathBuf::from);
+    let toolchain = provenance::resolve_toolchain(
+        &args.lake,
+        &lean_dir,
+        &root.join(pins::TOOLCHAIN_SHA256_PATH),
+        &receipts,
+    )?;
+    // Every Lean process a build's lake starts, the checker's build first, runs in a further
+    // sandbox where the build directory is read-only but its own outputs (lean_iso.sh's), through
+    // the sysroot whose lean it is.
+    let iso_bin =
+        crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
+    lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
+    lean.freeze_checker(&toolchain, vec![exe.clone()])?;
+    // The replay writes its receipt in the run's out directory; the driver keeps the bytes it read
+    // and checked there as the run's receipt.
+    let replay_out = dir.join(RUN_OUT).join(&layout.replay);
+    lean.replay_receipt = Some(replay_out.clone());
+    lean.staging = Some(staging.clone());
+    lean.expect(&request_path, request_sha256);
+    let tier = tier_name(request.tier);
+    let record_rel = format!("{staged}/{}", layout.record);
+    let lib = build_dir.join("lib/lean");
+    let published = run::Published::of_run(&request.name);
+    let (mut status, mut outcome, report, replay) =
+        match guard::prove_guarded(&mut lean, &request_path, &lib, &prefix, &published) {
+            Ok(proved) => {
+                let replay = Some(&proved.replay);
+                let status =
+                    run::decide(request.tier, &proved.check_final, replay, &published, &caveats);
+                let outcome =
+                    outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
+                (status, outcome, proved.check_final, Some(proved.replay))
+            }
+            Err(Error::Refused { message, .. } | Error::NotChecked(message)) => {
+                let report = LeanReport {
+                    module: request.module.clone(),
+                    tool: "solar-certify".into(),
+                    theorems: Vec::new(),
+                    probes: BTreeMap::new(),
+                };
+                (Status::Rejected, Outcome::Rejected(message), report, None)
+            }
+            Err(e) => return Err(e),
+        };
+
+    // The negative controls: none runs or is credited yet (guard::refuse_negatives_table).
+    let mut negatives = Vec::new();
+    if status != Status::Rejected {
+        let _ = writeln!(out, "== 5. negative controls");
+        if args.no_negatives {
+            // The caveat is the run's already (argument_caveats).
+            let _ = writeln!(out, "skipped (--no-negatives)");
+            negatives.push(guard::NEGATIVES_SKIPPED.to_string());
+        } else {
+            // Checked again after the builds: a table that appeared since is refused too.
+            guard::refuse_negatives_table(&lean_dir)?;
+            let caveat = guard::no_table_caveat();
+            let _ = writeln!(out, "{caveat}");
+            negatives.push(caveat.clone());
+            caveats.push(caveat);
+            if status == Status::Certified {
+                status = Status::Checked;
+                outcome = outcome_of(status, &name, &tier, &record_rel, &report, &caveats);
+            }
+        }
+    }
+    let mut record =
+        run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
+    record.rest.extend(generic::generic_record_fields(&generic::RunInputs {
+        name: name.clone(),
+        tier: request.tier,
+        source: source_in_run.clone(),
+        source_sha256: util::sha256_hex(&source_bytes),
+        natspec: generic_opts.natspec,
+        invariants: None,
+        options: options.clone(),
+        // The path find_solc checked against the pin, the one solc_ast ran.
+        solc: (
+            pins_doc.solc.version.clone(),
+            solc_bin.display().to_string(),
+            pins_doc.solc.sha256.to_string(),
+        ),
+    }));
+    let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
+    // The request and every document it names, the pins and solc's AST among them.
+    let mut receipts = run::request_receipts(&layout.request, request_sha256, &request);
+    if record.replay.is_some()
+        && let Some(bytes) = lean.output(&replay_out)
+    {
+        util::write(&dir.join(&layout.replay), bytes)?;
+        receipts.push((layout.replay.clone(), util::sha256(bytes)));
+    }
+    let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
+    let finish = run::Finish {
+        code: Code {
+            commit: commit.clone(),
+            clean,
+            solidity_lean: head,
+            about: format!("{name}: {} by solar-certify", export.contract),
+        },
+        command: command.to_vec(),
+        env: env.0.clone(),
+        options,
+        source: source_in_run,
+        source_sha256: util::sha256(&source_bytes),
+        compiler: export.manifest.compiler.version.clone(),
+        solar_sha256: util::sha256_file(&solar_path)?,
+        negatives,
+        admission: step::admissions(&admission_dir)?,
+        receipts,
+    };
+    run::finish(dir, Some(&staging), &layout, &export, record, verdict.clone(), finish)?;
+    let _ = writeln!(out, "{}", verdict.line);
+    Ok(verdict.exit)
+}
+
+/// The caveats a run's arguments add before Lean decides its status: `--no-negatives` is
+/// `scripts/certify`'s "negative tests skipped", so such a run never reaches `CERTIFIED`.
+pub fn argument_caveats(args: &RunArgs) -> Vec<String> {
+    let mut caveats = Vec::new();
+    if args.no_negatives {
+        caveats.push(guard::NEGATIVES_SKIPPED.to_string());
+    }
+    caveats
+}
+
+/// The lake of a run's Lean steps in the checkout `lean_dir`: every lake process that builds
+/// (the modules step and each build) runs through `CERTIFY_WRAP`, as `scripts/certify`'s
+/// `run` ran them; the kernel replay and the final check never do.
+pub fn run_lake(lake: &Path, lean_dir: &Path, settings: &LakeSettings, log: Log) -> LakeLean {
+    LakeLean::new(lake.to_path_buf(), lean_dir.to_path_buf(), settings.clone(), log)
+}
+
+/// The command prefix of a build that runs as `step` (the driver `exe`'s step wrapper), after
+/// the `CERTIFY_WRAP` the build itself puts first ([`LakeLean::build_invocation`]).
+pub fn step_prefix(exe: &Path, step: &Step) -> Vec<String> {
+    let mut argv = vec![exe.display().to_string()];
+    argv.extend(step.args());
+    argv
+}
+
+/// The arguments of the hidden `step` command ([`Step`]).
+#[derive(Debug, clap::Args)]
+pub struct StepArgs {
+    /// The one writable directory of the read-only home.
+    #[arg(long)]
+    pub rw: Option<PathBuf>,
+    /// The delegated cgroup to make the step's cgroup in.
+    #[arg(long, requires = "memory_mb")]
+    pub cgroup_parent: Option<String>,
+    /// The step cgroup's memory cap, in MB.
+    #[arg(long, default_value_t = 0)]
+    pub memory_mb: u64,
+    /// What the step is.
+    #[arg(long, default_value = "step")]
+    pub unit: String,
+    /// Where the step's admission goes.
+    #[arg(long)]
+    pub admission: Option<PathBuf>,
+    /// The inherited descriptor of the run's directory, whose request's inputs the sandbox copies
+    /// to its run path.
+    #[arg(long, requires = "rw")]
+    pub run_fd: Option<i32>,
+    /// The request, below the run's directory.
+    #[arg(long, requires_all = ["run_fd", "request_sha256"])]
+    pub request: Option<PathBuf>,
+    /// The request's SHA-256.
+    #[arg(long, requires = "request")]
+    pub request_sha256: Option<String>,
+    /// A directory of the run's the step writes, as NAME=FD, FD its inherited descriptor.
+    #[arg(long, requires = "run_fd")]
+    pub output: Vec<String>,
+    /// The command.
+    #[arg(last = true, required = true)]
+    pub command: Vec<String>,
+}
+
+/// `step`: runs the command as [`step::run`] does and exits with its status; a refusal of the
+/// wrapper's own exits with [`step::REFUSED`].
+pub fn step_command(args: &StepArgs) -> Result<i32> {
+    let refused = |e: Error| Error::Refused { message: e.to_string(), exit: step::REFUSED };
+    let request = match (&args.request, &args.request_sha256) {
+        (Some(rel), Some(hex)) => {
+            let sha256 = hex.parse().map_err(|e| refused(Error::refused(format!("step: {e}"))))?;
+            Some((rel.clone(), sha256))
+        }
+        _ => None,
+    };
+    let outputs = args
+        .output
+        .iter()
+        .map(|o| match o.split_once('=').map(|(n, fd)| (n, fd.parse())) {
+            Some((name, Ok(fd))) => Ok((name.to_string(), fd)),
+            _ => Err(refused(Error::refused(format!("step: --output {o} is not NAME=FD")))),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let step = Step {
+        rw: args.rw.clone(),
+        cgroup_parent: args.cgroup_parent.clone(),
+        memory_mb: args.memory_mb,
+        unit: args.unit.clone(),
+        admission: args.admission.clone(),
+        run_fd: args.run_fd,
+        request,
+        outputs,
+    };
+    step::run(&step, &crate::resources::Roots::system(), &args.command).map_err(refused)
+}
+
+/// `pins`: checks the committed pins, or writes them from a solidity-lean checkout.
+pub fn pins_command(
+    root: &Path,
+    write: Option<&Path>,
+    out: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let path = root.join(pins::PINS_PATH);
+    if let Some(solidity_lean) = write {
+        let generated = pins::generate_from_checkout(root, solidity_lean)?;
+        util::write(&path, pins::write_pins(&generated))?;
+        let _ = writeln!(out, "wrote {}", pins::PINS_PATH);
+        return Ok(0);
+    }
+    let committed = pins::read_pins(&path)?;
+    pins::validate(&committed)?;
+    pins::check_agrees(&committed, root)?;
+    let _ = writeln!(out, "{} agrees with its sources", pins::PINS_PATH);
+    Ok(0)
+}
+
+/// Reads a schema document of its kind.
+fn read_doc<T: Body>(path: &Path) -> Result<T> {
+    T::read(&util::read_to_string(path)?)
+        .map_err(|e| Error::refused(format!("{}: {e}", path.display())))
+}
+
+/// The tier's name as the verdict line writes it (lowercase).
+pub fn tier_name(tier: Tier) -> String {
+    match tier {
+        Tier::Compiled => "compiled",
+        Tier::Functional => "functional",
+        Tier::OpenFunctional => "open_functional",
+        Tier::Certified => "certified",
+        Tier::Lifecycle => "lifecycle",
+    }
+    .into()
+}
+
+/// The outcome of a run whose Lean steps all answered, by the status [`run::decide`] gave.
+pub fn outcome_of(
+    status: Status,
+    name: &str,
+    tier: &str,
+    record: &str,
+    report: &LeanReport,
+    caveats: &[String],
+) -> Outcome {
+    match status {
+        Status::Certified | Status::Tier => {
+            Outcome::Tier { tier: tier.into(), name: name.into(), record: record.into() }
+        }
+        Status::Rejected => {
+            let why = report
+                .theorems
+                .iter()
+                .find(|t| matches!(t.status, TheoremStatus::Failed | TheoremStatus::Refuted))
+                .map(|t| {
+                    format!(
+                        "{}: {}",
+                        t.name,
+                        t.why.clone().unwrap_or_else(|| "does not check".into())
+                    )
+                })
+                .unwrap_or_default();
+            Outcome::Rejected(why)
+        }
+        _ => {
+            let mut missing: Vec<String> = report
+                .theorems
+                .iter()
+                .filter(|t| t.status != TheoremStatus::Checked)
+                .map(|t| t.name.clone())
+                .collect();
+            if caveats.iter().any(|c| c.starts_with("provenance:")) {
+                missing.push("provenance".into());
+            }
+            if caveats.iter().any(|c| c == guard::NEGATIVES_SKIPPED) {
+                missing.push("negatives".into());
+            }
+            Outcome::BelowTier {
+                name: name.into(),
+                reached: "none".into(),
+                tier: tier.into(),
+                missing,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Env {
+        Env(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    }
+
+    #[test]
+    fn environment() {
+        assert!(check_env(&env(&[])).unwrap().is_empty());
+        let refusals: Vec<String> = [
+            env(&[("CERTIFY_LAKE_JOBS", "0")]),
+            env(&[("CERTIFY_REPLAY_MEMORY", "6g")]),
+            env(&[("CI", "true"), ("CERTIFY_ALLOW_UNPINNED", "1")]),
+            env(&[("GITHUB_ACTIONS", "true"), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")]),
+            env(&[("CERTIFY_CGROUP_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_PROC_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_TEST_CGROUP_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_TEST_PROC_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_LAKE_JOBS", "0"), ("CERTIFY_PROC_ROOT", "x")]),
+        ]
+        .iter()
+        .map(|e| check_env(e).unwrap_err().to_string())
+        .collect();
+        snapbox::assert_data_eq!(
+            refusals.join("\n"),
+            snapbox::str![[r#"
+CERTIFY_LAKE_JOBS must be a positive integer
+CERTIFY_REPLAY_MEMORY must be a positive integer
+CERTIFY_ALLOW_UNPINNED is refused in CI
+CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI
+CERTIFY_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_TEST_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_TEST_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+"#]]
+        );
+        // An empty root counts as unset, as the shell's `${VAR:-}` reads it.
+        assert!(check_env(&env(&[("CERTIFY_CGROUP_ROOT", "")])).unwrap().is_empty());
+        assert_eq!(
+            check_env(&env(&[("CERTIFY_WRAP", "slot 4")])).unwrap(),
+            ["provenance: the builds ran through CERTIFY_WRAP=slot 4"]
+        );
+    }
+
+    fn g(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=certify", "-c", "user.email=certify@localhost"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Step 1 of a run of `file` in the solar checkout `root` with `env`: what it printed before
+    /// step 2 refused the missing solar binary, or the refusal before that.
+    fn step_one(
+        root: &Path,
+        file: &Path,
+        env: &[(&str, &str)],
+    ) -> std::result::Result<String, String> {
+        let mut vars = vec![("SOLAR", "/nonexistent-solar")];
+        vars.extend_from_slice(env);
+        let cli =
+            Cli::parse_from(["solar-certify", "run", file.to_str().unwrap(), "--name", "foo"]);
+        let Cmd::Run(args) = cli.command else { unreachable!("a run") };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let e = run_prepare(root, &self::env(&vars), &args, &[], &mut out, &mut err).unwrap_err();
+        let printed = format!("{}{}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
+        // NOTE: the refusal names itself since the solar checks moved to the provenance module.
+        let e = e.to_string();
+        if e.ends_with("no solar binary at /nonexistent-solar") { Ok(printed) } else { Err(e) }
+    }
+
+    #[test]
+    fn the_open_tier_is_refused_before_any_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("foo.sol");
+        std::fs::write(&file, "contract Foo {}\n").unwrap();
+        let file = file.to_str().unwrap();
+        for extra in [&[][..], &["--prepare-only"][..]] {
+            let mut argv = vec!["solar-certify", "run", file, "--tier", "open-functional"];
+            argv.extend_from_slice(extra);
+            let Cmd::Run(args) = Cli::parse_from(argv).command else { unreachable!("a run") };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let e = run_prepare(tmp.path(), &env(&[]), &args, &[], &mut out, &mut err).unwrap_err();
+            assert_eq!(e.to_string(), OPEN_TIER_REFUSED);
+            assert!(out.is_empty() && err.is_empty(), "printed before the refusal");
+        }
+    }
+
+    #[test]
+    fn the_checkout_comes_from_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, upstream) = (tmp_path.join("root"), tmp_path.join("upstream"));
+        std::fs::create_dir_all(&upstream).unwrap();
+        g(&upstream, &["init", "-q"]);
+        std::fs::write(upstream.join("lakefile.lean"), "base\n").unwrap();
+        g(&upstream, &["add", "-A"]);
+        g(&upstream, &["commit", "-q", "-m", "base"]);
+        let pin = g(&upstream, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+        std::fs::write(root.join(pins::REV_PATH), format!("{pin}\n")).unwrap();
+        let file = tmp_path.join("foo.sol");
+        std::fs::write(&file, "contract Foo {}\n").unwrap();
+        let redact =
+            |s: String| s.replace(&pin, "<pin>").replace(tmp_path.to_str().unwrap(), "<tmp>");
+
+        // Without SOLIDITY_LEAN_DIR, the driver's own checkout of the pin (here already holding
+        // it, so nothing is fetched).
+        let owned = root.join(pins::OWNED_CHECKOUT);
+        std::fs::create_dir_all(owned.parent().unwrap()).unwrap();
+        g(&tmp_path, &["clone", "-q", upstream.to_str().unwrap(), owned.to_str().unwrap()]);
+        let mut lines = vec![redact(step_one(&root, &file, &[]).unwrap())];
+
+        // CERTIFY_PIN_BASE: one clean inputs commit on the pin, under Certified/foo only.
+        std::fs::create_dir_all(upstream.join("Certified/foo")).unwrap();
+        std::fs::write(upstream.join("Certified/foo/foo.sol"), "contract Foo {}\n").unwrap();
+        g(&upstream, &["add", "-A"]);
+        g(&upstream, &["commit", "-q", "-m", "inputs"]);
+        let head = g(&upstream, &["rev-parse", "HEAD"]);
+        let tree = g(&upstream, &["rev-parse", "HEAD^{tree}"]);
+        let dir = upstream.to_str().unwrap();
+        let printed =
+            step_one(&root, &file, &[("SOLIDITY_LEAN_DIR", dir), ("CERTIFY_PIN_BASE", &pin)]);
+        lines.push(redact(printed.unwrap()).replace(&head, "<head>").replace(&tree, "<tree>"));
+        for env in [
+            &[("SOLIDITY_LEAN_DIR", dir), ("CERTIFY_PIN_BASE", "1")][..],
+            &[("CERTIFY_PIN_BASE", &pin)],
+            &[("SOLIDITY_LEAN_DIR", dir)],
+        ] {
+            lines.push(redact(step_one(&root, &file, env).unwrap_err()).replace(&head, "<head>"));
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+== 1. the pinned solidity-lean checkout
+solidity-lean <pin> at <tmp>/root/target/certify/solidity-lean
+== 2. solar
+
+certify: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+== 1. the pinned solidity-lean checkout
+provenance: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+solidity-lean <head> at <tmp>/upstream
+== 2. solar
+
+certify: error: CERTIFY_PIN_BASE 1 is not the pin <pin> of tools/certify/solidity-lean.rev
+certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR
+certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED=1 accepts it)
+"#]]
+        );
+    }
+
+    /// A run directory, or a directory above it, linked outside the checkout is refused before
+    /// anything is written, the source copy first.
+    #[test]
+    fn a_run_directory_linked_outside_the_checkout_is_refused() {
+        for link in ["Certified", "Certified/foo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let tmp_path = tmp.path().canonicalize().unwrap();
+            let (root, upstream, outside) =
+                (tmp_path.join("root"), tmp_path.join("upstream"), tmp_path.join("outside"));
+            std::fs::create_dir_all(&outside).unwrap();
+            let at = upstream.join(link);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+            g(&upstream, &["init", "-q"]);
+            std::fs::write(upstream.join("lakefile.lean"), "base\n").unwrap();
+            g(&upstream, &["add", "-A"]);
+            g(&upstream, &["commit", "-q", "-m", "base"]);
+            let pin = g(&upstream, &["rev-parse", "HEAD"]);
+            std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+            std::fs::write(root.join(pins::REV_PATH), format!("{pin}\n")).unwrap();
+            let file = tmp_path.join("foo.sol");
+            std::fs::write(&file, "contract Foo {}\n").unwrap();
+            let e = step_one(&root, &file, &[("SOLIDITY_LEAN_DIR", upstream.to_str().unwrap())])
+                .unwrap_err();
+            assert_eq!(
+                e.replace(tmp_path.to_str().unwrap(), "<tmp>"),
+                format!(
+                    "<tmp>/upstream/{link} is a symbolic link or not a directory: a run's directories must be plain directories of the checkout"
+                )
+            );
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{link}: wrote outside");
+        }
+    }
+
+    /// A `CERTIFY_WRAP` that logs its arguments to `log` and exits 42.
+    fn logging_wrap(dir: &Path, log: &Path) -> String {
+        let wrap = dir.join("wrap");
+        let text = dir.join("wrap.txt");
+        std::fs::write(&text, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 42\n", log.display()))
+            .unwrap();
+        // NOTE: copied by another process, so that no descriptor of this one, which a test
+        // forking at the same time would inherit, ever holds the script open for writing; one
+        // that did would fail its exec with ETXTBSY.
+        let copied = Command::new("install").args(["-m", "755"]).arg(&text).arg(&wrap).status();
+        assert!(copied.unwrap().success());
+        wrap.display().to_string()
+    }
+
+    #[test]
+    fn cargo_runs_through_the_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("wrap.log");
+        let wrap = logging_wrap(tmp.path(), &log);
+        let e = solar_binary(tmp.path(), &env(&[("CERTIFY_WRAP", &wrap)])).unwrap_err();
+        assert_eq!(e.to_string(), "cargo cannot build solar");
+        assert_eq!(util::read_to_string(&log).unwrap(), "cargo build --locked -j 2 --bin solar\n");
+    }
+
+    #[test]
+    fn lean_steps_run_through_the_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("wrap.log");
+        let wrap = logging_wrap(tmp.path(), &log);
+        let settings =
+            LakeSettings::from_env(|k| (k == "CERTIFY_WRAP").then(|| wrap.clone())).unwrap();
+        let lean_dir = tmp.path().join("lean");
+        std::fs::create_dir(&lean_dir).unwrap();
+        let mut lean =
+            run_lake(Path::new("lake"), &lean_dir, &settings, tmp.path().join("lake.log").into());
+        let step = Step { unit: "build-X".into(), ..Default::default() };
+        lean.build_prefix = step_prefix(Path::new("/bin/solar-certify"), &step);
+        lean.checker = Some(crate::lake::Checker {
+            certify: "/frozen/certify".into(),
+            toolchain: "/toolchain".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
+        lean.iso = Some(crate::lake::IsoLean { bin: "/sysroot/bin".into(), env: Vec::new() });
+        let request = tmp.path().join("run/certify_request.json");
+        util::write(&request, include_str!("../tests/fixtures/lake/request.json")).unwrap();
+        // Every lake process that builds, the modules step among them, runs through the wrap,
+        // once.
+        let modules = crate::lake::Lean::modules(&mut lean, &request).unwrap_err().to_string();
+        assert!(modules.contains("exit status 42"), "{modules}");
+        let build = crate::lake::Lean::build(&mut lean, &["X".into()]).unwrap_err().to_string();
+        assert!(build.contains("exit status 42"), "{build}");
+        let words = lean.build_invocation("X").argv;
+        assert_eq!(words.iter().filter(|w| **w == wrap).count(), 1);
+        let logged =
+            util::read_to_string(&log).unwrap().replace(tmp.path().to_str().unwrap(), "<tmp>");
+        snapbox::assert_data_eq!(
+            logged,
+            snapbox::str![[r#"
+lake env /frozen/certify modules <tmp>/run/certify_request.json
+/bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 /sysroot/bin/lake -KleanMemory=3000 build X
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn skipped_negatives_keep_a_run_below_certified() {
+        let lake =
+            |f: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake").join(f);
+        let report =
+            LeanReport::read(&util::read_to_string(&lake("check_final.json")).unwrap()).unwrap();
+        let replay = solar_certify_schema::lean::ReplayReceipt::read(
+            &util::read_to_string(&lake("replay_receipt.json")).unwrap(),
+        )
+        .unwrap();
+        let published = run::Published::of_run("r");
+        let mut lines = Vec::new();
+        for flags in [&[][..], &["--no-negatives"]] {
+            let cli = Cli::parse_from([&["solar-certify", "run", "r.sol"][..], flags].concat());
+            let Cmd::Run(args) = cli.command else { unreachable!("a run") };
+            let caveats = argument_caveats(&args);
+            let status = run::decide(Tier::Certified, &report, Some(&replay), &published, &caveats);
+            let outcome = outcome_of(status, "r", "certified", "rec", &report, &caveats);
+            lines.push(format!(
+                "{flags:?}: {caveats:?} {status:?}: {}",
+                verdict::verdict(&outcome, &verdict::Names::default()).line
+            ));
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+[]: [] Certified: CERTIFIED: r: the requested tier holds (record rec)
+["--no-negatives"]: ["negative tests skipped"] Checked: REJECTED: strict tier: r reached none, below the requested tier certified (false: negatives)
+"#]]
+        );
+    }
+
+    #[test]
+    fn run_outputs() {
+        for p in [
+            "Certified/foo/certify_request.json",
+            "Certified/foo/certify_request.evm-add-sub.json",
+            "Certified/foo/pins.json",
+            "Certified/foo/out/lean_report.json",
+            "Certified/foo/out/check_final.json",
+            "Certified/foo/replay/.lake/build/x.olean",
+            "Certified/foo/lake.log",
+            "Certified/foo/replay_receipt.json",
+            "Certified/foo/check_final.json",
+            "Certified/foo/verdict.json",
+            "Certified/foo/MANIFEST.json",
+            "Certified/foo/receipts.sha256",
+            "Certified/foo/facts/C/interface.json",
+            "Certified/foo/admission/certify-1-build-x.json",
+            "Certified/foo/foo.sol",
+            "Certified/foo/bytecode.hex",
+            "Certified/foo/solc_ast.json",
+        ] {
+            assert!(is_run_output(p), "{p}");
+        }
+        for p in [
+            "Certified/foo/bar.sol",
+            "Certified/foo/.sol",
+            "Certified/foo/foo.sol.orig",
+            "Certified/foo/sub/foo.sol",
+            "Certified/foo/sub/bytecode.hex",
+            "Certified/foo/certify_request..json",
+            "Certified/foo/facts",
+            "Certified/foo/out",
+            "Certified/foo/replay/",
+            "Certified/foo/sub/lake.log",
+            "Certified/Foo/pins.json",
+            "Other/foo/pins.json",
+            "Certified/foo/sub/pins.json",
+        ] {
+            assert!(!is_run_output(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn provenance_keeps_a_run_below_certified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, lean) = (tmp_path.join("solar"), tmp_path.join("lean"));
+        for (dir, files) in [
+            (&root, &["tools/certify/pins.json", "crates/a.rs", "README.md"][..]),
+            (&lean, &["lakefile.lean", "Certified/foo/foo.sol"]),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            g(dir, &["init", "-q"]);
+            for f in files {
+                util::write(&dir.join(f), format!("{f}\n")).unwrap();
+            }
+            g(dir, &["add", "-A"]);
+            g(dir, &["commit", "-q", "-m", "c"]);
+        }
+        let sha = util::sha256_hex(b"solar");
+        // What the run writes under Certified/foo is no difference.
+        for f in ["options", "certify_request.json", "gen/C/stages.json", "facts/C/x.json"] {
+            util::write(&lean.join("Certified/foo").join(f), "out\n").unwrap();
+        }
+        let lake =
+            |f: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake").join(f);
+        let report =
+            LeanReport::read(&util::read_to_string(&lake("check_final.json")).unwrap()).unwrap();
+        let replay = solar_certify_schema::lean::ReplayReceipt::read(
+            &util::read_to_string(&lake("replay_receipt.json")).unwrap(),
+        )
+        .unwrap();
+        let published = run::Published::of_run("r");
+        let mut lines = Vec::new();
+        let mut case = |what: &str, vars: &[(&str, &str)]| {
+            let caveats = provenance_caveats(&root, &lean, &env(vars), &sha).unwrap();
+            let status = run::decide(Tier::Certified, &report, Some(&replay), &published, &caveats);
+            lines.push(format!("{what}: {status:?} {caveats:?}"));
+        };
+        case("built by the run", &[]);
+        case("built, as recorded", &[("CERTIFY_SOLAR_SHA256", &sha)]);
+        case("built, not as recorded", &[("CERTIFY_SOLAR_SHA256", &"0".repeat(64))]);
+        case("an external solar", &[("SOLAR", "/opt/solar")]);
+        case("an external solar, as recorded", &[("SOLAR", "x"), ("CERTIFY_SOLAR_SHA256", &sha)]);
+        case("a kept solar", &[("CERTIFY_SKIP_BUILD", "1")]);
+        util::write(&lean.join("Certified/foo/Extra.lean"), "theorem x : True := trivial\n")
+            .unwrap();
+        case("an untracked Lean file", &[]);
+        std::fs::remove_file(lean.join("Certified/foo/Extra.lean")).unwrap();
+        util::write(&root.join("crates/a.rs"), "changed\n").unwrap();
+        case("a changed compiler source", &[]);
+        let head = g(&root, &["rev-parse", "HEAD"]);
+        let shown = lines.join("\n").replace(&sha, "<sha>").replace(&head, "<head>");
+        snapbox::assert_data_eq!(
+            shown,
+            snapbox::str![[r#"
+built by the run: Certified []
+built, as recorded: Certified []
+built, not as recorded: Checked ["provenance: the solar this run built has digest <sha>, not the recorded CERTIFY_SOLAR_SHA256"]
+an external solar: Checked ["provenance: solar was not built by this run and its digest <sha> is not the recorded CERTIFY_SOLAR_SHA256"]
+an external solar, as recorded: Checked ["provenance: solar was not built by this run (its digest <sha> is the runner's recorded CERTIFY_SOLAR_SHA256)"]
+a kept solar: Checked ["provenance: solar was not built by this run and its digest <sha> is not the recorded CERTIFY_SOLAR_SHA256"]
+an untracked Lean file: Checked ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/Extra.lean;"]
+a changed compiler source: Checked ["provenance: the solar checkout (driver or compiler sources) is not its commit <head>: changed: crates/a.rs;"]
+"#]]
+        );
+    }
+
+    #[test]
+    fn encoding() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || Some(OsString::from_vec(b"\xff".to_vec()));
+        for var in PRESENCE_VARS {
+            check_encoding(|k| if k == *var { bad() } else { None }).unwrap();
+        }
+        let refused: Vec<String> = ["SOLIDITY_LEAN_DIR", "LEAN_MEMORY", "CERTIFY_EXAMPLES"]
+            .map(|var| {
+                check_encoding(|k| if k == var { bad() } else { None }).unwrap_err().to_string()
+            })
+            .into();
+        snapbox::assert_data_eq!(
+            refused.join("\n"),
+            snapbox::str![[r#"
+SOLIDITY_LEAN_DIR is not UTF-8
+LEAN_MEMORY is not UTF-8
+CERTIFY_EXAMPLES is not UTF-8
+"#]]
+        );
+    }
+
+    /// The files a run writes under `Certified/NAME/`, its copy of the source and the bytecode pin
+    /// among them, leave the solidity-lean checkout its commit; any other file there does not.
+    #[test]
+    fn a_run_s_own_outputs_keep_the_checkout_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, lean) = (tmp_path.join("solar"), tmp_path.join("lean"));
+        for (dir, files) in
+            [(&root, &["tools/certify/pins.json", "crates/a.rs"][..]), (&lean, &["lakefile.lean"])]
+        {
+            std::fs::create_dir_all(dir).unwrap();
+            g(dir, &["init", "-q"]);
+            for f in files {
+                util::write(&dir.join(f), format!("{f}\n")).unwrap();
+            }
+            g(dir, &["add", "-A"]);
+            g(dir, &["commit", "-q", "-m", "c"]);
+        }
+        for f in [
+            "foo.sol",
+            "bytecode.hex",
+            "options",
+            "loops",
+            "pins.json",
+            "solc_ast.json",
+            "certify_request.json",
+            "certify_request.evm-add-sub.json",
+            "out/lean_report.json",
+            "out/replay_receipt.json",
+            "out/check_final.json",
+            "replay/.lake/build/x.olean",
+            "lake.log",
+            "replay_receipt.json",
+            "record.json",
+            "verdict.json",
+            "MANIFEST.json",
+            "receipts.sha256",
+            ".compile.log",
+            "gen/C/stages.json",
+            "facts/C/interface.json",
+            "admission/certify-1-build-x.json",
+        ] {
+            util::write(&lean.join("Certified/foo").join(f), "out\n").unwrap();
+        }
+        let sha = util::sha256_hex(b"solar");
+        let caveats = || provenance_caveats(&root, &lean, &env(&[]), &sha).unwrap();
+        let mut lines = vec![format!("the run's outputs: {:?}", caveats())];
+        for extra in ["Certified/foo/bar.sol", "Certified/foo/sub/bytecode.hex"] {
+            util::write(&lean.join(extra), "x\n").unwrap();
+            lines.push(format!("{extra}: {:?}", caveats()));
+            std::fs::remove_file(lean.join(extra)).unwrap();
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+the run's outputs: []
+Certified/foo/bar.sol: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/bar.sol;"]
+Certified/foo/sub/bytecode.hex: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/sub/bytecode.hex;"]
+"#]]
+        );
+    }
+}

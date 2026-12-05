@@ -1,0 +1,178 @@
+# solar-certify
+
+The certification driver: it compiles a contract with solar, exports its backend stages and
+source facts as [`solar-certify-schema`](../certify-schema) documents, checks the provenance of
+every input against the pins, asks Lean to prove the requested tier through a `certify_request`,
+and writes the run's record, verdict and receipt manifest. It replaces the orchestration of
+`scripts/certify` and `tools/certify`'s shell and Python helpers; until the Lean side reads the
+schema documents, those stay and the Lean-text outputs keep working.
+
+Lean and the driver talk through files only: the driver reads Lean's answers from `lean_report`
+and `replay_receipt` documents, never from Lean's output.
+
+## Usage
+
+```bash
+cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops N] \
+    [--tier compiled|functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
+```
+
+`run --tier open-functional` is refused before any step: the driver has no route for a contract
+that calls out yet.
+
+`solar-certify pins` checks `tools/certify/pins.json` against `solidity-lean.rev`,
+`solar-verify.pin` and `toolchain.sha256`; `solar-certify pins --write DIR` regenerates it from a
+solidity-lean checkout at the pin.
+
+`run --prepare-only` stops after the request, prints the `PREPARED` line and exits 0. Otherwise
+`run` then builds solidity-lean's certify executable once and runs that frozen copy,
+`.lake/certify-tool/certify`, by absolute path under `lake env`: its `modules` step, then the
+builds of the module list Lean's report names, the kernel replay (`replay`) and the final check
+(`check-final`); it writes the record, verdict, `receipts.sha256` and `MANIFEST.json`, and its last
+line is the verdict's.
+
+`run` takes the steps of `scripts/certify` in its order and with its messages; every refusal
+prints `certify: error: MESSAGE` and exits non-zero:
+
+1. The environment: a fixture cgroup root (`CERTIFY_CGROUP_ROOT`, `CERTIFY_PROC_ROOT`,
+   `CERTIFY_TEST_CGROUP_ROOT`, `CERTIFY_TEST_PROC_ROOT`) is refused first; a variable the driver
+   parses must be UTF-8, `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY` and `CERTIFY_REPLAY_MEMORY` are positive
+   integers, and the escape hatches `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR` are
+   refused when `CI=true` or `GITHUB_ACTIONS` is set (to any value).
+2. The arguments: the source exists, the name is lowercase letters, digits and `_`, the contract
+   an identifier, `--loops` a number.
+3. The pinned solidity-lean checkout, as `tools/certify/checkout.sh` finds it (`pins::checkout`):
+   `SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`, or with `CERTIFY_PIN_BASE` one clean
+   inputs commit on the pin, else the driver's own checkout in `target/certify/solidity-lean`.
+4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
+   solar options (`options`, one per line, checked as `check_options` did), `loops`,
+   `heartbeats` and `recdepth`. Everything the run writes past its inputs goes to a fresh
+   directory of its own, `target/certify/runs/NAME.<random>` in the driver's checkout (outside
+   the solidity-lean checkout, so no cache cleanup reaches it), made with mode 0700 and held
+   open. The source staged there is the bytes the stage manifest was checked against, read once.
+   The request's SHA-256 is kept: before the run reports it, before `PREPARED` and before each
+   Lean step, the request is read again through the open directory without following a link and
+   must match, and the directory's name must still name it.
+5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
+   `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
+6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
+   `-Zemit-certify-facts`, under the namespace a `shape.json` names in `export_ns`, whose last
+   segment must be the contract): the export must leave the bytecode as it is, the bytecode must
+   be the pin `bytecode.hex` (written when missing), and the stage manifest must name the source
+   with its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
+7. The generic route's envelope (`generic`): a source outside the subset, read from
+   `source_facts`, or a runtime bytecode with opcodes outside the fragment ends the run `BLOCKED`
+   (exit 3) before any build.
+8. The `certify_request`, naming every document with its SHA-256: the export, `pins.json`
+   (`tools/certify/pins.json`, checked against the files it comes from), and `solc_ast.json` from
+   the pinned solc, with the routes and constructor widths the generic route chooses. The solc
+   is `SOLC`, which must name an existing file (never a name looked up on `PATH`), else the
+   first executable copy with the pin's SHA-256 in the checkout's or the home's cache; its
+   canonical path is the one hashed, run and recorded, and a run without it is refused.
+
+## Around Lean
+
+- `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
+  (not `.lake/packages`) and, by name, the `.lake` caches `guard::CLEAN_BUILD_CACHES` lists
+  (`build`, `config`, `certify-tool`, `certify-sysroot`, `certify-toolchain`) first; without
+  it the run records the trusted-build caveat. The checkout's `.lake` is opened once without
+  following a link and the caches are removed through that handle; a `.lake` that is a symbolic
+  link is refused, so what it points at is never removed.
+- Each Lean step sees its request at `/tmp/certify-run` (`sandbox::RUN_MOUNT`), in its
+  sandbox's own fresh `/tmp`, as a sealed copy: the request, its source, every document it
+  names and every stage of its stage manifest, read through the descriptor the driver holds
+  without following a link, checked against the digests the run recorded
+  (`run::request_inputs`), written into a fresh tmpfs inside the sandbox and then remounted
+  read-only. The `modules`, `replay` and `check-final` steps run in a sandbox whose home is
+  read-only but the package's `.lake/build`; each build's step wrapper gets the descriptor, the
+  request and its digest (`--run-fd`, `--request`, `--request-sha256`) and makes the same copy,
+  and the further sandbox of each Lean process mounts that copy again over its own fresh `/tmp`
+  (`CERTIFY_RUN_MOUNT`). No path, name or link outside the sandbox reaches the copy, so a step
+  that changes the run's files by the directory's own path, through a hard link, or after the
+  directory moved still reads what the run checked, and whatever it leaves changed fails the run
+  at its end. The only writable part is the run's `out/` (Lean's report, the replay's receipt
+  and the final check's document) and `replay/` (the pinned replay's closure): each is opened
+  once per request without following a link, before anything is removed, and that one handle
+  removes a stale document, is mounted writable in each step of the request (passed to a build's
+  wrapper as `--output`) and reads what it wrote; a process outside that renames the directory
+  or links another in its place cannot redirect a step's writes. The driver copies the replay's
+  receipt to `replay_receipt.json`. A wrapper that refuses to start a step exits 125
+  (`step::REFUSED`), which is never a module that does not check.
+  The output of every lake process goes to the run's `lake.log`, opened through the held
+  directory and never through a link.
+- The run ends with the digests the driver took, never taken again: before the record, receipts,
+  manifest or verdict is written, the source, the request, every document it names (the
+  exports, the pins and solc's AST) and the replay's receipt are read again through the held
+  directory and must still have them. The verdict is written
+  last, by an atomic rename, as is `PREPARED`'s, only after the request, its source and every
+  document it names pass the same check; a refused run leaves no verdict.
+- Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
+  mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
+  when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
+  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap (made as `admit.sh replay` makes its step:
+  an absolute parent below the root that enables memory for its children and holds the driver's
+  cgroup, a step that did not exist, caps read back, the step removed on a refusal), whose
+  admission goes to `admission/<step>.json` and into the manifest. However the step ends, what
+  is left in its cgroup is killed (`cgroup.kill`) and the cgroup is removed with the cgroups made
+  in it, deepest first, and one that cannot be removed fails the step; a TERM, INT or HUP to the
+  wrapper does the same and then ends it with that signal. Before any lake process starts, the run is
+  admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
+  `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
+  `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
+  lake, so they need no such cgroup. The package's oleans are snapshotted before the builds and
+  any change outside the module list Lean's report names fails the run (`guard_build.py`).
+- The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
+  proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
+  and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
+  whole closure; any other receipt fails the run before the final check.
+- The negative controls: the driver runs and credits none yet. A pinned checkout with anything at
+  `Certify/Negative/negatives-table.json` (a link included) is refused before anything is
+  compiled, prepared or not, unless the run passes `--no-negatives`, and is checked again
+  after the builds (`guard::refuse_negatives_table`). A run with `--no-negatives` records
+  its caveat, and one without the table records that no control ran; neither reaches
+  `CERTIFIED`.
+- solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
+  `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
+  SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.
+
+## Files of a run
+
+Relative to the run's own directory under `target/certify/runs` (`run::Layout`), which the
+`request:` line names:
+
+| file | kind | written by |
+|---|---|---|
+| `gen/<Contract>/stages.json` and its stages | `stage_manifest`, `stage` | solar `-Zemit-lean-stages` |
+| `facts/<Contract>/interface.json`, `source_facts.json` | `interface`, `source_facts` | solar `-Zemit-certify-facts` |
+| `certify_request.json` | `certify_request` | the driver |
+| `out/lean_report.json`, `out/replay_receipt.json`, `out/check_final.json` | `lean_report`, `replay_receipt` | Lean |
+| `replay/` | the pinned replay's closure | Lean |
+| `replay_receipt.json` | `replay_receipt`, the bytes the driver read from `out/` | the driver |
+| `lake.log` | the output of every lake process | the driver |
+| `record.json`, `verdict.json`, `MANIFEST.json` | `record`, `verdict`, `run_manifest` | the driver |
+| `receipts.sha256` | one `<sha256>  <path>` line per receipt | the driver |
+
+## Modules
+
+- `run`: the argument and option checks, the compile and export, the manifest checks, the
+  request, the decision from Lean's report and replay, and the record, verdict and manifest.
+- `cli`: the command line.
+- `pins`, `provenance`: `tools/certify/pins.json`, the pinned checkout, the solar binary's
+  provenance, the clean-tree check and the toolchain digest.
+- `resources`, `sandbox`: cgroup v2 admission, per-step child cgroups and the read-only-home
+  mount namespace for Lean steps, and the olean guard.
+- `lake`: `lake build` of the module list Lean's report names, behind a trait tests fake.
+- `scan`: the export checks and the code scan.
+- `verdict`: the driver's last line and exit status.
+- `negatives`: typed edits of stage documents for the negative controls; the expected refusal
+  classes are data, in `negatives.json`.
+
+## Tests
+
+```bash
+cargo nextest run -p solar-certify
+```
+
+`tests/it` ports `tools/certify/test.sh`'s refusals that come before any Lean runs; it uses the
+workspace's solar (`SOLAR`, else `target/debug/solar`; build it with `cargo build --bin solar`)
+and is skipped without one outside CI. Snapshots are blessed with `SNAPSHOTS=overwrite`.

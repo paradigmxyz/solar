@@ -1,0 +1,113 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "LoopCtorModifier.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 42,
+      "hex": "346026575f3560e01c806306661abd14601d5780636d4ce63c036026575b5f545f5260205ff35b5f5ffd",
+      "sha256": "061d6d4ed739c74501588107116efb68b7eebc1dc70b9388bb2c46576749a457"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "LoopCtorModifier",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.LoopCtorModifier",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
+    "sources": [
+      {
+        "path": "LoopCtorModifier.sol",
+        "sha256": "ff0cac31e75e826d54c64e3ea03c2aece1199b895786d20304255b5c1c4ff080"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "374e972f16aa95bc02a6d5fc6ed0246f98e8b0471bd0a1704b1820010e7c134f"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "72a1b87fa9a62e487c5f523344087f7f6b9b7ef67e49f4dd5abfda9b808c5633"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "cf437a48e3af4bd699f43eebd36186d8684646ced1c4190870afab8fe9a371b2"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "d747966212ac1129c26341eb401a4dc5df992e443fca1a4168a24a5d7f4a650f"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm2.json",
+        "sha256": "33be0dc8356a67e10e15d33e6afbaeea8cd941498028e07e0c8f00c1f70599d7"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "61972b3c8d69d2b440e31316499a23aeb435cac11cf3d94923b0226d2ceb88b6"
+      },
+      {
+        "definition": "evm5",
+        "file": "Evm5.json",
+        "index": 5,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 2,
+        "previous": "Evm4.json",
+        "sha256": "aa7b0033380076f4d481dc892e84ae7c41cb0eef741c46a0a53711268fe3c767"
+      }
+    ]
+  }
+}
