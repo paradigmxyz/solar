@@ -180,7 +180,27 @@ impl Scratch {
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        (self.counter_dir(), stdout, stderr)
+        (self.request_dir(&stdout), stdout, stderr)
+    }
+
+    /// The directory of the request a run's `request:` line names, relative to the checkout;
+    /// the run's directory when it names none.
+    fn request_dir(&self, stdout: &str) -> PathBuf {
+        let Some(rel) = stdout.lines().find_map(|l| l.strip_prefix("request: ")) else {
+            return self.counter_dir();
+        };
+        let request = self.tmp.path().join("lean").join(rel);
+        request.parent().unwrap().to_path_buf()
+    }
+
+    /// Whether any run of the checkout has a request.
+    fn any_request(&self) -> bool {
+        let runs = self.tmp.path().join("lean").join(solar_certify::run::RUNS_DIR);
+        let staged = std::fs::read_dir(runs)
+            .into_iter()
+            .flatten()
+            .any(|e| e.is_ok_and(|e| e.path().join("certify_request.json").exists()));
+        staged || self.counter_dir().join("certify_request.json").exists()
     }
 }
 
@@ -550,7 +570,7 @@ fn no_run_reaches_the_request_without_the_pinned_solc() {
             [s.path("counter.sol"), "--prepare-only".into(), "--tier".into(), "compiled".into()];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         lines.push(s.expect(case, &envs, &args));
-        assert!(!s.counter_dir().join("certify_request.json").exists(), "{case}: a request");
+        assert!(!s.any_request(), "{case}: a request");
     }
     assert_data_eq!(
         lines.join("\n"),

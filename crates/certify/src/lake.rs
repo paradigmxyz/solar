@@ -38,7 +38,7 @@
 use crate::{
     Error, Result,
     run::{self, Published},
-    util,
+    util::{self, HeldDir},
 };
 use solar_certify_schema::{
     Body,
@@ -51,6 +51,7 @@ use std::{
     fs::OpenOptions,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
 /// What the driver asks of Lean. Every answer is a schema document Lean wrote, never its output.
@@ -246,6 +247,11 @@ pub struct LakeLean {
     /// The sysroot every build runs lake from, whose lean is the further sandbox; none refuses
     /// the builds.
     pub iso: Option<IsoLean>,
+    /// The run's private directory, held open: every request and report of the certify steps is
+    /// below it, the driver names it by its handle and the steps get its shown name, checked
+    /// before each step starts and after it ends ([HeldDir::check_named]). None names them as
+    /// given.
+    pub staging: Option<Arc<HeldDir>>,
 }
 
 /// Where the builds run lake from: the bin directory of [`crate::sandbox::sysroot`], first on
@@ -400,6 +406,7 @@ impl LakeLean {
             check_final_report: None,
             checker: None,
             iso: None,
+            staging: None,
         }
     }
 
@@ -554,6 +561,15 @@ impl LakeLean {
         Ok(beside(request, &req.report))
     }
 
+    /// The path a certify step gets for `request`: with a run directory ([Self::staging]), its
+    /// shown name, as the step may not see the driver's processes; else `request`.
+    fn handed(&self, request: &Path) -> Result<PathBuf> {
+        match &self.staging {
+            Some(staging) => staging.shown_path(request),
+            None => Ok(request.to_path_buf()),
+        }
+    }
+
     fn replay_receipt_path(&self, request: &Path) -> PathBuf {
         self.replay_receipt.clone().unwrap_or_else(|| beside(request, "replay_receipt.json"))
     }
@@ -562,10 +578,21 @@ impl LakeLean {
         self.check_final_report.clone().unwrap_or_else(|| beside(request, "check_final.json"))
     }
 
-    /// Runs `inv` after removing a stale `out`, then reads the document it wrote there.
+    /// Runs `inv` after removing a stale `out`, then reads the document it wrote there. With a
+    /// run directory ([Self::staging]), `out` is below its handle, where the stale report is
+    /// removed and the new one read, and the directory must keep its shown name from before the
+    /// step starts until it ends.
     fn answer<T: Body>(&self, inv: &Invocation, out: &Path, what: &str) -> Result<T> {
+        if let Some(staging) = &self.staging {
+            staging.shown_path(out)?;
+            staging.check_named()?;
+        }
         remove_stale(out)?;
-        match inv.run(&self.log)? {
+        let status = inv.run(&self.log)?;
+        if let Some(staging) = &self.staging {
+            staging.check_named()?;
+        }
+        match status {
             Some(0) => {}
             status => {
                 return Err(Error::refused(format!(
@@ -591,7 +618,8 @@ impl Lean for LakeLean {
     fn modules(&mut self, request: &Path) -> Result<LeanReport> {
         self.frozen()?;
         let out = Self::report_path(request)?;
-        self.answer(&self.modules_invocation(request), &out, &certify_step("modules"))
+        let inv = self.modules_invocation(&self.handed(request)?);
+        self.answer(&inv, &out, &certify_step("modules"))
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
@@ -617,14 +645,16 @@ impl Lean for LakeLean {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
-        self.answer(&self.replay_invocation(request), &out, &certify_step("replay"))
+        let inv = self.replay_invocation(&self.handed(request)?);
+        self.answer(&inv, &out, &certify_step("replay"))
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
-        self.answer(&self.check_final_invocation(request), &out, &certify_step("check-final"))
+        let inv = self.check_final_invocation(&self.handed(request)?);
+        self.answer(&inv, &out, &certify_step("check-final"))
     }
 }
 
@@ -1273,6 +1303,85 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         missing.iso = Some(sysroot(t.path(), None));
         let e = refusal(missing.build(&["A".into()]));
         assert!(e.starts_with("A does not check (exit status 127; see "), "{e}");
+    }
+
+    /// With a run directory, the modules step gets the request by the directory's shown name and
+    /// its report is read through the handle; a directory moved and replaced by a link before the
+    /// step, or while it runs, is refused, and the stale-report cleanup never touches the link's
+    /// target.
+    #[test]
+    fn a_run_directory_keeps_its_name_through_each_step() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let ran = root.join("ran");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let swap = root.join("swap");
+        // A stand-in certify: records the request it got and writes the report beside it; with
+        // `swap` present, first moves the request's directory and links `outside` in its place.
+        let certify = root.join("certify");
+        util::write(
+            &certify,
+            format!(
+                "#!/bin/sh\necho \"$2\" >> {ran}\nd=$(dirname \"$2\")\nif [ -f {swap} ]; then mv \"$d\" \"$d.moved\" && ln -s {outside} \"$d\"; fi\ncp {report} \"$d/lean_report.json\"\n",
+                ran = ran.display(),
+                swap = swap.display(),
+                outside = outside.display(),
+                report = fixture("modules.json").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&certify, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lake = root.join("lake");
+        util::write(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&lake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let req = util::read_to_string(&fixture("request.json")).unwrap();
+        let mut lean =
+            LakeLean::new(lake, root.clone(), LakeSettings::default(), root.join("lake.log"));
+        lean.checker = Some(Checker {
+            certify,
+            toolchain: "/opt/lean".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
+        let staged = || {
+            let staging =
+                Arc::new(util::private_run_dir(&root, Path::new(run::RUNS_DIR), "r").unwrap());
+            util::write(&staging.path().join("request.json"), &req).unwrap();
+            staging
+        };
+
+        // No swap: the step gets the shown name and its report is read.
+        let staging = staged();
+        lean.staging = Some(staging.clone());
+        let request = staging.path().join("request.json");
+        lean.modules(&request).unwrap();
+        let got = util::read_to_string(&ran).unwrap();
+        assert_eq!(got.trim_end(), staging.shown().join("request.json").display().to_string());
+
+        // Swapped before the step: refused before the cleanup or the step.
+        let staging = staged();
+        lean.staging = Some(staging.clone());
+        let request = staging.path().join("request.json");
+        let shown = staging.shown().to_path_buf();
+        util::write(&outside.join("lean_report.json"), "planted").unwrap();
+        std::fs::rename(&shown, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, &shown).unwrap();
+        let e = refusal(lean.modules(&request));
+        assert!(e.contains("no longer names the directory the run opened"), "{e}");
+        assert_eq!(util::read_to_string(&outside.join("lean_report.json")).unwrap(), "planted");
+        assert_eq!(util::read_to_string(&ran).unwrap().lines().count(), 1);
+        std::fs::remove_file(outside.join("lean_report.json")).unwrap();
+
+        // Swapped while the step runs: refused once it ends.
+        let staging = staged();
+        lean.staging = Some(staging.clone());
+        let request = staging.path().join("request.json");
+        util::write(&swap, "").unwrap();
+        let e = refusal(lean.modules(&request));
+        assert!(e.contains("no longer names the directory the run opened"), "{e}");
+        assert!(!staging.path().join("lean_report.json").exists());
     }
 
     /// The freeze's `lake build certify` runs the sysroot's lake, whose lean is the further

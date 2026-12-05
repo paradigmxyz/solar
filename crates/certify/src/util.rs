@@ -4,14 +4,15 @@ use crate::{Error, Result};
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, open, openat, renameat},
-    sys::stat::{Mode, fstat, fstatat, mkdirat, stat},
-    unistd::{UnlinkatFlags, unlinkat},
+    sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, mkdirat, stat},
+    unistd::{UnlinkatFlags, geteuid, unlinkat},
 };
 use sha2::{Digest, Sha256};
 use solar_certify_schema::Sha256 as Sha256Hex;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
+    hash::BuildHasher,
     io::Write,
     os::{
         fd::{AsRawFd, OwnedFd},
@@ -129,7 +130,7 @@ fn fill(mut file: File, dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> std::io::R
 #[derive(Debug)]
 pub struct HeldDir {
     /// Open for as long as the path names it.
-    _fd: OwnedFd,
+    fd: OwnedFd,
     path: PathBuf,
     shown: PathBuf,
 }
@@ -152,7 +153,7 @@ impl HeldDir {
             fstat(&fd).map_err(|e| Error::io(format!("opening {}", shown.display()), e.into()))?;
         match stat(&path) {
             Ok(st) if (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino) => {
-                Ok(Self { _fd: fd, path, shown })
+                Ok(Self { fd, path, shown })
             }
             _ => Err(Error::refused(format!(
                 "{} names no open directory, so {} cannot be written through its handle",
@@ -161,6 +162,71 @@ impl HeldDir {
             ))),
         }
     }
+
+    /// Refuses unless the name the directory was opened under ([Self::shown]) still names it: the
+    /// same device and inode. A process that cannot see the driver's (Lean in its sandbox) gets
+    /// that name, so the driver checks it before such a process starts, after it ends and before
+    /// it reports the directory to people.
+    pub fn check_named(&self) -> Result<()> {
+        let held = self.stat_held()?;
+        match stat(&self.shown) {
+            Ok(st) if same_file(&st, &held) => Ok(()),
+            _ => Err(Error::refused(format!(
+                "{} no longer names the directory the run opened: it was moved or replaced",
+                self.shown.display()
+            ))),
+        }
+    }
+
+    /// Refuses unless [Self::check_named] holds and `rel`, a plain relative path, names one
+    /// regular file below the directory through both its handle and its shown name.
+    pub fn check_holds(&self, rel: &Path) -> Result<()> {
+        self.check_named()?;
+        let rel = plain(rel, &self.shown)?;
+        let missing = || {
+            Error::refused(format!(
+                "{} is not the file the run wrote",
+                self.shown.join(&rel).display()
+            ))
+        };
+        let held = stat(&self.path.join(&rel)).map_err(|_| missing())?;
+        let shown = stat(&self.shown.join(&rel)).map_err(|_| missing())?;
+        if held.st_mode & libc::S_IFMT != libc::S_IFREG || !same_file(&held, &shown) {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
+    /// The shown name ([Self::shown]) of `path`, a path below [Self::path] of plain components:
+    /// what a process that cannot see the driver's gets for it.
+    pub fn shown_path(&self, path: &Path) -> Result<PathBuf> {
+        let rel = path.strip_prefix(&self.path).map_err(|_| {
+            Error::refused(format!("{} is not below {}", path.display(), self.shown.display()))
+        })?;
+        Ok(self.shown.join(plain(rel, &self.shown)?))
+    }
+
+    fn stat_held(&self) -> Result<FileStat> {
+        fstat(&self.fd)
+            .map_err(|e| Error::io(format!("reading {}", self.shown.display()), e.into()))
+    }
+}
+
+/// `rel` when each of its components is a plain name; refuses otherwise.
+fn plain(rel: &Path, under: &Path) -> Result<PathBuf> {
+    if rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        Ok(rel.to_path_buf())
+    } else {
+        Err(Error::refused(format!(
+            "{} is not a plain relative path under {}",
+            rel.display(),
+            under.display()
+        )))
+    }
+}
+
+fn same_file(a: &FileStat, b: &FileStat) -> bool {
+    (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 }
 
 /// The directory `rel` under `root`, made where it is missing, held open. Each component of
@@ -199,6 +265,58 @@ pub fn confined_dir(root: &Path, rel: &Path) -> Result<HeldDir> {
         })?;
     }
     HeldDir::new(dir, at)
+}
+
+/// A fresh private directory for one run: `NAME.<16 hex digits>`, made with mode 0700 below the
+/// directory `rel` under "root" ([confined_dir]), which must be the driver's own and is made
+/// unwritable by anyone else. The new directory is made and opened relative to that one's open
+/// handle, never followed through a symbolic link, and held open ([HeldDir]); a name another
+/// directory already holds is left alone and the next one tried.
+pub fn private_run_dir(root: &Path, rel: &Path, name: &str) -> Result<HeldDir> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let runs = confined_dir(root, rel)?;
+    let st = runs.stat_held()?;
+    let me = geteuid().as_raw();
+    if st.st_uid != me {
+        return Err(Error::refused(format!(
+            "{} is not the driver's own directory",
+            runs.shown.display()
+        )));
+    }
+    if st.st_mode & 0o022 != 0 {
+        fchmod(&runs.fd, Mode::from_bits_truncate(st.st_mode & 0o755))
+            .map_err(|e| Error::io(format!("restricting {}", runs.shown.display()), e.into()))?;
+    }
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    for _ in 0..16 {
+        let seed = (
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now(),
+        );
+        let fresh = format!(
+            "{name}.{:016x}",
+            std::collections::hash_map::RandomState::new().hash_one(seed)
+        );
+        let at = runs.shown.join(&fresh);
+        match mkdirat(&runs.fd, fresh.as_str(), Mode::from_bits_truncate(0o700)) {
+            Ok(()) => {}
+            Err(Errno::EEXIST) => continue,
+            Err(e) => return Err(Error::io(format!("creating {}", at.display()), e.into())),
+        }
+        let dir = openat(&runs.fd, fresh.as_str(), flags, Mode::empty())
+            .map_err(|e| Error::io(format!("opening {}", at.display()), e.into()))?;
+        let st =
+            fstat(&dir).map_err(|e| Error::io(format!("reading {}", at.display()), e.into()))?;
+        if st.st_uid != me || st.st_mode & 0o077 != 0 {
+            return Err(Error::refused(format!("{} is not private to the driver", at.display())));
+        }
+        return HeldDir::new(dir, at);
+    }
+    Err(Error::refused(format!(
+        "every name tried for a run directory under {} was taken",
+        runs.shown.display()
+    )))
 }
 
 /// Creates a directory and its parents, naming it on error.
@@ -331,5 +449,60 @@ up/../linked is not a plain relative path under <tmp>/root
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o751)).unwrap();
         write(&out, "again").unwrap();
         assert_eq!(out.metadata().unwrap().permissions().mode() & 0o777, 0o751);
+    }
+
+    /// Each run gets its own directory, private to the driver, under a root no one else may write.
+    #[test]
+    fn a_private_run_directory_is_fresh_and_private() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("runs")).unwrap();
+        std::fs::set_permissions(root.join("runs"), std::fs::Permissions::from_mode(0o777))
+            .unwrap();
+        let a = private_run_dir(&root, Path::new("runs"), "counter").unwrap();
+        let b = private_run_dir(&root, Path::new("runs"), "counter").unwrap();
+        assert_ne!(a.shown(), b.shown());
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!([mode(a.shown()), mode(&root.join("runs"))], [0o700, 0o755]);
+        let name = a.shown().file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("counter.") && name.len() == "counter.".len() + 16, "{name}");
+        a.check_named().unwrap();
+        write(&a.path().join("certify_request.json"), "{}").unwrap();
+        a.check_holds(Path::new("certify_request.json")).unwrap();
+        assert!(a.check_holds(Path::new("missing.json")).is_err());
+        assert!(a.check_holds(Path::new("../x")).is_err());
+        let held = a.path().join("stages/x.json");
+        assert_eq!(a.shown_path(&held).unwrap(), a.shown().join("stages/x.json"));
+        assert!(a.shown_path(Path::new("/etc/passwd")).is_err());
+        // A linked root is refused.
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        assert!(private_run_dir(&root, Path::new("linked"), "counter").is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// A run directory moved after it was opened, with a link put where it was, no longer has its
+    /// name: [HeldDir::check_named] and [HeldDir::check_holds] refuse, even when the link's target
+    /// holds a file of the same name.
+    #[test]
+    fn a_swapped_run_directory_is_no_longer_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let held = private_run_dir(&root, Path::new("runs"), "counter").unwrap();
+        write(&held.path().join("certify_request.json"), "{}").unwrap();
+        let shown = held.shown().to_path_buf();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("certify_request.json"), "planted").unwrap();
+        std::fs::rename(&shown, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, &shown).unwrap();
+        assert!(held.check_named().is_err());
+        assert!(held.check_holds(Path::new("certify_request.json")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("certify_request.json")).unwrap(),
+            "planted"
+        );
+        assert_eq!(std::fs::read_to_string(root.join("moved/certify_request.json")).unwrap(), "{}");
     }
 }

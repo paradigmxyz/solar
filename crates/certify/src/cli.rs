@@ -31,6 +31,7 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    sync::Arc,
 };
 
 /// The environment variables that change what the driver does; a run records them as set.
@@ -492,20 +493,20 @@ pub fn run_prepare(
     caveats.extend(co.caveat());
     let lean_dir = co.dir.clone();
     let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
-    // NOTE: the run directory is confined to the checkout before anything is written to it, the
-    // source copy first: none of its components may be a symbolic link, and it stays open, so
-    // every read and write of the run, the driver's and its children's, goes through the directory
+    // NOTE: the run directory, which holds the run's inputs, is confined to the checkout before
+    // anything is written to it, the source copy first: none of its components may be a symbolic
+    // link, and it stays open, so every read and write of the inputs goes through the directory
     // that was checked and none lands outside the checkout when it is moved or linked afterwards.
     let held = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
-    let dir = held.path();
+    let inputs = held.path();
     let source_rel = format!("{run_rel}/{name}.sol");
-    let source = dir.join(format!("{name}.sol"));
+    let source = inputs.join(format!("{name}.sol"));
     let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
         && source.canonicalize().ok().as_deref() == Some(file.as_path());
     if !in_place {
         util::write(&source, util::read(&file)?)?;
     }
-    let options_file = dir.join("options");
+    let options_file = inputs.join("options");
     let mut options = args.options.clone();
     if options.is_empty() {
         if options_file.is_file() {
@@ -522,7 +523,7 @@ pub fn run_prepare(
     }
     run::check_options("the solar options", &options)?;
     util::write(&options_file, options.iter().map(|o| format!("{o}\n")).collect::<String>())?;
-    let loops_file = dir.join("loops");
+    let loops_file = inputs.join("loops");
     match args.loops.as_deref() {
         Some("0") => {
             let _ = std::fs::remove_file(&loops_file);
@@ -534,13 +535,13 @@ pub fn run_prepare(
         let l = util::read_to_string(&loops_file)?;
         run::check_number(&format!("{run_rel}/loops"), l.strip_suffix('\n').unwrap_or(&l))?;
     }
-    let heartbeats = match std::fs::read_to_string(dir.join("heartbeats")) {
+    let heartbeats = match std::fs::read_to_string(inputs.join("heartbeats")) {
         Ok(h) => run::check_number(&format!("{run_rel}/heartbeats"), h.trim_end())?,
         Err(_) => run::DEFAULT_HEARTBEATS,
     };
     // An empty recdepth raises nothing, as the shell driver's `[[ -z $recdepth ]]` read it; an
     // empty heartbeats is refused, as it was there.
-    let max_rec_depth = match std::fs::read_to_string(dir.join("recdepth")) {
+    let max_rec_depth = match std::fs::read_to_string(inputs.join("recdepth")) {
         Ok(d) if d.trim().is_empty() => None,
         Ok(d) => Some(run::check_number(&format!("{run_rel}/recdepth"), d.trim_end())?),
         Err(_) => None,
@@ -557,10 +558,19 @@ pub fn run_prepare(
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
+    // NOTE: everything the run writes from here, the request, the documents it names and Lean's
+    // reports, goes to a fresh directory private to the driver, held open, under the checkout's
+    // .lake/certify-runs. Lean, which may not see the driver's processes, gets its name: the name
+    // must still name the open directory, the request in it the file the driver wrote, before the
+    // request is reported, before each Lean step starts and after it ends.
+    let staging = Arc::new(util::private_run_dir(&lean_dir, Path::new(run::RUNS_DIR), &name)?);
+    let dir = staging.path();
+    let staged = staging.shown().strip_prefix(&lean_dir).unwrap_or(staging.shown()).display();
     let export = run::compile_and_export(
         &Solar { path: solar_path.clone() },
         &lean_dir,
         &run_rel,
+        inputs,
         dir,
         &source_rel,
         args.contract.as_deref(),
@@ -571,6 +581,8 @@ pub fn run_prepare(
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
     let source_bytes = util::read(&source)?;
     let source_in_run = format!("{name}.sol");
+    let source = dir.join(&source_in_run);
+    util::write(&source, &source_bytes)?;
     // The generic route's envelope, before any build: a source outside the subset, or a runtime
     // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
     let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;
@@ -634,7 +646,8 @@ pub fn run_prepare(
         sha256: util::sha256_file(&out_path)?,
     });
     let (request_path, _) = run::write_request(dir, &layout, &request)?;
-    let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
+    staging.check_holds(Path::new(&layout.request))?;
+    let _ = writeln!(out, "request: {staged}/{}", layout.request);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
         name: name.clone(),
@@ -646,6 +659,7 @@ pub fn run_prepare(
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        staging.check_holds(Path::new(&layout.request))?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -705,8 +719,9 @@ pub fn run_prepare(
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
+    lean.staging = Some(staging.clone());
     let tier = tier_name(request.tier);
-    let record_rel = format!("{run_rel}/{}", layout.record);
+    let record_rel = format!("{staged}/{}", layout.record);
     let lib = build_dir.join("lib/lean");
     let published = run::Published::of_run(&request.name);
     let (mut status, mut outcome, report, replay) =

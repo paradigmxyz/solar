@@ -46,7 +46,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
    inputs commit on the pin, else the driver's own checkout in `target/certify/solidity-lean`.
 4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
-   `heartbeats` and `recdepth`.
+   `heartbeats` and `recdepth`. Everything the run writes past its inputs goes to a fresh
+   directory of its own, `.lake/certify-runs/NAME.<random>` in the checkout, made with mode 0700
+   and held open: the run refuses to go on once its name no longer names the directory it made,
+   before it reports the request and before and after each Lean step.
 5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
    `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
@@ -100,7 +103,8 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ## Files of a run
 
-Relative to the run's directory (`run::Layout`):
+Relative to the run's own directory under `.lake/certify-runs` (`run::Layout`), which the
+`request:` line names:
 
 | file | kind | written by |
 |---|---|---|

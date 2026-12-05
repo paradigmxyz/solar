@@ -346,18 +346,24 @@ pub struct Export {
     pub documents: Vec<DocumentRef>,
 }
 
+/// Where each run's private directory is made, relative to the solidity-lean checkout
+/// ([crate::util::private_run_dir]): the request, the documents it names and Lean's reports.
+pub const RUNS_DIR: &str = ".lake/certify-runs";
+
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
-/// `options`, picks the contract, exports its stages and facts into the run's directory `run`
-/// (relative to `root`, and held open at `dir`, through which every file of the run is read and
-/// written) under the namespace its `shape.json` names ([`export_namespace`]), refuses
-/// when the export flags change the bytecode or when it is not the
-/// pin `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
-/// and the bytecode. `stderr` gets solar's diagnostics and the detail of a refusal.
+/// `options`, picks the contract, exports its stages and facts into the run's private directory
+/// `dir` under the namespace the `shape.json` of the run's inputs names ([`export_namespace`]),
+/// refuses when the export flags change the bytecode or when it is not the pin
+/// `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
+/// and the bytecode. The inputs are in the run's directory `run` (relative to `root`), held open
+/// at `inputs`, through which they are read; `dir` is held open too. `stderr` gets solar's
+/// diagnostics and the detail of a refusal.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_and_export(
     solar: &Solar,
     root: &Path,
     run: &str,
+    inputs: &Path,
     dir: &Path,
     source: &str,
     contract: Option<&str>,
@@ -392,9 +398,9 @@ pub fn compile_and_export(
     check_hex(&format!("the runtime bytecode solar emits for {contract}"), &bytecode)?;
     // NOTE: the pin is compared before the export, so that a stale pin fails without exporting;
     // it is written only once the export left the bytecode as it is.
-    let pinned = dir.join("bytecode.hex").exists();
+    let pinned = inputs.join("bytecode.hex").exists();
     if pinned {
-        check_pin(dir, run, &bytecode)?;
+        check_pin(inputs, run, &bytecode)?;
     }
 
     for d in [&layout.stages_dir, &layout.facts_dir] {
@@ -410,7 +416,7 @@ pub fn compile_and_export(
         format!("-Zemit-lean-stages={}", dir.join(&layout.stages_dir).display()),
         format!("-Zemit-certify-facts={}", dir.join(&layout.facts_dir).display()),
     ];
-    if let Some(prefix) = export_namespace(&dir.join("shape.json"), run, &contract)? {
+    if let Some(prefix) = export_namespace(&inputs.join("shape.json"), run, &contract)? {
         flags.push(format!("-Zlean-stages-namespace={prefix}"));
     }
     let exported = solar.compile(root, source, options, &flags)?;
@@ -442,19 +448,19 @@ pub fn compile_and_export(
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
     if !pinned {
-        check_pin(dir, run, &bytecode)?;
+        check_pin(inputs, run, &bytecode)?;
     }
 
     // The source the manifest must hash to is the run's own copy, read through the held directory:
     // a compile that read another file under the source's name does not match it.
     let source_bytes = match source.strip_prefix(run).and_then(|s| s.strip_prefix('/')) {
-        Some(in_run) => util::read(&dir.join(in_run))?,
+        Some(in_run) => util::read(&inputs.join(in_run))?,
         None => util::read(&root.join(source))?,
     };
     let manifest_rel = layout.stage_manifest(&contract);
     let manifest_path = dir.join(&manifest_rel);
     if !manifest_path.is_file() {
-        return Err(Error::refused(format!("the exporter wrote no {run}/{manifest_rel}")));
+        return Err(Error::refused(format!("the exporter wrote no {manifest_rel}")));
     }
     let manifest_bytes = util::read(&manifest_path)?;
     let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode)?;
@@ -476,7 +482,7 @@ pub fn compile_and_export(
     ] {
         let path = dir.join(&rel);
         if !path.is_file() {
-            return Err(Error::refused(format!("the exporter wrote no {run}/{rel}")));
+            return Err(Error::refused(format!("the exporter wrote no {rel}")));
         }
         let text = util::read_to_string(&path)?;
         let envelope = solar_certify_schema::Envelope::from_json(&text)
