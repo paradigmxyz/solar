@@ -691,22 +691,29 @@ pub fn discover_command(
     if let Some(why) = bind_unadmitted(env, &settings) {
         return Err(Error::refused(format!("bind discover: admission: {why}")));
     }
+    // NOTE: every compile runs in its source's root with the paths it is given, so the run's
+    // directory is absolute, as `bind`'s is.
+    let work = std::path::absolute(&args.work)
+        .map_err(|e| Error::io(format!("resolving {}", args.work.display()), e))?;
+    if work.exists() {
+        return Err(Error::refused(format!("{} already exists", args.work.display())));
+    }
     let runner = bind::StepRunner {
         cgroup_parent: env.get("CERTIFY_CGROUP_PARENT").map(str::to_string),
         memory_mb: settings.memory_mb,
-        admission_dir: args.work.join("admission"),
+        admission_dir: work.join("admission"),
         sandbox: !args.no_sandbox,
         roots: crate::resources::Roots::system(),
     };
     let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
-    let mut view = args.work.clone().into_os_string();
+    let mut view = work.clone().into_os_string();
     view.push(".wpgate");
     let wpgate =
         bind::Wpgate::new(&absolute_path(&args.lake)?, &args.wp_dir, Path::new(&view), runner)?;
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),
-        work: args.work.join("compiles"),
+        work: work.join("compiles"),
         out: args.out.clone(),
         checkout: args.checkout.clone().unwrap_or_else(|| args.base.clone()),
         bases: vec![solar_certify_schema::binding::Base {
@@ -717,10 +724,7 @@ pub fn discover_command(
         checker_repository: args.checker_repository.clone(),
         checker_commit: args.checker_commit.clone(),
     };
-    if args.work.exists() {
-        return Err(Error::refused(format!("{} already exists", args.work.display())));
-    }
-    util::create_dir(&args.work)?;
+    util::create_dir(&work)?;
     let found = bind::discover::discover(&opts, &compile, &wpgate)?;
     let inv = &found.inventory;
     let fails =
