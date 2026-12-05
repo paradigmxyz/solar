@@ -34,8 +34,8 @@ fn @pair() -> ptr<memory> [selector=0xa8aa1b31, pure, abi_params=[], abi_returns
 ; function direct() external returns (uint256) [selector 0x222b1407]
 fn @direct() -> i256 [selector=0x222b1407, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = call v0, 0, 0, 28, 4, 0, 32
     jumpi v1, bb2, bb1
   bb1:                                            ; preds = bb0
@@ -51,8 +51,8 @@ fn @direct() -> i256 [selector=0x222b1407, abi_params=[], abi_returns=[word], ab
 ; function viewCall() external view returns (uint256) [selector 0x33fd44fa]
 fn @viewCall() -> i256 [selector=0x33fd44fa, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = staticcall v0, 0, 28, 4, 0, 32
     jumpi v1, bb2, bb1
   bb1:                                            ; preds = bb0
@@ -68,8 +68,8 @@ fn @viewCall() -> i256 [selector=0x33fd44fa, view, abi_params=[], abi_returns=[w
 ; function pointer() external returns (uint256) [selector 0x2f5f3b3c]
 fn @pointer() -> i256 [selector=0x2f5f3b3c, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0 !metadata(memory=scratch)
+    v0 = gas
     v1 = call v0, 0, 0, 28, 4, 0, 32
     jumpi v1, bb2, bb1
   bb1:                                            ; preds = bb0
@@ -85,10 +85,10 @@ fn @pointer() -> i256 [selector=0x2f5f3b3c, abi_params=[], abi_returns=[word], a
 ; function aggregate() external returns (uint256) [selector 0xaf36778b]
 fn @aggregate() -> i256 [selector=0xaf36778b, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
-    v1 = alloc 64
+    v0 = alloc 64
     mstore 0, 0xa8aa1b31 !metadata(memory=scratch)
-    v2 = call v0, 0, 0, 28, 4, v1, 64
+    v1 = gas
+    v2 = call v1, 0, 0, 28, 4, v0, 64
     jumpi v2, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -96,7 +96,7 @@ fn @aggregate() -> i256 [selector=0xaf36778b, abi_params=[], abi_returns=[word],
     v3 = returndatasize
     v4 = lt v3, 64
     icall revert_if<tuple_data_too_short>, v4
-    v5 = make_memory_slice v1, 64
+    v5 = make_memory_slice v0, 64
     v6 = abi_decode [array<2, uint256>], v5
     v7 = lt 0, 2
     v8 = eq v7, false
@@ -108,12 +108,12 @@ fn @aggregate() -> i256 [selector=0xaf36778b, abi_params=[], abi_returns=[word],
 ; function directNoReturn() external [selector 0xda4f8e3a]
 fn @directNoReturn() [selector=0xda4f8e3a, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -124,12 +124,12 @@ fn @directNoReturn() [selector=0xda4f8e3a, abi_params=[], abi_returns=[], abi_re
 ; function pointerNoReturn() external [selector 0xcf820bfc]
 fn @pointerNoReturn() [selector=0xcf820bfc, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0 !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -149,8 +149,8 @@ fn @live() -> i256 [selector=0x957aa58c, abi_params=[], abi_returns=[word], abi_
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = call v4, v5, 0, 28, 4, 0, 32
     jumpi v6, bb4, bb3
@@ -176,11 +176,11 @@ fn @liveAggregate() -> struct0 [selector=0xc64a4ee9, abi_params=[], abi_returns=
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
-    v5 = alloc 64
+    v4 = alloc 64
     mstore 0, 0xa8aa1b31 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
-    v7 = call v4, v6, 0, 28, 4, v5, 64
+    v7 = call v5, v6, 0, 28, 4, v4, 64
     jumpi v7, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -188,7 +188,7 @@ fn @liveAggregate() -> struct0 [selector=0xc64a4ee9, abi_params=[], abi_returns=
     v8 = returndatasize
     v9 = lt v8, 64
     icall revert_if<tuple_data_too_short>, v9
-    v10 = make_memory_slice v5, 64
+    v10 = make_memory_slice v4, 64
     v11 = abi_decode [array<2, uint256>], v10
     v12 = lt 0, 2
     v13 = eq v12, false

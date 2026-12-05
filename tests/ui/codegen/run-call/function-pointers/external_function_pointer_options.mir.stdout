@@ -47,23 +47,22 @@ fn @f() -> i256 [selector=0x26121ff0, abi_params=[], abi_returns=[word], abi_ret
     v4 = and v3, 0xffffffff
     v5 = shl v4, 224
     v6 = shr v3, 32
-    v7 = gas
-    v8 = icall @gasOpt
-    v9 = icall @valueOpt
-    v10 = icall @arg
-    v11 = shr v5, 224
-    mstore 0, v11 !metadata(memory=scratch)
-    mstore 32, v10 !metadata(memory=scratch)
-    v12 = extcodesize v6
-    v13 = eq v12, 0
-    icall revert_if<target_contract_has_no_code>, v13
-    v14 = call v8, v6, v9, 28, 36, 0, 0
-    jumpi v14, bb2, bb1
+    v7 = icall @gasOpt
+    v8 = icall @valueOpt
+    v9 = icall @arg
+    v10 = shr v5, 224
+    mstore 0, v10 !metadata(memory=scratch)
+    mstore 32, v9 !metadata(memory=scratch)
+    v11 = extcodesize v6
+    v12 = eq v11, 0
+    icall revert_if<target_contract_has_no_code>, v12
+    v13 = call v7, v6, v8, 28, 36, 0, 0
+    jumpi v13, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v15 = sload 0 !metadata(storage=slot(0))
-    ret v15
+    v14 = sload 0 !metadata(storage=slot(0))
+    ret v14
 }
 
 ; function fail(uint256) external payable [selector 0x132e4f3c]

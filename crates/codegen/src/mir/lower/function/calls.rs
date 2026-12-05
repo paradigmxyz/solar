@@ -86,8 +86,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         returns == 0 || !opts.evm_version.supports_returndata() || opts.revert_strings.is_debug()
     }
 
-    /// Returns the `gas` operand of an external call, materializing the pre-EIP-150 reserve when
-    /// [`LoweredCallOptions::gas`] left it to the call site.
+    /// Returns the `gas` operand of an external call, reading the gas left, less the pre-EIP-150
+    /// reserve, when [`LoweredCallOptions::gas`] left it to the call site.
     ///
     /// `may_create_account` says whether the call can create the callee's account, which a
     /// pre-EIP-150 `CALL` charges the caller for. Emit this immediately before the call: on such
@@ -99,8 +99,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         may_create_account: bool,
     ) -> ValueId {
         gas.unwrap_or_else(|| {
-            crate::mir::utils::pre_tangerine_call_gas(
+            crate::mir::utils::forwarded_call_gas(
                 &mut self.builder,
+                self.cx.gcx.sess.opts.evm_version,
                 sends_value,
                 may_create_account,
             )
@@ -173,16 +174,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                     _ => None,
                 })
             })?;
-            if let Some(value) = self.lower_fixed_bytes_literal(target_ty, arg) {
-                return Some(CallResult::Value(value));
+            if let Some(word) = self.fixed_bytes_literal(target_ty, arg) {
+                return Some(CallResult::Word(self.lower_fixed_bytes_literal(arg, word)));
             }
             if target_ty.is_ref_at(DataLocation::Storage) {
                 // A storage reference conversion is an identity: the result is the argument's
                 // slot, so writes through it reach storage.
                 // result = slot(arg)
-                let Some(access) = self.storage_access(arg) else {
-                    return self.cx.report_unsupported(arg.span, "storage access");
-                };
+                let access = self.require_storage_access(arg)?;
                 return self.load_storage_access(expr, access).map(CallResult::Value);
             }
             if source_ty.is_ref_at(DataLocation::Storage)
@@ -192,9 +191,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 // data word from it.
                 // word, length = storage_bytes_first_word(slot(arg))
                 // result = word & mask(min(length, width))
-                let Some(access) = self.storage_access(arg) else {
-                    return self.cx.report_unsupported(arg.span, "storage access");
-                };
+                let access = self.require_storage_access(arg)?;
                 let (word, length) = self.storage_bytes_first_word(access.slot);
                 return Some(CallResult::Value(self.bytes_prefix(word, length, size)));
             }
@@ -551,10 +548,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         }
     }
 
-    pub(super) fn lower_internal_function_value(
-        &mut self,
+    /// Returns the internal function whose pointer `expr` takes, or `None` when it takes none.
+    pub(super) fn internal_function_reference(
+        &self,
         expr: &'gcx hir::Expr<'gcx>,
-    ) -> Option<ValueId> {
+    ) -> Option<hir::FunctionId> {
         let TyKind::Fn(function) = self.cx.gcx.type_of_expr(expr.id)?.kind else {
             return None;
         };
@@ -565,9 +563,16 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         else {
             return None;
         };
-        let function_id = self.resolve_call_target(expr, function_id);
+        Some(self.resolve_call_target(expr, function_id))
+    }
+
+    /// Lowers a pointer to the internal function `function_id`.
+    pub(super) fn lower_internal_function_value(
+        &mut self,
+        function_id: hir::FunctionId,
+    ) -> ValueId {
         let (index, _) = self.cx.state.pointer_registry.targets.insert_full(function_id);
-        Some(self.builder.imm(internal_function_pointer_id(index)))
+        self.builder.imm(internal_function_pointer_id(index))
     }
 
     pub(super) fn ensure_internal_function_pointer_dispatcher(
@@ -796,6 +801,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let address = self.library_address(function_id);
             return self.lower_library_call(expr, function_id, attached_receiver, args, address);
         }
+        let Some(&mir_id) = self.cx.function_ids.get(&function_id) else {
+            return self.lower_external_function_call(expr, callee, function_id, args, call_opts);
+        };
         // call_args = materialize(receiver, args)
         let receiver_count = usize::from(attached);
         if args.len() + receiver_count != function.parameters.len() {
@@ -838,11 +846,10 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             },
         )?;
         values.extend(arguments);
-        let Some(&mir_id) = self.cx.function_ids.get(&function_id) else {
-            return self.lower_external_function_call(expr, callee, function_id, args, call_opts);
-        };
-        if let Some(value) = self.lower_pure_struct_constructor(function_id, &values) {
-            return Some(CallResult::Value(value));
+        if let Some((return_expr, struct_id, args)) = self.pure_struct_constructor(function_id) {
+            return self
+                .lower_pure_struct_constructor(function_id, &values, return_expr, struct_id, args)
+                .map(CallResult::Value);
         }
         if function.returns.is_empty() {
             // icall_void(function, call_args)
@@ -864,15 +871,15 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         Some(CallResult::Value(result))
     }
 
-    fn lower_pure_struct_constructor(
-        &mut self,
+    /// Returns the struct constructor call that the pure function `function_id` returns, with
+    /// the struct it builds and its arguments, when a call can inline it.
+    fn pure_struct_constructor(
+        &self,
         function_id: hir::FunctionId,
-        values: &[ValueId],
-    ) -> Option<ValueId> {
+    ) -> Option<(&'gcx hir::Expr<'gcx>, hir::StructId, hir::CallArgs<'gcx>)> {
         let function = self.cx.gcx.hir.function(function_id);
         if function.state_mutability != StateMutability::Pure
             || !function.modifiers.is_empty()
-            || function.parameters.len() != values.len()
             || function.returns.len() != 1
         {
             return None;
@@ -904,13 +911,29 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         {
             return None;
         }
+        Some((return_expr, struct_id, *args))
+    }
 
+    /// Inlines the call of `function_id` with `values`, which returns the struct constructor
+    /// call [`Self::pure_struct_constructor`] found.
+    fn lower_pure_struct_constructor(
+        &mut self,
+        function_id: hir::FunctionId,
+        values: &[ValueId],
+        return_expr: &'gcx hir::Expr<'gcx>,
+        struct_id: hir::StructId,
+        args: hir::CallArgs<'gcx>,
+    ) -> Option<ValueId> {
+        let function = self.cx.gcx.hir.function(function_id);
         let saved = self.snapshot_bindings(function.parameters);
         self.bind_inlined_parameters(function.parameters, values);
         self.inlined_struct_constructors.insert(function_id);
         // The callee body is always checked, whatever block the call sits in.
         let unchecked = std::mem::replace(&mut self.unchecked, false);
-        let result = self.lower_struct_constructor(return_expr, struct_id, *args);
+        // Each call inlines the body again.
+        let result = self.new_lowering_instance(|this| {
+            this.lower_struct_constructor(return_expr, struct_id, args)
+        });
         self.unchecked = unchecked;
         self.inlined_struct_constructors.remove(&function_id);
         self.restore_bindings(&saved);
@@ -1291,7 +1314,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     ///
     /// A pre-EIP-150 `CALL` is charged the expansion of its input and output areas out of the gas
     /// left before the forwarded gas is checked against the remainder, and the reserve
-    /// [`crate::mir::utils::pre_tangerine_call_gas`] withholds only leaves seven gas for it. solc
+    /// [`crate::mir::utils::forwarded_call_gas`] withholds only leaves seven gas for it. solc
     /// touches the word above the area in `appendExternalFunctionCall`, and this is the same
     /// store: the area starts at the free-memory pointer, so writing at that pointer plus the
     /// output size covers every word the call can expand memory to, whatever the arguments
@@ -1364,7 +1387,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             }
         };
         // zero = 0
-        // gas = gas() if can_overcharge_gas_for_call
         let options = options.unwrap_or_else(|| self.default_call_options());
         // ret_offset, ret_size, decode = plan_return_buffer(returns)
         let plan = self.plan_return_buffer(input, options.zero, return_tys, return_buffer);

@@ -1,0 +1,51 @@
+; === ROOT/tests/ui/codegen/run-call/assembly/multi_return_scratch_word_successor.sol:C ===
+@module C
+@types
+  struct0: {i256, i256}
+
+; function g(uint256 v) internal pure returns (uint256 a, uint256 b)
+fn @g(arg0: i256) -> struct0 [pure] {
+  bb0:
+    mstore 32, 7 !metadata(memory=scratch)
+    v0 = eq arg0, 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb2
+    v1 = insert_value struct0, undef struct0, 0, arg0
+    v2 = insert_value struct0, v1, 1, 0
+    ret v2
+  bb1:                                            ; preds = bb0
+    icall revert_if<empty>, true
+    invalid
+}
+
+; function f(uint256 v) external pure returns (uint256 a, uint256 s) [selector 0xb3de648b]
+fn @f(arg0: i256) -> struct0 [selector=0xb3de648b, pure, abi_params=[uint256], abi_returns=[word, word], abi_return_params=[uint256, uint256]] {
+  bb0:
+    v0 = icall @g, arg0
+    v1 = extract_value struct0, v0, 0
+    v2 = extract_value struct0, v0, 1
+    v3 = gt v1, 3
+    jumpi v3, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb1:                                            ; preds = bb0
+    v4 = mload 32 !metadata(memory=scratch)
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v5 = phi [bb1: v4], [bb2: 0]
+    v6 = insert_value struct0, undef struct0, 0, v1
+    v7 = insert_value struct0, v6, 1, v5
+    ret v7
+}
+
+; function other(uint256 v) external pure returns (uint256 a) [selector 0x369984d6]
+fn @other(arg0: i256) -> i256 [selector=0x369984d6, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = checked_add uint256, arg0, 1
+    v1 = icall @g, v0
+    v2 = extract_value struct0, v1, 0
+    v3 = extract_value struct0, v1, 1
+    ret v2
+}

@@ -323,9 +323,6 @@ impl Access {
 pub(crate) struct ModRef {
     reads: SmallVec<[Access; 4]>,
     writes: SmallVec<[Access; 4]>,
-    observes_gas: bool,
-    /// Whether the operation may observe remaining gas and then continue after it.
-    continues_after_gas: bool,
 }
 
 impl ModRef {
@@ -339,19 +336,6 @@ impl ModRef {
     #[must_use]
     pub(crate) fn writes(&self) -> &[Access] {
         &self.writes
-    }
-
-    /// Returns whether the operation observes remaining gas.
-    #[must_use]
-    pub(crate) const fn observes_gas(&self) -> bool {
-        self.observes_gas
-    }
-
-    /// Returns whether the operation may observe remaining gas on a path that continues after it.
-    /// A call whose every gas read precedes a revert observes gas but never continues after it.
-    #[must_use]
-    pub(crate) const fn continues_after_gas(&self) -> bool {
-        self.continues_after_gas
     }
 
     /// Returns whether any access reads `space`.
@@ -1380,6 +1364,8 @@ impl AliasAnalysis {
                     unreachable!()
                 };
                 match (kind, args.as_ref()) {
+                    // These revert paths encode the payload in scratch memory.
+                    (RequireKind::ShortString | RequireKind::EmptyString, _) => {}
                     (RequireKind::ErrorString, [_, value]) => {
                         read_memory(&mut effects, *value, SizeOperand::Unknown);
                         // The revert path encodes the string at the free-memory pointer.
@@ -1392,14 +1378,21 @@ impl AliasAnalysis {
                         effects.read_any(AddressSpace::Memory);
                     }
                     (RequireKind::CustomError(layout), [_, selector, values @ ..])
-                        if func.value_u256(*selector).is_none()
-                            || values.len() > MAX_SCRATCH_ERROR_WORDS
-                            || !layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) =>
+                        if func.value_u256(*selector).is_some()
+                            && values.len() <= MAX_SCRATCH_ERROR_WORDS
+                            && layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) =>
                     {
+                        // A few constant-selector words also fit in scratch memory.
+                    }
+                    (
+                        RequireKind::LongString(_)
+                        | RequireKind::ErrorString
+                        | RequireKind::CustomError(_),
+                        _,
+                    ) => {
                         // The revert path encodes the payload at the free-memory pointer.
                         effects.read(Access::Location(Location::Memory(Self::fmp_location())));
                     }
-                    _ => {}
                 }
                 if let RequireKind::CustomError(layout) = kind
                     && Self::layout_reads_storage(layout)
@@ -1488,7 +1481,7 @@ impl AliasAnalysis {
                 effects.write(Access::Location(Location::Immutable(id)));
             }
             InstKind::ExtCall { policy, input, .. } => {
-                if input.is_some() {
+                if input.is_some() || Self::needs_expanded_memory(func, kind) {
                     effects.read_any(AddressSpace::Memory);
                 }
                 effects.read_any(AddressSpace::Storage);
@@ -1502,7 +1495,11 @@ impl AliasAnalysis {
             | InstKind::CallCode { args_offset, args_size, ret_offset, ret_size, .. }
             | InstKind::StaticCall { args_offset, args_size, ret_offset, ret_size, .. }
             | InstKind::DelegateCall { args_offset, args_size, ret_offset, ret_size, .. } => {
-                read_memory(&mut effects, args_offset, SizeOperand::Value(args_size));
+                if Self::needs_expanded_memory(func, kind) {
+                    effects.read_any(AddressSpace::Memory);
+                } else {
+                    read_memory(&mut effects, args_offset, SizeOperand::Value(args_size));
+                }
                 write_memory(&mut effects, ret_offset, SizeOperand::Value(ret_size));
                 effects.read_any(AddressSpace::Storage);
                 effects.read_any(AddressSpace::Transient);
@@ -1528,14 +1525,10 @@ impl AliasAnalysis {
                 if let Some(summary) =
                     self.call_summaries.as_deref().and_then(|summaries| summaries.get(function))
                 {
-                    effects.observes_gas = summary.may_observe_gas();
-                    effects.continues_after_gas = summary.may_return_after_gas();
                     let args =
                         kind.operands().into_iter().map(resolve).collect::<SmallVec<[_; 8]>>();
                     effects.merge_call_summary(summary, func, self, &args);
                 } else {
-                    effects.observes_gas = true;
-                    effects.continues_after_gas = true;
                     effects.read_write_any(AddressSpace::ALL);
                 }
 
@@ -1554,10 +1547,13 @@ impl AliasAnalysis {
                 read_memory(&mut effects, offset, SizeOperand::Value(size));
                 effects.read_write_any(AddressSpace::SLOTS);
             }
+            // A memory operation without its own arm may touch any memory. The kinds with
+            // scratch words touch only those words.
+            _ if scratch_words == 0 && kind.effect_kind().is_memory() => {
+                effects.read_write_any([AddressSpace::Memory]);
+            }
             _ => {}
         }
-        effects.observes_gas |= kind.observes_gas();
-        effects.continues_after_gas |= kind.observes_gas();
         effects
     }
 
@@ -1579,10 +1575,8 @@ impl AliasAnalysis {
                 if let Some(summary) =
                     self.call_summaries.as_deref().and_then(|summaries| summaries.get(function))
                 {
-                    effects.observes_gas = summary.may_observe_gas();
                     effects.merge_call_summary(summary, func, self, &terminator.operands());
                 } else {
-                    effects.observes_gas = true;
                     effects.read_write_any(AddressSpace::ALL);
                 }
             }
@@ -1596,6 +1590,25 @@ impl AliasAnalysis {
             | Terminator::SelfDestruct { .. } => {}
         }
         effects
+    }
+
+    /// Whether `kind` is a call whose `gas` operand withholds a reserve from the gas left, as a
+    /// call that forwards the gas left does before EIP-150.
+    ///
+    /// Such a call pays its own memory expansion out of the few gas the reserve leaves, so it
+    /// depends on the memory size every earlier write and fill reached, the way `msize` does.
+    #[must_use]
+    pub(crate) fn needs_expanded_memory(func: &Function, kind: &InstKind) -> bool {
+        let gas = match *kind {
+            InstKind::ExtCall { gas: Some(gas), .. }
+            | InstKind::Call { gas, .. }
+            | InstKind::CallCode { gas, .. }
+            | InstKind::StaticCall { gas, .. }
+            | InstKind::DelegateCall { gas, .. } => gas,
+            _ => return false,
+        };
+        matches!(func.value_inst_kind(gas), Some(&InstKind::Sub(left, _))
+            if matches!(func.value_inst_kind(left), Some(InstKind::Gas)))
     }
 
     /// Returns the canonical free-memory-pointer word location.
@@ -2647,7 +2660,7 @@ impl AliasAnalysis {
             InstKind::PtrToInt(value, 256) | InstKind::IntToPtr(value) => {
                 Self::lower_bound(func, *value, depth + 1, trusted)
             }
-            InstKind::InternalFrameAddr(offset) => EvmMemoryLayout::HEAP_START.checked_add(*offset),
+            InstKind::InternalFrameAddr(offset) => Some(Self::frame_lower_bound(*offset)),
             InstKind::Add(first, second) => {
                 // Adding to a lower bound alone does not prove that the actual sum cannot wrap.
                 func.value_u64(*second)

@@ -85,21 +85,21 @@ fn @arrayChoice(arg0: i1) -> struct2 [selector=0xce7c4148, pure, abi_params=[boo
 fn @sliceChoice(arg0: i1) -> struct2 [selector=0xdc4067fd, view, abi_params=[bool], abi_returns=[word, word<int16>], abi_return_params=[uint256, int16]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = alloc 64
-    mstore v2, 2
-    v3 = ptradd v2, 32
-    mstore v3, 0x708000000000000000000000000000000000000000000000000000000000000
-    v4 = alloc 64
-    mstore v4, 2
-    v5 = ptradd v4, 32
-    mstore v5, 0x90a000000000000000000000000000000000000000000000000000000000000
-    v6 = zext i1 arg0 to i256
-    v7 = abi_encode [word<bool>, memory_bytes, memory_bytes], scratch, selector 0xe745f2b200000000000000000000000000000000000000000000000000000000, args v6, v2, v4
-    v8 = extract_value slice<memory>, v7, 0
-    v9 = extract_value slice<memory>, v7, 1
+    v1 = alloc 64
+    mstore v1, 2
+    v2 = ptradd v1, 32
+    mstore v2, 0x708000000000000000000000000000000000000000000000000000000000000
+    v3 = alloc 64
+    mstore v3, 2
+    v4 = ptradd v3, 32
+    mstore v4, 0x90a000000000000000000000000000000000000000000000000000000000000
+    v5 = zext i1 arg0 to i256
+    v6 = abi_encode [word<bool>, memory_bytes, memory_bytes], scratch, selector 0xe745f2b200000000000000000000000000000000000000000000000000000000, args v5, v1, v3
+    v7 = extract_value slice<memory>, v6, 0
+    v8 = extract_value slice<memory>, v6, 1
+    v9 = gas
     v10 = zext i160 v0 to i256
-    v11 = staticcall v1, v10, v8, v9, 0, 64
+    v11 = staticcall v9, v10, v7, v8, 0, 64
     jumpi v11, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

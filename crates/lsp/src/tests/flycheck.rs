@@ -14,6 +14,9 @@ use solar_interface::{
 use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
+use crate::{formatter::tests::write_executable, workspace::index_policy::IndexingCancellation};
+
 const FIXTURE: &str = r#"
 //- /foundry.toml
 [profile.default]
@@ -39,6 +42,26 @@ async fn default_forge_flycheck_uses_selected_profile() {
     let [flycheck] = state.config.flychecks_for_path(&source).try_into().unwrap();
     assert_eq!(flycheck.command, forge);
     assert_eq!(flycheck.args, ["lint", "--json", "--profile", "custom"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn forge_lint_probe_runs_during_discovery() {
+    let project = TestProject::from_fixture(FIXTURE);
+    let forge = write_executable(&project, "/fake-forge", "#!/bin/sh\nprintf x >> \"$0.probes\"\n");
+    let mut state = GlobalState::new(ClientSocket::new_closed())
+        .with_launch_config(LaunchConfig::default().with_default_forge_path(&forge));
+    state.on_initialize(project.initialize_params()).await.unwrap();
+
+    // Discovery runs on a blocking worker; applying its result runs on the main loop and must
+    // not run `forge` again.
+    let discovery = state.config.discover_workspaces(&IndexingCancellation::default()).unwrap();
+    assert_eq!(project.read_file("/fake-forge.probes"), "x");
+    let _ = Arc::make_mut(&mut state.config).apply_workspace_discovery(discovery);
+    assert_eq!(project.read_file("/fake-forge.probes"), "x");
+    let source = project.path("/src/Test.sol");
+    let [flycheck] = state.config.flychecks_for_path(&source).try_into().unwrap();
+    assert_eq!(flycheck.command, forge);
 }
 
 #[tokio::test(flavor = "current_thread")]

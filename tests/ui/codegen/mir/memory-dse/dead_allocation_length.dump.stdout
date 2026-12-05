@@ -92,7 +92,6 @@ fn @relay() {
     v23 = calldataload v22
     v24 = add v22, 32
     v0: i256 = address
-    v1 = gas
     v68 = heap_floor !metadata(alloc_ptr)
     v32 = add v68, 32
     mstore v32, 0x624fbfdc00000000000000000000000000000000000000000000000000000000
@@ -119,7 +118,8 @@ fn @relay() {
     mstore 64, v70 !metadata(memory=scratch)
     mstore v69, v45
     v63 = add v69, 32
-    v9 = call v1, v0, 0, v63, v45, 0, 0
+    v7 = gas
+    v9 = call v7, v0, 0, v63, v45, 0, 0
     v10 = returndatasize
     v11 = add v10, 31
     v12 = and v11, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
@@ -165,15 +165,15 @@ fn @decode_calldata_slice() -> i256 {
 fn @fallback.body(arg0: i256, arg1: i256) {
   bb0:
     v0: i256 = address
-    v1 = gas
-    v5 = lt arg1, 4
-    jumpi v5, bb3, bb4
+    v4 = lt arg1, 4
+    jumpi v4, bb3, bb4
   bb4:                                            ; preds = bb0
-    v8 = sub arg1, 4
+    v7 = sub arg1, 4
     v39 = add arg0, 4
     v45 = heap_floor !metadata(alloc_ptr)
-    calldatacopy v45, v39, v8
-    v25 = delegatecall v1, v0, v45, v8, 0, 0
+    calldatacopy v45, v39, v7
+    v23 = gas
+    v25 = delegatecall v23, v0, v45, v7, 0, 0
     v26 = returndatasize
     v46 = heap_floor !metadata(alloc_ptr)
     v41 = add v46, 32

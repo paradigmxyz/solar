@@ -42,13 +42,7 @@ pub(crate) fn emit_call(
         }
     };
     // gas = explicit | gas() | sub(gas(), pre_tangerine_reserve)
-    let gas = gas.unwrap_or_else(|| {
-        if evm.can_overcharge_gas_for_call() {
-            builder.gas()
-        } else {
-            super::pre_tangerine_call_gas(builder, value.is_some(), true)
-        }
-    });
+    let gas = gas.unwrap_or_else(|| super::forwarded_call_gas(builder, evm, value.is_some(), true));
     let (input_offset, input_size) = input.unwrap_or_else(|| {
         let zero = *zero.get_or_insert_with(|| builder.imm(0));
         (zero, zero)

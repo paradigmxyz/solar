@@ -48,8 +48,8 @@ fn @directOne() -> struct0 [selector=0x6aec8241, abi_params=[], abi_returns=[wor
     revert_returndata
   bb2:                                            ; preds = bb0
     v4 = mload 64 !metadata(memory=scratch)
-    v5 = gas
     mstore 0, 0x26121ff0 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
     v7 = staticcall v5, v6, 28, 4, 0, 32
     jumpi v7, bb4, bb3
@@ -86,10 +86,10 @@ fn @pointerOne() -> struct0 [selector=0xc114b656, abi_params=[], abi_returns=[wo
     v8 = and v6, 0xffffffff
     v9 = shl v8, 224
     v10 = shr v6, 32
-    v11 = gas
-    v12 = shr v9, 224
-    mstore 0, v12 !metadata(memory=scratch)
-    v13 = staticcall v11, v10, 28, 4, 0, 32
+    v11 = shr v9, 224
+    mstore 0, v11 !metadata(memory=scratch)
+    v12 = gas
+    v13 = staticcall v12, v10, 28, 4, 0, 32
     jumpi v13, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -118,8 +118,8 @@ fn @directTwo() -> struct1 [selector=0x5ffbc6a1, abi_params=[], abi_returns=[wor
     revert_returndata
   bb2:                                            ; preds = bb0
     v4 = mload 64 !metadata(memory=scratch)
-    v5 = gas
     mstore 0, 0x26121ff0 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
     v7 = staticcall v5, v6, 28, 4, 0, 64
     jumpi v7, bb4, bb3
@@ -162,10 +162,10 @@ fn @pointerTwo() -> struct1 [selector=0x48c1a795, abi_params=[], abi_returns=[wo
     v8 = and v6, 0xffffffff
     v9 = shl v8, 224
     v10 = shr v6, 32
-    v11 = gas
-    v12 = shr v9, 224
-    mstore 0, v12 !metadata(memory=scratch)
-    v13 = staticcall v11, v10, 28, 4, 0, 64
+    v11 = shr v9, 224
+    mstore 0, v11 !metadata(memory=scratch)
+    v12 = gas
+    v13 = staticcall v12, v10, 28, 4, 0, 64
     jumpi v13, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -195,8 +195,8 @@ fn @directShort() -> struct0 [selector=0x4a8b977e, abi_params=[], abi_returns=[w
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x26121ff0 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 64
     jumpi v6, bb4, bb3
@@ -235,10 +235,10 @@ fn @pointerShort() -> struct0 [selector=0xc6a7045a, abi_params=[], abi_returns=[
     v7 = and v6, 0xffffffff
     v8 = shl v7, 224
     v9 = shr v6, 32
-    v10 = gas
-    v11 = shr v8, 224
-    mstore 0, v11 !metadata(memory=scratch)
-    v12 = staticcall v10, v9, 28, 4, 0, 64
+    v10 = shr v8, 224
+    mstore 0, v10 !metadata(memory=scratch)
+    v11 = gas
+    v12 = staticcall v11, v9, 28, 4, 0, 64
     jumpi v12, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -265,8 +265,8 @@ fn @directInvalidBool() -> i1 [selector=0x78cd2593, abi_params=[], abi_returns=[
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x26121ff0 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 32
     jumpi v6, bb4, bb3
@@ -301,10 +301,10 @@ fn @pointerInvalidBool() -> i1 [selector=0xa0f03ea6, abi_params=[], abi_returns=
     v7 = and v6, 0xffffffff
     v8 = shl v7, 224
     v9 = shr v6, 32
-    v10 = gas
-    v11 = shr v8, 224
-    mstore 0, v11 !metadata(memory=scratch)
-    v12 = staticcall v10, v9, 28, 4, 0, 32
+    v10 = shr v8, 224
+    mstore 0, v10 !metadata(memory=scratch)
+    v11 = gas
+    v12 = staticcall v11, v9, 28, 4, 0, 32
     jumpi v12, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
