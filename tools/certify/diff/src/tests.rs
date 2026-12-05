@@ -5,6 +5,7 @@
 //! - `DIFF_SOLC`: the pinned solc;
 //! - `DIFF_SOLAR`: solar;
 //! - `DIFF_LAKE`: lake.
+//! - `DIFF_SOLC_SHA256` (optional): a native solc digest for development checks.
 
 use super::*;
 use std::time::SystemTime;
@@ -51,6 +52,9 @@ fn opts(name: &str, extra: &[String]) -> Opts {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Ok(sha) = std::env::var("DIFF_SOLC_SHA256") {
+        a.extend(["--solc-sha256".into(), sha]);
+    }
     a.extend(extra.iter().cloned());
     parse(&a).0
 }
@@ -77,9 +81,14 @@ fn baseline_agrees() {
 #[test]
 fn solar_sub_for_add_is_refused() {
     let o = opts("sub", &[]);
-    let solar =
-        compile::solar(&o.solar, &counter().canonicalize().unwrap(), "Counter", &o.solar_options)
-            .expect("solar compiles the counter");
+    let solar = compile::solar(
+        &o.solar,
+        &counter().canonicalize().unwrap(),
+        "Counter",
+        &o.solar_options,
+        None,
+    )
+    .expect("solar compiles the counter");
     let runtime = hex(&solar.runtime);
     // inc's checked addition: SLOAD, PUSH1 4, CALLDATALOAD, DUP2, ADD, SWAP1, DUP2.
     let mutated = runtime.replacen("81019081", "81039081", 1);
@@ -407,7 +416,7 @@ fn importer_refuses_empty_output() {
 }
 
 fn one_call() -> Vec<Call> {
-    vec![Call { data: vec![], value: U256::ZERO, storage: vec![] }]
+    vec![Call { caller: crate::evm::CALLER, data: vec![], value: U256::ZERO, storage: vec![] }]
 }
 
 const RUN_OUT: &str =

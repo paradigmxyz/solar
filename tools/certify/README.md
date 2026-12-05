@@ -12,8 +12,8 @@ scripts/certify tools/certify/examples/counter.sol
 
 All Lean lives in [paradigmxyz/solidity-lean](https://github.com/paradigmxyz/solidity-lean)
 (EvmYul, SolidCore, SolarTV, Loom, Verify, Certify and the generated per-contract `Certified/`).
-This repository holds no `.lean` files of its own for certification: [solidity-lean.rev](solidity-lean.rev)
-pins the solidity-lean commit the generated proofs are checked against, and the driver checks it
+The certification semantics and proofs live there. [solidity-lean.rev](solidity-lean.rev)
+pins the commit the generated proofs are checked against, and the driver checks it
 out in `target/certify/solidity-lean` (or uses `SOLIDITY_LEAN_DIR`, which must be at that
 commit). The audits of a run (the checker of the published statement, the kernel replay of its
 closure and the module-wide axiom guard) are that checkout's `lake exe certify` (its

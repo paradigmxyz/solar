@@ -2,20 +2,20 @@
 
 A certificate says solar's bytes behave like SolidCore's reading of solc's AST. This harness checks
 that reading against the compilers and a real EVM, call by call: a contract whose source
-semantics disagree with solc fails this harness. The harness is standalone and not wired into
-certification.
+semantics disagree with solc fails this harness. It can run standalone or as a precheck through
+[`solar-certify run --diff-tool`](../../../crates/certify/README.md#macos-and-linux).
 
 `check` runs every generated valid call of one contract through three legs and requires them to
 agree byte for byte: success or failure, return or revert data, logs, and the callee's storage
 after the call.
 
-1. **solc on an EVM.** The pinned solc (checked by SHA-256 against
+1. **solc on EVM2.** The pinned solc (checked by SHA-256 against
    `scripts/refinement/gen.sh` in the solidity-lean checkout) compiles the source with its default
-   pipeline at `--evm-version osaka`. Its constructor runs on revm, the EVM forge runs, and the
+   pipeline at `--evm-version osaka`. Its constructor runs on EVM2 and the
    runtime code it returns runs each call.
-2. **solar on an EVM.** solar's runtime bytecode, compiled with the certify driver's options
+2. **solar on EVM2.** solar's runtime bytecode, compiled with the certify driver's options
    (`-Ogas --evm-version osaka` by default) or given with `--solar-runtime` (the bytes a
-   certificate binds), runs each call on revm.
+   certificate binds), runs each call on EVM2.
 3. **SolidCore.** solidity-lean's front end (`scripts/solc_ast_to_lean_source.py` with the pinned
    solc) imports the source. Lean evaluates the source side of the published statement on each
    call, observed by `Source.observe`:
@@ -65,7 +65,7 @@ Exit status:
 | 2 | the harness could not run (wrong solc, a compiler or Lean failing) |
 | 3 | incomplete: the front end refuses the contract, or a function has no compared call (a dynamic parameter the generator does not build) |
 
-Only status 0 may let a certification record be written.
+When requested by the driver, only status 0 plus agreement for the exact inputs lets the run proceed.
 
 `corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
 contract) and writes one report per row and `summary.tsv`. Only empty lines and lines starting with
@@ -90,8 +90,9 @@ match on every importer field, and the importer prints the same Lean from each. 
 between the two front ends diverges, including only one compiler or importer accepting the source.
 Both refusing is incomplete. The command exits as `corpus` does.
 
-The refusing controls are Rust tests (`src/tests.rs`, `cargo test --locked`). They need
-`DIFF_LEAN_DIR`, `DIFF_SOLC`, `DIFF_SOLAR` and `DIFF_LAKE`, and fail without them. The
+The refusing controls are Rust tests (`src/tests.rs`, `cargo nextest run --locked -j1`). They need
+`DIFF_LEAN_DIR`, `DIFF_SOLC`, `DIFF_SOLAR` and `DIFF_LAKE`, and fail without them.
+Set `DIFF_SOLC_SHA256` to run them against an explicitly fingerprinted native solc. The
 unedited counter must agree, and each edit must be caught:
 - a `SUB` for the `ADD` in solar's bytes;
 - SolidCore reading the counter with unchecked arithmetic (`controls/counter_unchecked.sol`);
@@ -101,10 +102,14 @@ A fifth test checks that a run writes nothing under `--lean-dir`. The harness wr
 `--work` and `--out`, and needs no network.
 
 ```sh
-cargo build --release --manifest-path tools/certify/diff/Cargo.toml
+cargo build --release --locked -j1 --manifest-path tools/certify/diff/Cargo.toml
 tools/certify/diff/target/release/solar-certify-diff check --source tools/certify/examples/counter.sol \
   --contract Counter --lean-dir LEAN_DIR --solc SOLC --solar SOLAR --lake LAKE --out report.json
 ```
 
 `LEAN_DIR` is a solidity-lean checkout at `tools/certify/solidity-lean.rev`, with
 `SolidCore.Refinement.Statement` and `SolidCore.Refinement.Generic.StageFrom` built.
+
+Both compiled legs use the same pinned EVM2 revision as the workspace. The Lean leg runs natively on
+macOS and Linux. Peak RSS is recorded on Linux when GNU `time` is available. On macOS, pass
+`--solc-sha256 DIGEST` to check the chosen native solc binary explicitly.
