@@ -146,15 +146,17 @@ fn @write() {
 fn @staticTouch() {
   bb0:
     v0: i256 = address
-    v1 = gas
     v19 = heap_floor !metadata(alloc_ptr)
+    v20 = add v19, 128 !metadata(alloc_ptr)
+    mstore 64, v20 !metadata(memory=scratch)
     v16 = add v19, 32
     mstore v16, 0x7cb6ded300000000000000000000000000000000000000000000000000000000
     v18 = add v19, 36
     mstore v18, 1
     v14 = add v18, 32
     mstore v14, 9
-    v7 = staticcall v1, v0, v16, 68, 0, 0
+    v5 = gas
+    v7 = staticcall v5, v0, v16, 68, 0, 0
     v9 = zext i1 v7 to i256
     mstore 0, v9 !metadata(memory=scratch)
     returndata 0, 32

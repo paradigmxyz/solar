@@ -91,9 +91,9 @@ the proxy, registers an encryption key with a proof signed by public test key 1,
 TIP-20, TIP-403, address registry, and storage credits contracts; the last two answer the portal's
 virtual-address check and its checkpoint budget calls with no effect, so the first deposit also
 writes the portal's first deposit checkpoint. `fixtures/runtime/Zones.json` pins the helpers'
-creation bytecode from solc 0.8.37, including source hash and compiler settings, so gas uses
+creation bytecode from solc 0.8.39, including source hash and compiler settings, so gas uses
 identical mocks even without a live reference compiler. Rebuild it with Standard JSON using
-`RuntimeFixtures.sol`, the saved `settings`, and solc 0.8.37; the bytecode objects must match
+`RuntimeFixtures.sol`, the saved `settings`, and solc 0.8.39; the bytecode objects must match
 `creation_bytecode`.
 The sender starts with 100 million token units and approves the proxy; each deposit transfers
 10 million units with zero deposit fee. Each call is a separate transaction with cold access state.
@@ -220,8 +220,8 @@ In CI, PRs pass the exact-base result as `--reference-results`, so solc runs onl
 revision. Slang is pinned to prerelease d95c1150 (2026-10-29) and runs only on pushes to main, never
 in PR jobs, even ones that rebuild a missing baseline; its columns appear when the downloaded main
 artifact has matching results. Oksolc runs on main, PRs, and manual runs; PRs add `--oksolc` to
-`--reference-results` so they include oksolc before a main baseline has it. CI builds oksolc v0.2.4,
-revision `4c94a99257342477ef58cc6fd418cc964c70d3c5`, with Zig 0.17.0, ReleaseFast, for the baseline
+`--reference-results` so they include oksolc before a main baseline has it. CI builds oksolc v0.2.5,
+revision `0aa53b84a707ae95946d84b5a3a2f469b1ef8f11`, with Zig 0.17.1, ReleaseFast, for the baseline
 CPU so the cached binary runs on any runner of that architecture. The upstream build disables the
 browser UI by default, so it needs no source patch, TypeScript, or Bun. The cache key covers
 revision, Zig version, OS, architecture, and build settings; a hit skips the shallow checkout and

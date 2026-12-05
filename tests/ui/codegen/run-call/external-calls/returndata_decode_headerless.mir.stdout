@@ -87,9 +87,9 @@ fn @directBytes() -> struct0 [selector=0x107e820f, abi_params=[], abi_returns=[w
     revert_returndata
   bb2:                                            ; preds = bb0
     v4 = mload 64 !metadata(memory=scratch)
-    v5 = gas
     mstore 0, 0xee98e81 !metadata(memory=scratch)
     mstore 32, 33 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
     v7 = staticcall v5, v6, 28, 36, 0, 0
     jumpi v7, bb4, bb3
@@ -141,11 +141,11 @@ fn @pointerBytes() -> struct0 [selector=0x8b818339, abi_params=[], abi_returns=[
     v8 = and v6, 0xffffffff
     v9 = shl v8, 224
     v10 = shr v6, 32
-    v11 = gas
-    v12 = shr v9, 224
-    mstore 0, v12 !metadata(memory=scratch)
+    v11 = shr v9, 224
+    mstore 0, v11 !metadata(memory=scratch)
     mstore 32, 33 !metadata(memory=scratch)
-    v13 = staticcall v11, v10, 28, 36, 0, 0
+    v12 = gas
+    v13 = staticcall v12, v10, 28, 36, 0, 0
     jumpi v13, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -189,9 +189,9 @@ fn @tryBytes() -> struct0 [selector=0x73203734, abi_params=[], abi_returns=[word
     revert_returndata
   bb2:                                            ; preds = bb0
     v4 = mload 64 !metadata(memory=scratch)
-    v5 = gas
     mstore 0, 0xee98e81 !metadata(memory=scratch)
     mstore 32, 33 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
     v7 = staticcall v5, v6, 28, 36, 0, 0
     jumpi v7, bb3, bb4
@@ -245,9 +245,9 @@ fn @directEmpty() -> struct1 [selector=0x69aae4eb, abi_params=[], abi_returns=[w
     revert_returndata
   bb2:                                            ; preds = bb0
     v4 = mload 64 !metadata(memory=scratch)
-    v5 = gas
     mstore 0, 0xee98e81 !metadata(memory=scratch)
     mstore 32, 0 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
     v7 = staticcall v5, v6, 28, 36, 0, 0
     jumpi v7, bb4, bb3
@@ -281,8 +281,8 @@ fn @directMixed() -> struct1 [selector=0xf96b16c5, abi_params=[], abi_returns=[w
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x354df1f9 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3
@@ -320,9 +320,9 @@ fn @directUnaligned() -> struct3 [selector=0x3e1991d6, abi_params=[], abi_return
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0xee98e81 !metadata(memory=scratch)
     mstore 32, 1 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 36, 0, 0
     jumpi v6, bb4, bb3
@@ -364,9 +364,9 @@ fn @directTruncated() -> ptr<memory> [selector=0xb9234a39, abi_params=[], abi_re
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0xee98e81 !metadata(memory=scratch)
     mstore 32, 1 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 36, 0, 0
     jumpi v6, bb4, bb3

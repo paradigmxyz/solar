@@ -30,8 +30,8 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
     v6 = zext i160 v2 to i256
     v7 = icall @_cloneDeterministic, v6, v4, 1
     v8 = trunc i256 v7 to i160
-    v9 = gas
     mstore 0, 0x5c36b186 !metadata(memory=scratch)
+    v9 = gas
     v10 = zext i160 v8 to i256
     v11 = staticcall v9, v10, 28, 4, 0, 32
     jumpi v11, bb4, bb3

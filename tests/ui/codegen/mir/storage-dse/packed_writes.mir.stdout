@@ -24,9 +24,9 @@ fn @fill(arg0: i256) -> i256 [selector=0x3fda5389, abi_params=[uint256], abi_ret
     v12 = or v11, 0x10000000000000000000000000000000000
     sstore v0, v12 !metadata(storage=symbolic(v0))
     v13 = address
-    v14 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v14 = gas
     v15 = zext i160 v13 to i256
     v16 = staticcall v14, v15, 28, 36, 0, 32
     jumpi v16, bb2, bb1
@@ -49,9 +49,9 @@ fn @callBetween(arg0: i256) -> i256 [selector=0x9fe538de, abi_params=[uint256], 
     v3 = or v2, 1
     sstore v0, v3 !metadata(storage=symbolic(v0))
     v4 = address
-    v5 = gas
     mstore 0, 0x7861d269 !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v4 to i256
     v7 = staticcall v5, v6, 28, 36, 0, 32
     jumpi v7, bb2, bb1
@@ -75,9 +75,9 @@ fn @callBetween(arg0: i256) -> i256 [selector=0x9fe538de, abi_params=[uint256], 
     v20 = or v19, 0x10000000000000000000000000000000000
     sstore v0, v20 !metadata(storage=symbolic(v0))
     v21 = address
-    v22 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v22 = gas
     v23 = zext i160 v21 to i256
     v24 = staticcall v22, v23, 28, 36, 0, 32
     jumpi v24, bb4, bb3
@@ -109,9 +109,9 @@ fn @twoSlots(arg0: i256, arg1: i256) -> struct0 [selector=0x6eff5374, abi_params
     v10 = or v9, 0x70000
     sstore v0, v10 !metadata(storage=symbolic(v0))
     v11 = address
-    v12 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v12 = gas
     v13 = zext i160 v11 to i256
     v14 = staticcall v12, v13, 28, 36, 0, 32
     jumpi v14, bb2, bb1
@@ -123,9 +123,9 @@ fn @twoSlots(arg0: i256, arg1: i256) -> struct0 [selector=0x6eff5374, abi_params
     icall revert_if<tuple_data_too_short>, v16
     v17 = mload 0 !metadata(memory=scratch)
     v18 = address
-    v19 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, arg1 !metadata(memory=scratch)
+    v19 = gas
     v20 = zext i160 v18 to i256
     v21 = staticcall v19, v20, 28, 36, 0, 32
     jumpi v21, bb4, bb3
@@ -173,9 +173,9 @@ fn @guarded(arg0: i256, arg1: i1) -> i256 [selector=0x74749eae, abi_params=[uint
     v16 = or v15, 0x10000000000000000000000000000000000
     sstore v0, v16 !metadata(storage=symbolic(v0))
     v17 = address
-    v18 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v18 = gas
     v19 = zext i160 v17 to i256
     v20 = staticcall v18, v19, 28, 36, 0, 32
     jumpi v20, bb5, bb4

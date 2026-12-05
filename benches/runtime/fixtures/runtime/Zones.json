@@ -1,5 +1,5 @@
 {
-  "compiler": "solc 0.8.37+commit.f401782d",
+  "compiler": "solc 0.8.39+commit.ce47f2c8",
   "source_sha256": "2adc6270275abe243c3760bd4ce0b7c6269c26b62670674093fa9a4ae3b6def9",
   "settings": {
     "optimizer": {

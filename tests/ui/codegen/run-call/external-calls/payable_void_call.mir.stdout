@@ -38,22 +38,22 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
     v4 = address
     v5 = zext i160 v4 to i256
     log 0, 0, 0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925, v5, 0xbeef, 7
-    v6 = gas
-    v7 = abi_encode [word<uint160>, word], scratch, selector 0x95ea7b300000000000000000000000000000000000000000000000000000000, args 0xbeef, 7
-    v8 = extract_value slice<memory>, v7, 0
-    v9 = extract_value slice<memory>, v7, 1
-    v10 = zext i160 v2 to i256
-    v11 = extcodesize v10
-    v12 = eq v11, 0
-    icall revert_if<target_contract_has_no_code>, v12
+    v6 = abi_encode [word<uint160>, word], scratch, selector 0x95ea7b300000000000000000000000000000000000000000000000000000000, args 0xbeef, 7
+    v7 = extract_value slice<memory>, v6, 0
+    v8 = extract_value slice<memory>, v6, 1
+    v9 = zext i160 v2 to i256
+    v10 = extcodesize v9
+    v11 = eq v10, 0
+    icall revert_if<target_contract_has_no_code>, v11
+    v12 = gas
     v13 = zext i160 v2 to i256
-    v14 = call v6, v13, 0, v8, v9, 0, 0
+    v14 = call v12, v13, 0, v7, v8, 0, 0
     jumpi v14, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
   bb4:                                            ; preds = bb2
-    v15 = gas
     mstore 0, 0xe582dd31 !metadata(memory=scratch)
+    v15 = gas
     v16 = zext i160 v2 to i256
     v17 = staticcall v15, v16, 28, 4, 0, 32
     jumpi v17, bb6, bb5

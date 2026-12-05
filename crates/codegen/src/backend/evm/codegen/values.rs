@@ -3,6 +3,7 @@
 use super::{
     EvmCodegen, Function, InstId, InstKind, SmallVec, U256, Value, ValueId, index_vec, op,
 };
+use crate::mir::EffectKind;
 
 impl<'gcx> EvmCodegen<'gcx> {
     /// Emits the gas left minus `reserve`, for a call's gas operand.
@@ -36,7 +37,8 @@ pub(super) struct LateGasRead {
 }
 
 /// Finds the gas operands of calls that are a `gas` read, possibly minus a constant reserve,
-/// computed in the call's block and read only by the call.
+/// computed in the call's block with only pure instructions before the call, and read only by the
+/// call.
 pub(super) fn late_gas_reads(func: &Function) -> Vec<LateGasRead> {
     let mut use_counts = index_vec![0u32; func.num_values()];
     for block in &func.blocks {
@@ -50,7 +52,7 @@ pub(super) fn late_gas_reads(func: &Function) -> Vec<LateGasRead> {
 
     let mut reads = Vec::new();
     for block in &func.blocks {
-        for &inst_id in &block.instructions {
+        for (idx, &inst_id) in block.instructions.iter().enumerate() {
             let (InstKind::Call { gas, .. }
             | InstKind::CallCode { gas, .. }
             | InstKind::StaticCall { gas, .. }
@@ -73,7 +75,14 @@ pub(super) fn late_gas_reads(func: &Function) -> Vec<LateGasRead> {
                 }
                 _ => continue,
             };
-            if insts.iter().all(|inst| block.instructions.contains(inst)) {
+            // Only pure instructions may lie between the read and the call, so reading at the
+            // call skips no other call, store, or environment read. The read itself is not pure.
+            if block.instructions[..idx]
+                .iter()
+                .rev()
+                .find(|&&inst| func.inst(inst).kind.effect_kind() != EffectKind::Pure)
+                == Some(&insts[0])
+            {
                 reads.push(LateGasRead { gas, insts });
             }
         }

@@ -125,9 +125,9 @@ fn @exercise() -> struct0 [selector=0xd32cb0fe, abi_params=[], abi_returns=[word
     v64 = mload v63
     v65 = and v64, 0xffff000000000000000000000000000000000000000000000000000000000000
     v66 = address
-    v67 = gas
     mstore 0, 0xa8775ceb !metadata(memory=scratch)
     mstore 32, 0x500000000000000000000000000000000000000000000000000000000000000 !metadata(memory=scratch)
+    v67 = gas
     v68 = zext i160 v66 to i256
     v69 = staticcall v67, v68, 28, 36, 0, 32
     jumpi v69, bb7, bb6
