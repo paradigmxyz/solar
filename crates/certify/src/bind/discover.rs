@@ -203,10 +203,18 @@ fn patches(checkout: &Path, base: &Base) -> Result<Vec<AllowedPatch>> {
         .collect()
 }
 
+/// The directory the inventory `out` is written in: the current one for a bare file name.
+pub fn out_dir(out: &Path) -> PathBuf {
+    match out.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
 /// Compiles every job once and writes the inventory the exports imply.
 pub fn discover(opts: &Options, compile: &dyn Compile, lean: &dyn PairLean) -> Result<Discovered> {
     let specs = read_jobs(&opts.jobs)?;
-    let out_dir = opts.out.parent().map(Path::to_path_buf).unwrap_or_default();
+    let out_dir = out_dir(&opts.out);
     let (Ok(out_dir), Ok(base)) = (out_dir.canonicalize(), opts.base.canonicalize()) else {
         return Err(Error::refused("the inventory's directory and the base must exist"));
     };

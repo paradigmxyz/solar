@@ -1737,3 +1737,22 @@ unreadable checker: wrong-checker-binary refused false
 "#]]
     );
 }
+
+/// The inventory's directory is the current one for a bare file name, as `--out inv.json`
+/// gives, and the named directory otherwise.
+#[test]
+fn an_inventory_named_bare_is_written_in_the_current_directory() {
+    let dirs: Vec<String> = ["inv.json", "./inv.json", "dir/inv.json", "/abs/inv.json"]
+        .iter()
+        .map(|o| format!("{o}: {}", discover::out_dir(Path::new(o)).display()))
+        .collect();
+    assert_data_eq!(
+        dirs.join("\n"),
+        str![[r#"
+inv.json: .
+./inv.json: .
+dir/inv.json: dir
+/abs/inv.json: /abs
+"#]]
+    );
+}
