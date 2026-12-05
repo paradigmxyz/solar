@@ -7,7 +7,6 @@
 ; backend-alloc 3 0 static 0x80
 ; backend-entry 3 0x4c0
 ; backend-frames 3 0x4c0
-; backend-entry 4 0x2460
 ; backend-frames 4 0x2460
 
 ; runtime dispatch entry
