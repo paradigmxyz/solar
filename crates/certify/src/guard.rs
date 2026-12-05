@@ -226,16 +226,23 @@ pub struct Control {
     pub expected: String,
     /// The classes Lean's report gave the refused theorems, or none when it wrote no report.
     pub got: Option<Vec<String>>,
+    /// Why the mutant's evidence was not taken: a build stopped by anything but its proof
+    /// failing to check, such as a request that changed or a step that refused to start. A
+    /// control with one fails, whatever a report says.
+    pub error: Option<String>,
 }
 
 impl Control {
     /// Whether Lean refused the mutant with the expected class.
     pub fn passed(&self) -> bool {
-        self.got.as_ref().is_some_and(|g| g.contains(&self.expected))
+        self.error.is_none() && self.got.as_ref().is_some_and(|g| g.contains(&self.expected))
     }
 
     /// The line the run records.
     pub fn line(&self) -> String {
+        if let Some(e) = &self.error {
+            return format!("negative {}: not credited (expected {}): {e}", self.id, self.expected);
+        }
         match &self.got {
             Some(_) if self.passed() => {
                 format!("negative {}: refused as {}", self.id, self.expected)
@@ -318,8 +325,10 @@ pub fn write_mutants(
     Ok(mutants)
 }
 
-/// Runs each mutant through Lean (its modules, then their builds, whose failure is expected) and
-/// reads the classes from the report it names.
+/// Runs each mutant through Lean (its modules, then their builds, whose failure to check is
+/// expected) and reads the classes from the report it names, through the output directory its
+/// steps hold ([StepLean::read_report]). A build stopped by anything but its proof failing to
+/// check ([Error::NotChecked]) fails the control without reading a report.
 pub fn run_controls(
     lean: &mut dyn StepLean,
     mutants: &[(PathBuf, CertifyRequest)],
@@ -330,6 +339,7 @@ pub fn run_controls(
         .map(|(path, request)| {
             let negative = request.negative.clone().expect("a mutant carries its control");
             let report_path = path.parent().unwrap_or(Path::new("")).join(&request.report);
+            let mut error = None;
             let got = (|| -> Option<Vec<String>> {
                 let modules = lean.modules(path).ok()?;
                 if let Ok(list) = lake::module_list(&modules) {
@@ -338,16 +348,24 @@ pub fn run_controls(
                             "negative-{}-{module}",
                             negative.id
                         )));
-                        if lean.build(std::slice::from_ref(module)).is_err() {
-                            break;
+                        match lean.build(std::slice::from_ref(module)) {
+                            Ok(()) => {}
+                            Err(Error::NotChecked(_)) => break,
+                            Err(e) => {
+                                error = Some(e.to_string());
+                                break;
+                            }
                         }
                     }
                     lean.set_build_prefix(Vec::new());
                 }
+                if error.is_some() {
+                    return None;
+                }
                 let text = lean.read_report(&report_path).ok()?;
                 LeanReport::read(&text).ok().map(|r| refused_classes(&r))
             })();
-            Control { id: negative.id, expected: negative.expected_class, got }
+            Control { id: negative.id, expected: negative.expected_class, got, error }
         })
         .collect()
 }
@@ -370,14 +388,19 @@ mod tests {
             id: "evm-add-sub".into(),
             expected: "mismatch".into(),
             got: got.map(|g| g.iter().map(|s| s.to_string()).collect()),
+            error: None,
         };
+        let stopped =
+            Control { error: Some("the request changed".into()), ..c(Some(&["mismatch"])) };
         let lines = [
             c(Some(&["mismatch"])).line(),
             c(Some(&[])).line(),
             c(Some(&["timeout"])).line(),
             c(None).line(),
+            stopped.line(),
         ];
         assert!(c(Some(&["mismatch"])).passed() && !c(Some(&["timeout"])).passed());
+        assert!(!stopped.passed());
         assert_data_eq!(
             lines.join("\n"),
             str![[r#"
@@ -385,12 +408,81 @@ negative evm-add-sub: refused as mismatch
 negative evm-add-sub: NOT refused (expected mismatch)
 negative evm-add-sub: refused as timeout (expected mismatch)
 negative evm-add-sub: Lean wrote no report (expected mismatch)
+negative evm-add-sub: not credited (expected mismatch): the request changed
 "#]]
         );
         let mut report: LeanReport = fixture("lean_report.json");
         report.theorems[0].status = TheoremStatus::Failed;
         report.theorems[0].class = Some("mismatch".into());
         assert_eq!(refused_classes(&report), ["mismatch"]);
+    }
+
+    /// A control is credited from its report only after builds that ran and failed to check: a
+    /// build stopped by anything else, a request that changed or a step that refused to start,
+    /// fails it, whatever report there is to read.
+    #[test]
+    fn a_control_is_credited_only_after_its_builds_check() {
+        use crate::lake::ScriptedLean;
+        use solar_certify_schema::{lean::ReplayReceipt, request::Negative};
+        struct Stand(fn(&str) -> Result<()>);
+        impl Lean for Stand {
+            fn modules(&mut self, request: &Path) -> Result<LeanReport> {
+                let mut s = ScriptedLean {
+                    modules: Some(fixture::<LeanReport>("lean_report.json")),
+                    ..Default::default()
+                };
+                let mut r = s.modules(request)?;
+                r.probes.insert("modules".into(), serde_json::json!(["Certified.m.A"]));
+                Ok(r)
+            }
+            fn build(&mut self, modules: &[String]) -> Result<()> {
+                (self.0)(&modules[0])
+            }
+            fn replay(&mut self, _: &Path) -> Result<ReplayReceipt> {
+                unreachable!("a control never replays")
+            }
+            fn check_final(&mut self, _: &Path) -> Result<LeanReport> {
+                unreachable!("a control is never checked at the end")
+            }
+        }
+        impl StepLean for Stand {
+            fn set_build_prefix(&mut self, _: Vec<String>) {}
+            fn read_report(&self, _: &Path) -> Result<String> {
+                let mut r: LeanReport = fixture("lean_report.json");
+                r.theorems[0].status = TheoremStatus::Failed;
+                r.theorems[0].class = Some("mismatch".into());
+                Ok(r.write())
+            }
+        }
+        let mut request: CertifyRequest = fixture("certify_request.json");
+        request.negative =
+            Some(Negative { id: "evm-add-sub".into(), expected_class: "mismatch".into() });
+        let mutants = [(PathBuf::from("/run/certify_request.evm-add-sub.json"), request)];
+        let builds: [fn(&str) -> Result<()>; 3] = [
+            |m: &str| Err(Error::NotChecked(format!("{m} does not check (exit status 1)"))),
+            |_: &str| {
+                Err(Error::refused(
+                    "/run/certify_request.evm-add-sub.json is not the file the run wrote: its contents changed",
+                ))
+            },
+            |m: &str| {
+                Err(Error::refused(format!(
+                    "{m} was not built: its step refused to start it (exit status 125)"
+                )))
+            },
+        ];
+        let lines = builds.map(|build| {
+            let c = run_controls(&mut Stand(build), &mutants, &|_| Vec::new());
+            format!("{} {}", c[0].passed(), c[0].line())
+        });
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+true negative evm-add-sub: refused as mismatch
+false negative evm-add-sub: not credited (expected mismatch): /run/certify_request.evm-add-sub.json is not the file the run wrote: its contents changed
+false negative evm-add-sub: not credited (expected mismatch): Certified.m.A was not built: its step refused to start it (exit status 125)
+"#]]
+        );
     }
 
     /// A clean build removes the builds and the caches it names, and keeps everything else in

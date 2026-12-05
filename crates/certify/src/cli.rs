@@ -719,6 +719,10 @@ pub fn run_prepare(
                 .as_ref()
                 .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
             run_fd: Some(staging.fd()),
+            // Each build's request and the output directories its steps hold, which the build
+            // puts in front of the wrapper's `--` (LakeLean::build_invocation).
+            request: None,
+            outputs: Vec::new(),
         };
         step_prefix(&exe, &step)
     };
@@ -761,7 +765,7 @@ pub fn run_prepare(
                     outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
                 (status, outcome, proved.check_final, Some(proved.replay))
             }
-            Err(Error::Refused { message, .. }) => {
+            Err(Error::Refused { message, .. } | Error::NotChecked(message)) => {
                 let report = LeanReport {
                     module: request.module.clone(),
                     tool: "solar-certify".into(),
@@ -903,16 +907,43 @@ pub struct StepArgs {
     /// Where the step's admission goes.
     #[arg(long)]
     pub admission: Option<PathBuf>,
-    /// The inherited descriptor of the run's directory, mounted at the sandbox's run path.
+    /// The inherited descriptor of the run's directory, whose request's inputs the sandbox copies
+    /// to its run path.
     #[arg(long, requires = "rw")]
     pub run_fd: Option<i32>,
+    /// The request, below the run's directory.
+    #[arg(long, requires_all = ["run_fd", "request_sha256"])]
+    pub request: Option<PathBuf>,
+    /// The request's SHA-256.
+    #[arg(long, requires = "request")]
+    pub request_sha256: Option<String>,
+    /// A directory of the run's the step writes, as NAME=FD, FD its inherited descriptor.
+    #[arg(long, requires = "run_fd")]
+    pub output: Vec<String>,
     /// The command.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
 }
 
-/// `step`: runs the command as [`step::run`] does and exits with its status.
+/// `step`: runs the command as [`step::run`] does and exits with its status; a refusal of the
+/// wrapper's own exits with [`step::REFUSED`].
 pub fn step_command(args: &StepArgs) -> Result<i32> {
+    let refused = |e: Error| Error::Refused { message: e.to_string(), exit: step::REFUSED };
+    let request = match (&args.request, &args.request_sha256) {
+        (Some(rel), Some(hex)) => {
+            let sha256 = hex.parse().map_err(|e| refused(Error::refused(format!("step: {e}"))))?;
+            Some((rel.clone(), sha256))
+        }
+        _ => None,
+    };
+    let outputs = args
+        .output
+        .iter()
+        .map(|o| match o.split_once('=').map(|(n, fd)| (n, fd.parse())) {
+            Some((name, Ok(fd))) => Ok((name.to_string(), fd)),
+            _ => Err(refused(Error::refused(format!("step: --output {o} is not NAME=FD")))),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let step = Step {
         rw: args.rw.clone(),
         cgroup_parent: args.cgroup_parent.clone(),
@@ -920,8 +951,10 @@ pub fn step_command(args: &StepArgs) -> Result<i32> {
         unit: args.unit.clone(),
         admission: args.admission.clone(),
         run_fd: args.run_fd,
+        request,
+        outputs,
     };
-    step::run(&step, &crate::resources::Roots::system(), &args.command)
+    step::run(&step, &crate::resources::Roots::system(), &args.command).map_err(refused)
 }
 
 /// `pins`: checks the committed pins, or writes them from a solidity-lean checkout.
@@ -1208,11 +1241,15 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
 
     /// A `CERTIFY_WRAP` that logs its arguments to `log` and exits 42.
     fn logging_wrap(dir: &Path, log: &Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let wrap = dir.join("wrap");
-        std::fs::write(&wrap, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 42\n", log.display()))
+        let text = dir.join("wrap.txt");
+        std::fs::write(&text, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 42\n", log.display()))
             .unwrap();
-        std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // NOTE: copied by another process, so that no descriptor of this one, which a test
+        // forking at the same time would inherit, ever holds the script open for writing; one
+        // that did would fail its exec with ETXTBSY.
+        let copied = Command::new("install").args(["-m", "755"]).arg(&text).arg(&wrap).status();
+        assert!(copied.unwrap().success());
         wrap.display().to_string()
     }
 

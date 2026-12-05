@@ -15,7 +15,7 @@ use std::{
     hash::BuildHasher,
     io::{Read, Write},
     os::{
-        fd::{AsRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::PermissionsExt,
     },
     path::{Component, Path, PathBuf},
@@ -163,6 +163,29 @@ impl HeldDir {
         }
     }
 
+    /// Holds a copy of the descriptor `fd` this process inherited open at a directory (the step
+    /// wrapper's run directory), shown as the path it names now; refuses anything else.
+    pub fn inherited(fd: RawFd) -> Result<Self> {
+        // SAFETY: fcntl on a descriptor; a new one is owned below.
+        let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        if dup < 0 {
+            return Err(Error::refused(format!(
+                "descriptor {fd} is not open: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: dup is a descriptor this function opened and nothing else owns.
+        let dup = unsafe { OwnedFd::from_raw_fd(dup) };
+        let st =
+            fstat(&dup).map_err(|e| Error::io(format!("reading descriptor {fd}"), e.into()))?;
+        if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(Error::refused(format!("descriptor {fd} is not an open directory")));
+        }
+        let shown = std::fs::read_link(format!("/proc/self/fd/{fd}"))
+            .unwrap_or_else(|_| PathBuf::from(format!("descriptor {fd}")));
+        Self::new(dup, shown)
+    }
+
     /// Refuses unless the name the directory was opened under ([Self::shown]) still names it: the
     /// same device and inode. A process that cannot see the driver's (Lean in its sandbox) gets
     /// that name, so the driver checks it before such a process starts, after it ends and before
@@ -250,7 +273,8 @@ impl HeldDir {
         plain(rel, &self.shown)
     }
 
-    /// The open directory's descriptor, for a child that mounts it ([crate::sandbox::Mount::Held]).
+    /// The open directory's descriptor, for a child that copies or mounts it
+    /// ([crate::sandbox::Mount::Sealed], [crate::sandbox::Mount::Held]).
     pub fn fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }

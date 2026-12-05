@@ -1040,10 +1040,153 @@ pub fn request_receipts(
     receipts
 }
 
+/// The inputs of the run's request at `request`, a path below the run's directory `held` whose
+/// SHA-256 is `sha256`, as a step gets them ([crate::sandbox::Mount::Sealed]): the request, its
+/// source, each document it names and each stage its stage manifest names, by their paths below
+/// the run's directory, with the bytes read through the directory's handle without following a
+/// link ([HeldDir::read]) and checked against the digest the request, or its stage manifest,
+/// records. A missing file, a link or a file whose bytes changed is refused.
+pub fn request_inputs(
+    held: &HeldDir,
+    request: &Path,
+    sha256: &Sha256,
+) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut inputs = BTreeMap::new();
+    let mut take = |rel: PathBuf, digest: &Sha256| -> Result<String> {
+        let bytes = held.read(&rel)?;
+        let shown = held.shown().join(&rel);
+        if util::sha256(&bytes) != *digest {
+            return Err(Error::refused(format!(
+                "{} is not the file the run wrote: its contents changed",
+                shown.display()
+            )));
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        inputs.insert(rel, bytes);
+        Ok(text)
+    };
+    let read = |text: &str, rel: &Path| {
+        CertifyRequest::read(text)
+            .map_err(|e| Error::refused(format!("{}: {e}", held.shown().join(rel).display())))
+    };
+    let req = read(&take(request.to_path_buf(), sha256)?, request)?;
+    let dir = request.parent().unwrap_or(Path::new(""));
+    take(dir.join(&req.source.path), &req.source.sha256)?;
+    for doc in &req.documents {
+        let rel = dir.join(&doc.path);
+        let text = take(rel.clone(), &doc.sha256)?;
+        if doc.kind == Kind::StageManifest {
+            let manifest = StageManifest::read(&text).map_err(|e| {
+                Error::refused(format!("{}: {e}", held.shown().join(&rel).display()))
+            })?;
+            let stages = rel.parent().unwrap_or(Path::new(""));
+            for stage in &manifest.stages {
+                take(stages.join(&stage.file), &stage.sha256)?;
+            }
+        }
+    }
+    Ok(inputs.into_iter().collect())
+}
+
+#[cfg(test)]
+/// The fixture request, written in `run` with every file it names, its source, its documents
+/// and the stages of its stage manifest, each with the digest the request or the manifest
+/// records; the request's text, which the caller writes.
+pub(crate) fn whole_request(run: &Path) -> String {
+    use solar_certify_schema::{Kind, manifest::StageManifest};
+    let mut req = CertifyRequest::read(
+        &util::read_to_string(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake/request.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let put = |rel: &Path, text: &str| {
+        util::write(&run.join(rel), text).unwrap();
+        util::sha256(text.as_bytes())
+    };
+    req.source.sha256 = put(Path::new(&req.source.path), "contract C {}\n");
+    for d in &mut req.documents {
+        let text = if d.kind == Kind::StageManifest {
+            let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../certify-schema/tests/fixtures/stage_manifest.json");
+            let mut m = StageManifest::read(&util::read_to_string(&schema).unwrap()).unwrap();
+            let dir = Path::new(&d.path).parent().unwrap();
+            for s in &mut m.stages {
+                s.sha256 = put(&dir.join(&s.file), &format!("{}\n", s.file));
+            }
+            m.write()
+        } else {
+            format!("{}\n", d.path)
+        };
+        d.sha256 = put(Path::new(&d.path), &text);
+    }
+    req.write()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use snapbox::{IntoData, assert_data_eq, str};
+
+    /// A step's inputs are the request, its source, its documents and the stages of its stage
+    /// manifest, each read through the run's handle and checked against the digest recorded for
+    /// it: a changed request or document, a missing stage and a stage that is a link are refused.
+    #[test]
+    fn request_inputs_are_checked() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let held = util::private_run_dir(&root, Path::new("runs"), "r").unwrap();
+        let text = whole_request(held.path());
+        util::write(&held.path().join("request.json"), &text).unwrap();
+        let sha = sha256(text.as_bytes());
+        let inputs = request_inputs(&held, Path::new("request.json"), &sha).unwrap();
+        let mut out: Vec<String> = inputs.iter().map(|(p, _)| p.display().to_string()).collect();
+        let refused = || {
+            refusal(request_inputs(&held, Path::new("request.json"), &sha))
+                .replace(held.shown().to_str().unwrap(), "<run>")
+        };
+        let at = |rel: &str| held.path().join(rel);
+        util::write(&at("request.json"), text.replace("Certified", "Other")).unwrap();
+        out.push(refused());
+        util::write(&at("request.json"), &text).unwrap();
+        let kept = util::read(&at("interface.json")).unwrap();
+        util::write(&at("interface.json"), "changed\n").unwrap();
+        out.push(refused());
+        util::write(&at("interface.json"), &kept).unwrap();
+        let stage = inputs
+            .iter()
+            .map(|(p, _)| p.display().to_string())
+            .find(|p| p.starts_with("gen/") && !p.ends_with("stages.json"))
+            .unwrap();
+        std::fs::rename(at(&stage), root.join("stage")).unwrap();
+        out.push(refused());
+        std::os::unix::fs::symlink(root.join("stage"), at(&stage)).unwrap();
+        out.push(refused());
+        std::fs::remove_file(at(&stage)).unwrap();
+        std::fs::rename(root.join("stage"), at(&stage)).unwrap();
+        assert_eq!(request_inputs(&held, Path::new("request.json"), &sha).unwrap(), inputs);
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+asm_cert.json
+entry_f4f02513.sol
+gen/Entry/Mir1.json
+gen/Entry/Sched.json
+gen/Entry/Stage0.json
+gen/Entry/stages.json
+interface.json
+pins.json
+request.json
+source_facts.json
+spec.json
+<run>/request.json is not the file the run wrote: its contents changed
+<run>/interface.json is not the file the run wrote: its contents changed
+<run>/gen/Entry/Mir1.json is not the file the run wrote: it is missing
+<run>/gen/Entry/Mir1.json is not the file the run wrote: it is a symbolic link
+"#]]
+        );
+    }
 
     fn opts(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()

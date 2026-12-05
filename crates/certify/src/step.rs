@@ -4,22 +4,31 @@
 //! starts may write only the package's build directory (`tools/certify/sandbox.sh`) and, when the
 //! caller has a delegated cgroup subtree, runs in a child cgroup capped at its memory without swap
 //! (`tools/certify/box_admit.sh`), whose admission it writes as a schema document. With
-//! `--run-fd N`, the run's private directory, open at the descriptor `N` it inherits, is
-//! mounted at [`sandbox::RUN_MOUNT`] from that descriptor ([`sandbox::Mount::Held`]),
-//! never by its name.
+//! `--run-fd N --request REL --request-sha256 HEX --output NAME=FD...`, the step sees the inputs
+//! of the run's request `REL`, below the run's private directory open at the descriptor `N` it
+//! inherits, read through that descriptor and checked against `HEX`
+//! ([`crate::run::request_inputs`]), as a sealed copy at [`sandbox::RUN_MOUNT`]
+//! ([`sandbox::Mount::Sealed`]), with each output directory `NAME` mounted there from the
+//! descriptor `FD` it inherits, never by its name. When the wrapper itself refuses, it exits with
+//! [`REFUSED`], never with the status of a command that ran and failed.
 
 use crate::{
     Error, Result,
     resources::{Roots, StepCgroup},
-    sandbox::{self, SandboxConfig},
-    util,
+    run,
+    sandbox::{self, RUN_OUTPUTS, SandboxConfig},
+    util::{self, HeldDir},
 };
-use solar_certify_schema::Body;
+use solar_certify_schema::{Body, Sha256};
 use std::{
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::Command,
 };
+
+/// The exit status of a step the wrapper refused to start, or could not see through: an input that
+/// is not the run's, a descriptor that is not a directory, a sandbox that did not start. It is not
+/// a failure of the command, whose own status the wrapper passes on.
+pub const REFUSED: i32 = 125;
 
 /// What a step runs in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,9 +44,14 @@ pub struct Step {
     pub unit: String,
     /// Where the admission document goes.
     pub admission: Option<PathBuf>,
-    /// The descriptor of the run's private directory, inherited from the driver, to mount at
-    /// [`sandbox::RUN_MOUNT`]; needs [`Self::rw`].
+    /// The descriptor of the run's private directory, inherited from the driver, whose request's
+    /// inputs the step sees at [`sandbox::RUN_MOUNT`]; needs [`Self::rw`] and [`Self::request`].
     pub run_fd: Option<i32>,
+    /// The request, below the run's directory, and its SHA-256.
+    pub request: Option<(PathBuf, Sha256)>,
+    /// The directories of the run's directory the step writes, each with the descriptor,
+    /// inherited from the driver, it is open at.
+    pub outputs: Vec<(String, i32)>,
 }
 
 impl Step {
@@ -62,9 +76,33 @@ impl Step {
         if let Some(fd) = self.run_fd {
             args.extend(["--run-fd".into(), fd.to_string()]);
         }
+        args.extend(run_args(self.request.as_ref(), &self.outputs));
         args.push("--".into());
         args
     }
+}
+
+/// The words of the run's request and output directories for `solar-certify step` ([`Step`]).
+pub fn run_args(request: Option<&(PathBuf, Sha256)>, outputs: &[(String, i32)]) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some((rel, sha256)) = request {
+        let (rel, sha256) = (rel.display().to_string(), sha256.to_string());
+        args.extend(["--request".into(), rel, "--request-sha256".into(), sha256]);
+    }
+    for (name, fd) in outputs {
+        args.extend(["--output".into(), format!("{name}={fd}")]);
+    }
+    args
+}
+
+/// `prefix`, a command line that runs the step wrapper, with `words` put in front of the `--` that
+/// ends the wrapper's own arguments; `prefix` as it is when it has none.
+pub fn with_args(prefix: &[String], words: &[String]) -> Vec<String> {
+    let mut out = prefix.to_vec();
+    if let Some(at) = out.iter().rposition(|w| w == "--") {
+        out.splice(at..at, words.iter().cloned());
+    }
+    out
 }
 
 /// A cgroup name made of `unit`: letters, digits, `-`, `_` and `.` kept, anything else `_`.
@@ -91,13 +129,22 @@ pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
         if step.rw.is_none() {
             return Err(Error::refused("step: --run-fd mounts the run only in a sandbox (--rw)"));
         }
-        // The command gets the directory at RUN_MOUNT, never the descriptor itself.
-        // SAFETY: fcntl on a descriptor.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            return Err(Error::refused(format!(
-                "step: --run-fd {fd} is not an open descriptor: {}",
-                std::io::Error::last_os_error()
-            )));
+        if step.request.is_none() {
+            return Err(Error::refused(
+                "step: --run-fd mounts the run only with the request whose inputs it copies (--request)",
+            ));
+        }
+        // The command gets the directory at RUN_MOUNT, never a descriptor itself.
+        for (flag, fd) in std::iter::once(("--run-fd", fd))
+            .chain(step.outputs.iter().map(|(_, fd)| ("--output", *fd)))
+        {
+            // SAFETY: fcntl on a descriptor.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                return Err(Error::refused(format!(
+                    "step: {flag} {fd} is not an open descriptor: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
         }
         cmd.env(sandbox::RUN_MOUNT_VAR, "1");
     }
@@ -154,16 +201,22 @@ fn run_in(
     let mut child = match &step.rw {
         Some(rw) => {
             let mut cfg = SandboxConfig::home_from_env(rw)?;
-            // A build's Lean writes its per-module reports in the run's out directory: each
-            // writable directory opened below the run's descriptor without following a link, and
-            // the sandbox mounts that one.
-            let outputs = match step.run_fd {
-                Some(fd) => sandbox::open_outputs(fd)?,
-                None => Vec::new(),
-            };
-            if let Some(fd) = step.run_fd {
-                let writable: Vec<_> = outputs.iter().map(|(n, d)| (*n, d.as_raw_fd())).collect();
-                cfg = cfg.with_run_writing(fd, &writable);
+            // The request's inputs, read through the run's descriptor and checked, as a sealed
+            // copy; a build's Lean writes its per-module reports in the run's out directory, the
+            // one the driver holds, mounted from the descriptor it passed.
+            if let (Some(fd), Some((request, sha256))) = (step.run_fd, &step.request) {
+                let files = run::request_inputs(&HeldDir::inherited(fd)?, request, sha256)?;
+                let mut writable = Vec::with_capacity(step.outputs.len());
+                for (name, wfd) in &step.outputs {
+                    let Some(name) = RUN_OUTPUTS.iter().find(|o| **o == name.as_str()) else {
+                        return Err(Error::refused(format!(
+                            "step: --output {name} is not one of the run's {}",
+                            RUN_OUTPUTS.join(" or ")
+                        )));
+                    };
+                    writable.push((*name, *wfd));
+                }
+                cfg = cfg.with_run_sealed(fd, files, &writable);
             }
             sandbox::spawn(cmd, &cfg)?
         }
@@ -289,13 +342,19 @@ mod tests {
             unit: "build-x.Proofs".into(),
             admission: Some("/r/admission/build-x.Proofs.json".into()),
             run_fd: Some(7),
+            request: Some(("certify_request.json".into(), Sha256([0xab; 32]))),
+            outputs: vec![("out".into(), 8), ("replay".into(), 9)],
         };
         assert_data_eq!(
             step.args().join(" "),
             str![
-                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --run-fd 7 --"
+                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --run-fd 7 --request certify_request.json --request-sha256 abababababababababababababababababababababababababababababababab --output out=8 --output replay=9 --"
             ]
         );
+        let words = ["--request".to_string(), "r.json".into()];
+        let wrapped = with_args(&["x".into(), "step".into(), "--".into()], &words);
+        assert_data_eq!(wrapped.join(" "), str!["x step --request r.json --"]);
+        assert_data_eq!(with_args(&[], &words).join(" "), str![""]);
         let bare = Step { unit: "u".into(), ..Default::default() };
         assert_data_eq!(bare.args().join(" "), str!["step --unit u --"]);
         assert!(cgroup_name("a/b c").ends_with("-a_b_c"));

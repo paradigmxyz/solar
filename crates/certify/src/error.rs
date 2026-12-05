@@ -22,6 +22,9 @@ pub enum Error {
     },
     /// Any other failure, in words.
     Other(String),
+    /// A module Lean did not accept: its build ran and failed, the message saying which. A
+    /// negative control expects it of its mutant; anything else that stops a build does not count.
+    NotChecked(String),
 }
 
 impl Error {
@@ -49,7 +52,7 @@ impl fmt::Display for Error {
         match self {
             Self::Refused { message, .. } => f.write_str(message),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
-            Self::Other(s) => f.write_str(s),
+            Self::Other(s) | Self::NotChecked(s) => f.write_str(s),
         }
     }
 }

@@ -6,11 +6,15 @@
 //! mounts of a [`SandboxConfig`] are made in order: read-only and writable bind mounts and fresh
 //! temporary directories; the command then executes as the caller's uid in a further user
 //! namespace, with no capability to change those mounts (`drop_privileges`).
-//! A run's private directory, held open by the driver, is mounted at the fixed path
-//! [`RUN_MOUNT`] ([`Mount::Held`]) from its open handle, never by its name, so a process outside
-//! the sandbox that renames the directory or links another in its place cannot redirect what a
-//! step writes there. The same mount covers every other path that names the directory in the
-//! sandbox ([`run_aliases`]), its own among them, so a step finds it read-only by any name.
+//! A step sees a run's private directory, held open by the driver, at the fixed path
+//! [`RUN_MOUNT`] as a sealed copy ([`Mount::Sealed`]): a fresh tmpfs holding the run's inputs,
+//! written from the bytes the caller read and checked and then made read-only, with only the
+//! directories a step writes mounted there from the handles the caller holds. No path, name or
+//! link outside the sandbox reaches those copies, so whatever a step writes by the directory's
+//! own path, through a hard link or after the directory moved, what it reads at [`RUN_MOUNT`] is
+//! what the caller checked, and a process that renames the directory or links another in its
+//! place cannot redirect what a step writes there. A further sandbox mounts that copy again from
+//! its handle ([`Mount::Held`]).
 //! [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
 //! [`SandboxConfig::lean_iso`] `tools/certify/lean_iso.sh`'s. [`BuildSnapshot`] is
 //! `tools/certify/guard_build.py`'s `snap` and `check`: the files of a build tree before a step,
@@ -29,21 +33,18 @@ use std::{
     ffi::{CStr, CString, OsStr, OsString},
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::{
-            ffi::{OsStrExt, OsStringExt},
-            process::CommandExt,
-        },
+        fd::{AsRawFd, RawFd},
+        unix::{ffi::OsStrExt, process::CommandExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command},
 };
 
 /// The temporary directories every sandbox gets fresh, when they exist.
 pub const TEMP_DIRS: [&str; 4] = ["/tmp", "/dev/shm", "/var/tmp", "/run/user"];
 
-/// Where a step sees the run's private directory ([`Mount::Held`]): in the sandbox's own fresh
-/// `/tmp`, which no process outside it can rename or replace.
+/// Where a step sees the run's private directory ([`Mount::Sealed`], [`Mount::Held`]): in the
+/// sandbox's own fresh `/tmp`, which no process outside it can rename or replace.
 pub const RUN_MOUNT: &str = "/tmp/certify-run";
 
 /// Set for a build's lake by the step wrapper when [`RUN_MOUNT`] holds the run's directory, so
@@ -52,7 +53,7 @@ pub const RUN_MOUNT: &str = "/tmp/certify-run";
 pub const RUN_MOUNT_VAR: &str = "CERTIFY_RUN_MOUNT";
 
 /// The run directory's subdirectory a step writes its answers to: the one part of the run's
-/// directory, with [`RUN_REPLAY`], that a step may write ([`SandboxConfig::with_run_writing`]).
+/// directory, with [`RUN_REPLAY`], that a step may write ([`SandboxConfig::with_run_sealed`]).
 pub const RUN_OUT: &str = "out";
 
 /// The run directory's subdirectory the replay writes its closure to.
@@ -77,20 +78,32 @@ pub enum Mount {
     /// A fresh tmpfs over `path`, skipped when `path` is not a directory.
     Tmpfs(PathBuf),
     /// The directory open at `fd` mounted, read-only and `nosuid,nodev`, at `at`, a new directory
-    /// of a fresh tmpfs mounted before it, with each directory of `writable` in it mounted
-    /// writable again: from the descriptor, never by a name, so whatever the directory is named,
-    /// or whatever another name now holds, the command sees the open directory there, and each
-    /// writable directory is opened below it without following a symbolic link and must be the
-    /// directory open at its own descriptor. Once every mount is made, the same mount covers
-    /// each other path that still names the directory ([`run_aliases`]); one that cannot be
-    /// covered refuses the sandbox. A sandbox mounts at most one.
+    /// of a fresh tmpfs mounted before it, with the mounts below it as they are: from the
+    /// descriptor, never by a name, so whatever the directory is named, or whatever another name
+    /// now holds, the command sees the open directory there. A sandbox mounts at most one held or
+    /// sealed directory.
     Held {
         /// The open directory, inherited by the process that enters the sandbox.
         fd: RawFd,
         /// Where the command sees it.
         at: PathBuf,
+    },
+    /// A sealed copy of the inputs of the directory open at `fd` at `at`, a new directory of a
+    /// fresh tmpfs mounted before it: a further fresh tmpfs holding exactly `files`, written in the
+    /// sandbox before the command starts and then remounted read-only, so they are new files no
+    /// path, name or link outside the sandbox reaches. Each directory of `writable` is made there
+    /// and the directory of that name in the directory open at `fd`, opened below it without
+    /// following a symbolic link, mounted on it writable and `nosuid,nodev`; it must be the
+    /// directory open at its own descriptor. A sandbox mounts at most one held or sealed directory.
+    Sealed {
+        /// The open directory, inherited by the process that enters the sandbox.
+        fd: RawFd,
+        /// Where the command sees the copy.
+        at: PathBuf,
+        /// Each file of the copy, a plain relative path, with its bytes.
+        files: Vec<(PathBuf, Vec<u8>)>,
         /// The directories in it, each one plain name with the descriptor the caller opened it
-        /// at, that stay writable.
+        /// at, mounted writable.
         writable: Vec<(String, RawFd)>,
     },
 }
@@ -142,41 +155,24 @@ impl SandboxConfig {
     /// This sandbox with the run's open directory `fd` mounted read-only at [`RUN_MOUNT`]
     /// ([`Mount::Held`]), with the mounts below it as they are.
     pub fn with_run(mut self, fd: RawFd) -> Self {
-        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT), writable: Vec::new() });
+        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT) });
         self
     }
 
-    /// [`Self::with_run`] with the directories `writable` of the run's directory, such as
-    /// [`RUN_OUTPUTS`], each with the descriptor it is open at ([`open_outputs`]), mounted
-    /// writable again.
-    pub fn with_run_writing(mut self, fd: RawFd, writable: &[(&str, RawFd)]) -> Self {
+    /// This sandbox with the sealed copy `files` of the inputs of the run's open directory `fd`
+    /// at [`RUN_MOUNT`] ([`Mount::Sealed`]), and the directories `writable` of the run's
+    /// directory, such as [`RUN_OUTPUTS`], each with the descriptor it is open at, mounted there
+    /// writable.
+    pub fn with_run_sealed(
+        mut self,
+        fd: RawFd,
+        files: Vec<(PathBuf, Vec<u8>)>,
+        writable: &[(&str, RawFd)],
+    ) -> Self {
         let writable = writable.iter().map(|(w, fd)| (w.to_string(), *fd)).collect();
-        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT), writable });
+        self.mounts.push(Mount::Sealed { fd, at: PathBuf::from(RUN_MOUNT), files, writable });
         self
     }
-}
-
-/// The directories [`RUN_OUTPUTS`] of the run's directory open at `fd`, each opened below it
-/// without following a symbolic link, for [`SandboxConfig::with_run_writing`]; a link or anything
-/// but a directory there is refused.
-pub fn open_outputs(fd: RawFd) -> Result<Vec<(&'static str, OwnedFd)>> {
-    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_RDONLY | libc::O_CLOEXEC;
-    RUN_OUTPUTS
-        .iter()
-        .map(|name| {
-            let c = c_path(Path::new(name))?;
-            // SAFETY: openat on a valid C string; the descriptor is owned below.
-            let d = unsafe { libc::openat(fd, c.as_ptr(), flags) };
-            if d < 0 {
-                return Err(Error::refused(format!(
-                    "{name} of the run's directory cannot be opened as a directory without following a link: {}",
-                    io::Error::last_os_error()
-                )));
-            }
-            // SAFETY: d is a descriptor this function opened and nothing else owns.
-            Ok((*name, unsafe { OwnedFd::from_raw_fd(d) }))
-        })
-        .collect()
 }
 
 /// A mount, ready to be made after the fork without allocating.
@@ -192,13 +188,16 @@ enum Prepared {
     Held {
         at: CString,
         remount: MsFlags,
+    },
+    Sealed {
+        at: CString,
+        /// The directories of the copy, each before those in it.
+        dirs: Vec<CString>,
+        files: Vec<(CString, Vec<u8>)>,
+        /// Where each writable directory is mounted, its name in the run's directory and the
+        /// device and inode it must have.
+        writable: Vec<(CString, CString, Id)>,
         rw_remount: MsFlags,
-        /// Each writable directory with the device and inode it must have.
-        writable: Vec<(CString, Id)>,
-        /// The held directory's device and inode.
-        id: Id,
-        /// The other paths that name it ([`run_aliases`]).
-        aliases: Vec<CString>,
     },
 }
 
@@ -227,8 +226,9 @@ struct Plan {
     inner_gid_map: Vec<u8>,
     cwd: CString,
     pid_namespace: bool,
-    /// The directory of the [`Mount::Held`], entered before the namespaces so that the new mount
-    /// namespace gives it back as the current directory, which is then mounted.
+    /// The directory of the [`Mount::Held`] or [`Mount::Sealed`], entered before the namespaces so
+    /// that the new mount namespace gives it back as the current directory, which is then mounted
+    /// or copied from.
     held: Option<RawFd>,
 }
 
@@ -292,63 +292,21 @@ impl Plan {
                     mounts.push(Prepared::Tmpfs { path: c_path(path)? })
                 }
                 Mount::Tmpfs(_) => {}
-                Mount::Held { fd, at, writable } => {
-                    if held.replace(*fd).is_some() {
-                        return Err(Error::refused("a sandbox mounts at most one held directory"));
-                    }
-                    if !at.parent().is_some_and(|p| fresh.contains(&p)) || at.file_name().is_none()
-                    {
-                        return Err(Error::refused(format!(
-                            "{} is not a new directory of a fresh temporary directory the sandbox mounts before it",
-                            at.display()
-                        )));
-                    }
-                    let Some(id) = dir_id(*fd) else {
-                        return Err(Error::refused(format!(
-                            "descriptor {fd} is not an open directory to mount at {}",
-                            at.display()
-                        )));
-                    };
-                    let open = c_path(Path::new(&format!("/proc/self/fd/{fd}")))?;
-                    let rw_remount = MsFlags::MS_BIND
-                        | MsFlags::MS_REMOUNT
-                        | MsFlags::MS_NOSUID
-                        | MsFlags::MS_NODEV
-                        | locked_flags(&open)?;
+                Mount::Held { fd, at } => {
+                    let rw_remount = hold(&mut held, &fresh, *fd, at)?;
                     let remount = rw_remount | MsFlags::MS_RDONLY;
-                    let writable = writable
-                        .iter()
-                        .map(|(w, wfd)| {
-                            let mut parts = Path::new(w).components();
-                            let (Some(std::path::Component::Normal(_)), None) =
-                                (parts.next(), parts.next())
-                            else {
-                                return Err(Error::refused(format!(
-                                    "{w} is not a plain name of a directory in {}",
-                                    at.display()
-                                )));
-                            };
-                            let id = dir_id(*wfd).ok_or_else(|| {
-                                Error::refused(format!(
-                                    "descriptor {wfd} is not an open directory to mount at {}/{w}",
-                                    at.display()
-                                ))
-                            })?;
-                            Ok((c_path(Path::new(w))?, id))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let aliases = run_aliases(*fd)?
-                        .iter()
-                        .filter(|a| a.as_path() != at.as_path())
-                        .map(|a| c_path(a))
-                        .collect::<Result<Vec<_>>>()?;
-                    mounts.push(Prepared::Held {
+                    mounts.push(Prepared::Held { at: c_path(at)?, remount });
+                }
+                Mount::Sealed { fd, at, files, writable } => {
+                    let rw_remount = hold(&mut held, &fresh, *fd, at)?;
+                    let writable = writable_dirs(at, writable)?;
+                    let (dirs, files) = sealed_files(at, files, writable.iter().map(|w| &w.1))?;
+                    mounts.push(Prepared::Sealed {
                         at: c_path(at)?,
-                        remount,
-                        rw_remount,
+                        dirs,
+                        files,
                         writable,
-                        id,
-                        aliases,
+                        rw_remount,
                     });
                 }
             }
@@ -372,6 +330,101 @@ impl Plan {
             held,
         })
     }
+}
+
+/// Takes `fd` as the sandbox's one held directory, to mount or copy at `at`, a new directory of
+/// one of the `fresh` temporary directories mounted before it, and returns the flags that remount
+/// a directory of it writable and `nosuid,nodev`.
+fn hold(held: &mut Option<RawFd>, fresh: &[&Path], fd: RawFd, at: &Path) -> Result<MsFlags> {
+    if held.replace(fd).is_some() {
+        return Err(Error::refused("a sandbox mounts at most one held directory"));
+    }
+    if !at.parent().is_some_and(|p| fresh.contains(&p)) || at.file_name().is_none() {
+        return Err(Error::refused(format!(
+            "{} is not a new directory of a fresh temporary directory the sandbox mounts before it",
+            at.display()
+        )));
+    }
+    if dir_id(fd).is_none() {
+        return Err(Error::refused(format!(
+            "descriptor {fd} is not an open directory to mount at {}",
+            at.display()
+        )));
+    }
+    let open = c_path(Path::new(&format!("/proc/self/fd/{fd}")))?;
+    Ok(MsFlags::MS_BIND
+        | MsFlags::MS_REMOUNT
+        | MsFlags::MS_NOSUID
+        | MsFlags::MS_NODEV
+        | locked_flags(&open)?)
+}
+
+/// The writable directories of a [`Mount::Sealed`] at `at`: where each is mounted, its name and the
+/// device and inode of the directory open at its descriptor.
+fn writable_dirs(at: &Path, writable: &[(String, RawFd)]) -> Result<Vec<(CString, CString, Id)>> {
+    writable
+        .iter()
+        .map(|(w, wfd)| {
+            let mut parts = Path::new(w).components();
+            let (Some(Component::Normal(_)), None) = (parts.next(), parts.next()) else {
+                return Err(Error::refused(format!(
+                    "{w} is not a plain name of a directory in {}",
+                    at.display()
+                )));
+            };
+            let id = dir_id(*wfd).ok_or_else(|| {
+                Error::refused(format!(
+                    "descriptor {wfd} is not an open directory to mount at {}/{w}",
+                    at.display()
+                ))
+            })?;
+            Ok((c_path(&at.join(w))?, c_path(Path::new(w))?, id))
+        })
+        .collect()
+}
+
+/// The directories of a sealed copy, each before those in it, and its files with their bytes.
+type Copy = (Vec<CString>, Vec<(CString, Vec<u8>)>);
+
+/// The directories and files of a [`Mount::Sealed`] copy at `at`, each directory before those in
+/// it. A path that is not plain and relative, one given twice, one that is a file and a directory,
+/// and one in a directory of `writable`, which the mount there would hide, are refused.
+fn sealed_files<'a>(
+    at: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+    writable: impl Iterator<Item = &'a CString> + Clone,
+) -> Result<Copy> {
+    let refuse = |p: &Path, why: &str| {
+        Err(Error::refused(format!("{} of the copy at {} {why}", p.display(), at.display())))
+    };
+    let mut names = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    for (p, _) in files {
+        let mut parts = p.components();
+        let first = match parts.next() {
+            Some(Component::Normal(first)) => first,
+            _ => return refuse(p, "is not a plain relative path"),
+        };
+        if !parts.all(|c| matches!(c, Component::Normal(_))) {
+            return refuse(p, "is not a plain relative path");
+        }
+        if writable.clone().any(|w| w.as_bytes() == first.as_bytes()) {
+            return refuse(p, "is in a writable directory");
+        }
+        if !names.insert(p.as_path()) {
+            return refuse(p, "is given twice");
+        }
+        dirs.extend(p.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()));
+    }
+    if let Some(p) = names.iter().find(|p| dirs.contains(*p)) {
+        return refuse(p, "is a file and a directory");
+    }
+    let dirs = dirs.iter().map(|d| c_path(&at.join(d))).collect::<Result<_>>()?;
+    let files = files
+        .iter()
+        .map(|(p, bytes)| Ok((c_path(&at.join(p))?, bytes.clone())))
+        .collect::<Result<_>>()?;
+    Ok((dirs, files))
 }
 
 /// The last OS error, without allocating.
@@ -519,7 +572,7 @@ fn enter(plan: &Plan) -> io::Result<()> {
                 let p = path.as_c_str();
                 mount(Some(c"tmpfs"), p, Some(c"tmpfs"), MsFlags::empty(), None::<&CStr>)?;
             }
-            Prepared::Held { at, remount, rw_remount, writable, .. } => {
+            Prepared::Held { at, remount } => {
                 let p = at.as_c_str();
                 // SAFETY: mkdir on a valid C string; the fresh tmpfs holds nothing yet.
                 if unsafe { libc::mkdir(p.as_ptr(), 0o700) } != 0 {
@@ -530,18 +583,10 @@ fn enter(plan: &Plan) -> io::Result<()> {
                 let bind = MsFlags::MS_BIND | MsFlags::MS_REC;
                 mount(Some(c"."), p, None::<&CStr>, bind, None::<&CStr>)?;
                 mount(Some(c"."), p, None::<&CStr>, *remount, None::<&CStr>)?;
-                for (name, id) in writable {
-                    // open p/name nofollow, the directory id; bind it onto itself; remount the
-                    // new mount writable
-                    bind_writable(p, name, *id, *rw_remount)?;
-                }
             }
-        }
-    }
-    // Once every other mount is made, so that a path a fresh directory hides is left alone.
-    for m in &plan.mounts {
-        if let Prepared::Held { at, remount, id, aliases, .. } = m {
-            cover_aliases(at, aliases, *id, *remount)?;
+            Prepared::Sealed { at, dirs, files, writable, rw_remount } => {
+                seal(at, dirs, files, writable, *rw_remount)?;
+            }
         }
     }
     // Entered again so that it resolves through the new mounts.
@@ -552,29 +597,100 @@ fn enter(plan: &Plan) -> io::Result<()> {
     drop_privileges(&plan.inner_uid_map, &plan.inner_gid_map)
 }
 
-/// Binds the directory `name` of the read-only mount at `at` onto itself and remounts the new
-/// mount with `remount` (writable). Opened by descriptor without following a symbolic link, so
-/// a link put there binds nothing outside the mount, and refused (`EXDEV`) unless it is the
-/// directory `id`, the one the caller opened. Async-signal-safe.
-fn bind_writable(at: &CStr, name: &CStr, id: Id, remount: MsFlags) -> io::Result<()> {
-    let dir = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_RDONLY | libc::O_CLOEXEC;
-    // SAFETY: open and openat on valid C strings; each descriptor is closed below.
-    let top = unsafe { libc::open(at.as_ptr(), dir) };
+/// Makes the sealed copy at `at` ([`Mount::Sealed`]) of the run's directory, the current directory:
+/// a fresh tmpfs with `dirs` and `files` written in it and each of the run's `writable` directories
+/// mounted on its own directory there, then the tmpfs remounted read-only. Async-signal-safe.
+fn seal(
+    at: &CStr,
+    dirs: &[CString],
+    files: &[(CString, Vec<u8>)],
+    writable: &[(CString, CString, Id)],
+    rw_remount: MsFlags,
+) -> io::Result<()> {
+    let dir = libc::O_DIRECTORY | libc::O_RDONLY | libc::O_CLOEXEC;
+    // SAFETY: open on a valid C string; the descriptor is closed below.
+    let top = unsafe { libc::open(c".".as_ptr(), dir) };
     if top < 0 {
         return Err(last_error());
     }
-    let bound = (|| {
-        // fchdir name; mount . . bind
-        enter_below(top, name, id)?;
-        mount(Some(c"."), c".", None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
-        // fchdir name again, now the new mount; mount . . remount
-        enter_below(top, name, id)?;
-        mount(Some(c"."), c".", None::<&CStr>, remount, None::<&CStr>)?;
-        Ok(())
-    })();
+    let filled = fill(at, dirs, files, writable, rw_remount, top);
     // SAFETY: close on a descriptor this function opened.
     unsafe { libc::close(top) };
-    bound
+    filled?;
+    // mount -o remount,ro,nosuid,nodev at; mount -o remount,bind,ro,nosuid,nodev at
+    let ro = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    mount(None::<&CStr>, at, None::<&CStr>, MsFlags::MS_REMOUNT | ro, None::<&CStr>)?;
+    let bind = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | ro;
+    mount(None::<&CStr>, at, None::<&CStr>, bind, None::<&CStr>)?;
+    Ok(())
+}
+
+/// Mounts a fresh tmpfs at `at`, writes `dirs` and `files` in it, and mounts each of the
+/// `writable` directories of the directory open at `top` on its own new directory there, remounted
+/// with `rw_remount` (writable). Async-signal-safe.
+fn fill(
+    at: &CStr,
+    dirs: &[CString],
+    files: &[(CString, Vec<u8>)],
+    writable: &[(CString, CString, Id)],
+    rw_remount: MsFlags,
+    top: libc::c_int,
+) -> io::Result<()> {
+    // SAFETY: mkdir on valid C strings.
+    let mkdir = |p: &CStr| match unsafe { libc::mkdir(p.as_ptr(), 0o755) } {
+        0 => Ok(()),
+        _ => Err(last_error()),
+    };
+    mkdir(at)?;
+    // mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs at
+    let fresh = MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    mount(Some(c"tmpfs"), at, Some(c"tmpfs"), fresh, Some(c"mode=0755"))?;
+    for d in dirs {
+        mkdir(d)?;
+    }
+    for (path, bytes) in files {
+        create_file(path, bytes)?;
+    }
+    for (target, name, id) in writable {
+        mkdir(target)?;
+        // cd top/name, opened without following a link; mount --bind . target;
+        // mount -o remount,bind,rw,nosuid,nodev target
+        enter_below(top, name, *id)?;
+        let t = target.as_c_str();
+        mount(Some(c"."), t, None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
+        mount(None::<&CStr>, t, None::<&CStr>, rw_remount, None::<&CStr>)?;
+    }
+    Ok(())
+}
+
+/// Creates the file `path`, which must not exist yet, read-only and holding all of `data`.
+/// Async-signal-safe.
+fn create_file(path: &CStr, data: &[u8]) -> io::Result<()> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: open on a valid C string; the descriptor is closed below.
+    let fd = unsafe { libc::open(path.as_ptr(), flags, 0o444 as libc::c_uint) };
+    if fd < 0 {
+        return Err(last_error());
+    }
+    let mut rest = data;
+    let mut err = None;
+    while !rest.is_empty() {
+        // SAFETY: write from a valid buffer of the length given.
+        let n = unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) };
+        if n > 0 {
+            rest = &rest[n as usize..];
+            continue;
+        }
+        let e = last_error();
+        if n < 0 && e.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        err = Some(if n == 0 { io::Error::from_raw_os_error(libc::EIO) } else { e });
+        break;
+    }
+    // SAFETY: close on a descriptor this function opened.
+    unsafe { libc::close(fd) };
+    err.map_or(Ok(()), Err)
 }
 
 /// Makes `name` in the directory open at `top` the current directory, opened without following a
@@ -603,146 +719,6 @@ fn enter_open(fd: libc::c_int, id: Id) -> io::Result<()> {
     // SAFETY: close on a descriptor this function owns.
     unsafe { libc::close(fd) };
     err.map_or(Ok(()), Err)
-}
-
-/// Mounts the held directory at `at`, with the writable directories in it, over each path of
-/// `aliases` that still names the directory `id`, and remounts it there with `remount`
-/// (read-only), so that the command finds the run's directory read-only by its own path and by
-/// any other it can name. A path that no longer names it (under a fresh temporary directory, or
-/// below another mount) or cannot be reached is left alone: the command cannot name the directory
-/// by it either. A mount that fails refuses the sandbox. Async-signal-safe.
-fn cover_aliases(at: &CStr, aliases: &[CString], id: Id, remount: MsFlags) -> io::Result<()> {
-    let dir = libc::O_DIRECTORY | libc::O_RDONLY | libc::O_CLOEXEC;
-    for alias in aliases {
-        // SAFETY: open on a valid C string; enter_open closes the descriptor.
-        let fd = unsafe { libc::open(alias.as_ptr(), dir) };
-        if fd < 0 {
-            let e = last_error();
-            match e.raw_os_error() {
-                Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES | libc::ELOOP) => continue,
-                _ => return Err(e),
-            }
-        }
-        match enter_open(fd, id) {
-            Ok(()) => {}
-            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => continue,
-            Err(e) => return Err(e),
-        }
-        // mount at . bind,rec
-        let bind = MsFlags::MS_BIND | MsFlags::MS_REC;
-        mount(Some(at), c".", None::<&CStr>, bind, None::<&CStr>)?;
-        // enter the alias again, now the new mount; mount . . remount,ro
-        // SAFETY: open on a valid C string; enter_open closes the descriptor.
-        let fd = unsafe { libc::open(alias.as_ptr(), dir) };
-        if fd < 0 {
-            return Err(last_error());
-        }
-        enter_open(fd, id)?;
-        mount(Some(c"."), c".", None::<&CStr>, remount, None::<&CStr>)?;
-    }
-    Ok(())
-}
-
-/// Every path, in this process's mount namespace, by which the directory open at `fd` can be
-/// named: its own and, for each mount of the same filesystem whose root holds it, the path to it
-/// below that mount. Read from `/proc/self/fdinfo` (the directory's mount) and
-/// `/proc/self/mountinfo`; refuses when they cannot be read, or when a mount shows a part of the
-/// directory other than its [`RUN_OUTPUTS`] elsewhere, which no mount over the directory covers.
-pub fn run_aliases(fd: RawFd) -> Result<Vec<PathBuf>> {
-    let refuse = |why: String| {
-        Error::refused(format!(
-            "the run's directory cannot be made read-only by every path a step can name: {why}"
-        ))
-    };
-    let path = std::fs::read_link(format!("/proc/self/fd/{fd}"))
-        .map_err(|e| refuse(format!("its path cannot be read ({e})")))?;
-    let fdinfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
-        .map_err(|e| refuse(format!("its mount cannot be read ({e})")))?;
-    let mnt_id = fdinfo
-        .lines()
-        .find_map(|l| l.strip_prefix("mnt_id:"))
-        .and_then(|v| v.trim().parse().ok())
-        .ok_or_else(|| refuse("its mount is not known".into()))?;
-    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
-        .map_err(|e| refuse(format!("the mounts cannot be read ({e})")))?;
-    aliases(&mountinfo, mnt_id, &path).map_err(refuse)
-}
-
-/// One mount of `/proc/self/mountinfo`.
-struct MountLine {
-    id: u64,
-    dev: String,
-    root: PathBuf,
-    at: PathBuf,
-}
-
-/// The mounts of `mountinfo`, the text of `/proc/self/mountinfo`.
-fn mount_lines(mountinfo: &str) -> std::result::Result<Vec<MountLine>, String> {
-    mountinfo
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let f: Vec<&str> = l.split(' ').collect();
-            match (f.first().and_then(|id| id.parse().ok()), f.get(2), f.get(3), f.get(4)) {
-                (Some(id), Some(dev), Some(root), Some(at)) => Ok(MountLine {
-                    id,
-                    dev: dev.to_string(),
-                    root: unescape(root),
-                    at: unescape(at),
-                }),
-                _ => Err(format!("a mount line cannot be read: {l}")),
-            }
-        })
-        .collect()
-}
-
-/// A path of `/proc/self/mountinfo` with its `\ooo` escapes (a blank, a tab, a newline, a
-/// backslash) decoded.
-fn unescape(field: &str) -> PathBuf {
-    let b = field.as_bytes();
-    let octal = |c: &u8| (b'0'..=b'7').contains(c);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && b.len() >= i + 4 && b[i + 1..i + 4].iter().all(octal) {
-            out.push(b[i + 1..i + 4].iter().fold(0u8, |n, c| n.wrapping_mul(8) + (c - b'0')));
-            i += 4;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    PathBuf::from(OsString::from_vec(out))
-}
-
-/// The paths that name `path`, a directory of the mount `mnt_id`, in `mountinfo`
-/// ([`run_aliases`]): `path` and, for each mount of the same device whose root holds the
-/// directory, the path below it. A mount whose root is inside the directory but outside its
-/// [`RUN_OUTPUTS`] is refused.
-fn aliases(mountinfo: &str, mnt_id: u64, path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
-    let lines = mount_lines(mountinfo)?;
-    let own = lines
-        .iter()
-        .find(|m| m.id == mnt_id)
-        .ok_or_else(|| format!("its mount {mnt_id} is not in the mount table"))?;
-    let rel = path
-        .strip_prefix(&own.at)
-        .map_err(|_| format!("{} is not below its mount {}", path.display(), own.at.display()))?;
-    let in_fs = own.root.join(rel);
-    let mut out = vec![path.to_path_buf()];
-    for m in lines.iter().filter(|m| m.dev == own.dev) {
-        if let Ok(rest) = in_fs.strip_prefix(&m.root) {
-            out.push(if rest.as_os_str().is_empty() { m.at.clone() } else { m.at.join(rest) });
-        } else if let Ok(below) = m.root.strip_prefix(&in_fs) {
-            let first = below.components().next().map(|c| c.as_os_str());
-            if !first.is_some_and(|f| RUN_OUTPUTS.iter().any(|o| OsStr::new(o) == f)) {
-                return Err(format!("{} shows {} from inside it", m.at.display(), below.display()));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
 }
 
 /// The refusal when user namespaces cannot be used.
@@ -1480,11 +1456,13 @@ a link to a directory: ok
         }
     }
 
-    /// The run's directory is mounted at [RUN_MOUNT] from its open handle: moved before the
-    /// sandbox starts, a link to another directory put where it was, it still takes the command's
-    /// writes, and the link's target gets none.
+    /// The run's inputs are copied to [RUN_MOUNT] and its out directory mounted there from its
+    /// handle: with the directory moved before the sandbox starts and a link to another directory
+    /// put where it was, out still takes the command's writes, the copy takes none, and the link's
+    /// target gets nothing. A writable directory replaced since it was opened, by a link elsewhere
+    /// or by another directory, is never mounted: the sandbox does not start.
     #[test]
-    fn a_held_directory_is_mounted_from_its_handle() {
+    fn a_sealed_run_writes_only_its_held_outputs() {
         if !userns() {
             return;
         }
@@ -1498,39 +1476,30 @@ a link to a directory: ok
         std::fs::rename(&shown, root.join("moved")).unwrap();
         std::os::unix::fs::symlink(&outside, &shown).unwrap();
         held.mkdir(RUN_OUT).unwrap();
-        std::fs::write(
-            root.join("moved/request"),
-            "kept
-",
-        )
-        .unwrap();
+        std::fs::write(root.join("moved/request"), "kept\n").unwrap();
+        let files = vec![(PathBuf::from("request"), b"kept\n".to_vec())];
         let outs = held.open_dir(RUN_OUT).unwrap();
-        let cfg = SandboxConfig::home(&root, &outside)
-            .with_run_writing(held.fd(), &[(RUN_OUT, outs.fd())]);
+        let cfg = SandboxConfig::home(&root, &outside).with_run_sealed(
+            held.fd(),
+            files.clone(),
+            &[(RUN_OUT, outs.fd())],
+        );
         // Only out/ is writable: the request and the directory itself are read-only.
+        let m = RUN_MOUNT;
         let script = format!(
-            "echo in > {RUN_MOUNT}/out/x; echo changed > {RUN_MOUNT}/request || echo request kept;              touch {RUN_MOUNT}/y || echo no new file"
+            "echo in > {m}/out/x; (echo changed > {m}/request) 2>/dev/null || echo request kept
+            (touch {m}/y) 2>/dev/null || echo no new file; cat {m}/request"
         );
         let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
-        assert!(status.contains("request kept") && status.contains("no new file"), "{status}");
-        assert_eq!(
-            util::read_to_string(&root.join("moved/out/x")).unwrap(),
-            "in
-"
-        );
-        assert_eq!(
-            util::read_to_string(&root.join("moved/request")).unwrap(),
-            "kept
-"
-        );
+        assert_eq!(status, "request kept\nno new file\nkept\n");
+        assert_eq!(util::read_to_string(&root.join("moved/out/x")).unwrap(), "in\n");
+        assert_eq!(util::read_to_string(&root.join("moved/request")).unwrap(), "kept\n");
         assert!(!root.join("moved/y").exists());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        // A writable directory replaced since it was opened, by a link elsewhere or by another
-        // directory, is never mounted: the sandbox does not start.
         held.mkdir(RUN_REPLAY).unwrap();
         let replay = held.open_dir(RUN_REPLAY).unwrap();
         let writable = [(RUN_OUT, outs.fd()), (RUN_REPLAY, replay.fd())];
-        let cfg = SandboxConfig::home(&root, &outside).with_run_writing(held.fd(), &writable);
+        let cfg = SandboxConfig::home(&root, &outside).with_run_sealed(held.fd(), files, &writable);
         let in_replay = root.join("moved").join(RUN_REPLAY);
         std::fs::rename(&in_replay, root.join("old-replay")).unwrap();
         std::os::unix::fs::symlink(&outside, &in_replay).unwrap();
@@ -1554,11 +1523,13 @@ cannot start sh in the sandbox: Invalid cross-device link (os error 18)
         assert_eq!(std::fs::read_dir(&in_replay).unwrap().count(), 0);
     }
 
-    /// The run's directory outside the sandbox's home is read-only by its own path too, not only
-    /// at [RUN_MOUNT]: a command that edits the request by that path and puts it back fails to,
-    /// and its writable directories take writes by either path.
+    /// What a command reads at [RUN_MOUNT] is the sealed copy of the bytes the caller read, never
+    /// the run's files: with the run's directory outside the sandbox's home, a command that changes
+    /// the request by the directory's new path, after it moved once the sandbox was planned, or
+    /// through a hard link made before, reads the copy unchanged there; the copy takes no write
+    /// and no remount, and only out, mounted from its handle, takes the command's writes.
     #[test]
-    fn a_held_directory_is_read_only_by_its_own_path() {
+    fn a_step_reads_a_sealed_copy_of_its_inputs() {
         if !userns() {
             return;
         }
@@ -1573,68 +1544,57 @@ cannot start sh in the sandbox: Invalid cross-device link (os error 18)
         let outs = held.open_dir(RUN_OUT).unwrap();
         let shown = held.shown().to_path_buf();
         util::write(&shown.join("request.json"), "kept\n").unwrap();
-        let cfg = SandboxConfig::home(&home, home.join("rw"))
-            .with_run_writing(held.fd(), &[(RUN_OUT, outs.fd())]);
-        let script = format!(
-            "d=\"$0\"
-            if (echo changed > \"$d/request.json\") 2>/dev/null; then
-              echo \"edited: $(cat {RUN_MOUNT}/request.json)\"; echo kept > \"$d/request.json\"
-            fi
-            (: > \"$d/beside\") 2>/dev/null && echo beside
-            echo by-name > \"$d/out/x\" && echo by-mount > {RUN_MOUNT}/out/y && echo outputs written"
-        );
-        let out = Command::new("sh").args(["-c", &script]).arg(&shown).output_sandboxed(&cfg);
-        assert_eq!(out, "outputs written\n");
-        assert_eq!(util::read_to_string(&shown.join("request.json")).unwrap(), "kept\n");
-        assert!(!shown.join("beside").exists());
-        assert_eq!(util::read_to_string(&shown.join("out/x")).unwrap(), "by-name\n");
-        assert_eq!(util::read_to_string(&shown.join("out/y")).unwrap(), "by-mount\n");
-    }
-
-    /// Every path that names a directory, from the mount table: its own, and the one below each
-    /// mount of the same device whose root holds it; a mount that shows a part of it other than its
-    /// outputs elsewhere is refused.
-    #[test]
-    fn aliases_from_the_mount_table() {
-        let table = "22 1 8:1 / / rw - ext4 /dev/sda1 rw
-30 22 8:1 /home /srv/my\\040home rw - ext4 /dev/sda1 rw
-31 22 8:1 /home/u/w/runs/r.1/out /mnt/out rw - ext4 /dev/sda1 rw
-32 22 8:2 / /data rw - ext4 /dev/sdb1 rw
-33 22 8:1 /home/u/w /work rw - ext4 /dev/sda1 rw
-34 22 8:1 /opt /opt rw - ext4 /dev/sda1 rw
-";
-        let run = Path::new("/home/u/w/runs/r.1");
-        let show = |r: std::result::Result<Vec<PathBuf>, String>| match r {
-            Ok(paths) => {
-                paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" ")
-            }
-            Err(e) => e,
-        };
-        let out = [
-            show(aliases(table, 22, run)),
-            show(aliases(table, 33, Path::new("/work/runs/r.1"))),
-            show(aliases(
-                &format!("{table}35 22 8:1 /home/u/w/runs/r.1/request.json /r rw\n"),
-                22,
-                run,
-            )),
-            show(aliases(table, 99, run)),
-            show(aliases(table, 32, run)),
+        std::fs::hard_link(shown.join("request.json"), root.join("link.json")).unwrap();
+        let files = vec![
+            (PathBuf::from("request.json"), b"kept\n".to_vec()),
+            (PathBuf::from("gen/C/stages.json"), b"stages\n".to_vec()),
         ];
+        let cfg = SandboxConfig::home(&home, home.join("rw")).with_run_sealed(
+            held.fd(),
+            files,
+            &[(RUN_OUT, outs.fd())],
+        );
+        let moved = root.join("moved");
+        std::fs::rename(&shown, &moved).unwrap();
+        let m = RUN_MOUNT;
+        let script = format!(
+            "for p in \"$0/request.json\" \"$1\"; do
+              echo changed > \"$p\" && echo \"$p: $(cat {m}/request.json)\"; echo kept > \"$p\"
+            done
+            cat {m}/gen/C/stages.json
+            (echo x > {m}/request.json) 2>/dev/null || echo sealed
+            (: > {m}/new) 2>/dev/null || echo no new file
+            mount -o remount,rw {m} 2>/dev/null || echo no remount
+            unshare -r -m sh -c 'mount -o remount,rw {m} && echo x > {m}/request.json' 2>/dev/null \
+              || echo no remount in a namespace
+            echo by-mount > {m}/out/y && cat \"$0/out/y\""
+        );
+        let out = Command::new("sh")
+            .args(["-c", &script])
+            .arg(&moved)
+            .arg(root.join("link.json"))
+            .output_sandboxed(&cfg)
+            .replace(root.to_str().unwrap(), "<tmp>");
         assert_data_eq!(
-            out.join("\n"),
+            out,
             str![[r#"
-/home/u/w/runs/r.1 /srv/my home/u/w/runs/r.1 /work/runs/r.1
-/home/u/w/runs/r.1 /srv/my home/u/w/runs/r.1 /work/runs/r.1
-/r shows request.json from inside it
-its mount 99 is not in the mount table
-/home/u/w/runs/r.1 is not below its mount /data
+<tmp>/moved/request.json: kept
+<tmp>/link.json: kept
+stages
+sealed
+no new file
+no remount
+no remount in a namespace
+by-mount
+
 "#]]
         );
+        assert_eq!(util::read_to_string(&moved.join("request.json")).unwrap(), "kept\n");
     }
 
-    /// A held directory goes only in a new directory of a fresh tmpfs mounted before it, one per
-    /// sandbox, from an open directory.
+    /// A held directory or a sealed copy goes only in a new directory of a fresh tmpfs mounted
+    /// before it, one per sandbox, from an open directory, and a copy holds only plain relative
+    /// paths outside its writable directories, each once.
     #[test]
     fn a_held_mount_needs_a_fresh_parent() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1652,28 +1612,33 @@ its mount 99 is not in the mount table
             Ok(_) => "ok".to_string(),
             Err(e) => e.to_string().replace(&file_fd, "descriptor <file>"),
         };
+        let sealed = |files: &[&str], writable: &[(&str, RawFd)]| {
+            let files = files.iter().map(|f| (PathBuf::from(f), Vec::new())).collect();
+            base().with_run_sealed(fd, files, writable)
+        };
         let mut no_fresh = base();
         no_fresh.mounts.clear();
         let mut elsewhere = base();
-        elsewhere.mounts.push(Mount::Held {
-            fd,
-            at: "/var/certify-run".into(),
-            writable: Vec::new(),
-        });
+        elsewhere.mounts.push(Mount::Held { fd, at: "/var/certify-run".into() });
         let mut not_dir = base();
-        not_dir.mounts.push(Mount::Held {
-            fd: file.as_raw_fd(),
-            at: RUN_MOUNT.into(),
-            writable: Vec::new(),
-        });
+        not_dir.mounts.push(Mount::Held { fd: file.as_raw_fd(), at: RUN_MOUNT.into() });
         let out = [
             refusal(base().with_run(fd)),
             refusal(no_fresh.with_run(fd)),
             refusal(elsewhere),
-            refusal(base().with_run(fd).with_run(fd)),
+            refusal(base().with_run(fd).with_run_sealed(fd, Vec::new(), &[])),
             refusal(not_dir),
-            refusal(base().with_run_writing(fd, &[("out/x", fd)])),
-            refusal(base().with_run_writing(fd, &[(RUN_OUT, file.as_raw_fd())])),
+            refusal(sealed(
+                &["request.json", "gen/C/stages.json", "gen/C/S0.json"],
+                &[(RUN_OUT, fd)],
+            )),
+            refusal(sealed(&[], &[("out/x", fd)])),
+            refusal(sealed(&[], &[(RUN_OUT, file.as_raw_fd())])),
+            refusal(sealed(&["../x"], &[])),
+            refusal(sealed(&["/etc/x"], &[])),
+            refusal(sealed(&["out/x"], &[(RUN_OUT, fd)])),
+            refusal(sealed(&["a", "a"], &[])),
+            refusal(sealed(&["a", "a/b"], &[])),
         ];
         assert_data_eq!(
             out.join("\n"),
@@ -1683,8 +1648,14 @@ ok
 /var/certify-run is not a new directory of a fresh temporary directory the sandbox mounts before it
 a sandbox mounts at most one held directory
 descriptor <file> is not an open directory to mount at /tmp/certify-run
+ok
 out/x is not a plain name of a directory in /tmp/certify-run
 descriptor <file> is not an open directory to mount at /tmp/certify-run/out
+../x of the copy at /tmp/certify-run is not a plain relative path
+/etc/x of the copy at /tmp/certify-run is not a plain relative path
+out/x of the copy at /tmp/certify-run is in a writable directory
+a of the copy at /tmp/certify-run is given twice
+a of the copy at /tmp/certify-run is a file and a directory
 "#]]
         );
     }

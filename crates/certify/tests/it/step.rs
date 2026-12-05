@@ -54,6 +54,37 @@ fn a_signal_ends_the_step_and_its_command() {
     }
 }
 
+/// The lake fixture request, written in `run` with every file it names, its source, its documents
+/// and the stages of its stage manifest, each with the digest the request or the manifest records;
+/// the request's text, which the caller writes.
+fn whole_request(run: &Path) -> String {
+    use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake");
+    let text = std::fs::read_to_string(fixtures.join("request.json")).unwrap();
+    let mut req = CertifyRequest::read(&text).unwrap();
+    let put = |rel: &Path, text: &str| {
+        solar_certify::util::write(&run.join(rel), text).unwrap();
+        solar_certify::util::sha256(text.as_bytes())
+    };
+    req.source.sha256 = put(Path::new(&req.source.path), "contract C {}\n");
+    for d in &mut req.documents {
+        let text = if d.kind == Kind::StageManifest {
+            let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../certify-schema/tests/fixtures/stage_manifest.json");
+            let mut m = StageManifest::read(&std::fs::read_to_string(schema).unwrap()).unwrap();
+            let dir = Path::new(&d.path).parent().unwrap();
+            for s in &mut m.stages {
+                s.sha256 = put(&dir.join(&s.file), &format!("{}\n", s.file));
+            }
+            m.write()
+        } else {
+            format!("{}\n", d.path)
+        };
+        d.sha256 = put(Path::new(&d.path), &text);
+    }
+    req.write()
+}
+
 /// Writes an executable script.
 fn script(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -170,11 +201,11 @@ fn a_build_gets_the_run_directory_from_its_handle() {
 d=/tmp/certify-run
 cat \"$d/request.json\" > /dev/null || exit 3
 : > \"$d/out/ready\"
-n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
+n=0; while [ ! -f \"$d/out/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
 if (echo overwritten > \"$d/request.json\") 2>/dev/null; then : > \"$d/out/overwrote\"; fi
 echo part > \"$d/out/X.report.json\"
 : > \"$d/out/done\"
-n=0; while [ ! -f \"$d/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
+n=0; while [ ! -f \"$d/out/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
 echo olean > \"$out\"\n",
     );
     script(&tc.join("bin/leanchecker"), "#!/bin/sh\n");
@@ -193,12 +224,13 @@ echo olean > \"$out\"\n",
         solar_certify::util::private_run_dir(&home, Path::new("runs"), "r").unwrap(),
     );
     let request = staging.path().join("request.json");
-    solar_certify::util::write(&request, "{}").unwrap();
+    let text = whole_request(staging.path());
+    solar_certify::util::write(&request, &text).unwrap();
     for d in solar_certify::sandbox::RUN_OUTPUTS {
         staging.mkdir(d).unwrap();
     }
     lean.staging = Some(staging.clone());
-    lean.expect(&request, solar_certify::util::sha256(b"{}"));
+    lean.expect(&request, solar_certify::util::sha256(text.as_bytes()));
     lean.current = Some(request);
     let fd = staging.fd().to_string();
     lean.build_prefix = [
@@ -220,11 +252,11 @@ echo olean > \"$out\"\n",
         wait_for("the build to start", || held.join("out/ready").exists());
         std::fs::rename(&shown, &moved).unwrap();
         std::os::unix::fs::symlink(&link_to, &shown).unwrap();
-        std::fs::write(held.join("go"), "").unwrap();
+        std::fs::write(held.join("out/go"), "").unwrap();
         wait_for("the build's report", || held.join("out/done").exists());
         std::fs::remove_file(&shown).unwrap();
         std::fs::rename(&moved, &shown).unwrap();
-        std::fs::write(held.join("back"), "").unwrap();
+        std::fs::write(held.join("out/back"), "").unwrap();
     });
     let built = lean.build(&["X".into()]);
     racer.join().unwrap();
@@ -235,17 +267,19 @@ echo olean > \"$out\"\n",
         "part\n"
     );
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    // The request is mounted read-only into the step: its write failed and the bytes are kept.
-    assert_eq!(std::fs::read_to_string(staging.path().join("request.json")).unwrap(), "{}");
+    // The step reads a sealed copy of the request: its write failed and the bytes are kept.
+    assert_eq!(std::fs::read_to_string(staging.path().join("request.json")).unwrap(), text);
     assert!(!staging.path().join("out/overwrote").exists());
 }
 
-/// With the run's directory outside the home, as with a checkout outside it, a build's step finds
-/// the request read-only by the directory's own path as well as at the run's fixed path: a command
-/// that edits it by that path and puts it back fails to, and writes nothing beside it, while the
-/// run's out directory takes its writes by either path.
+/// With the run's directory outside the home, as with a checkout outside it, a build's step reads
+/// a sealed copy of the request at the run's fixed path: a command that changes the request by
+/// the directory's own path still reads the bytes the run wrote there, the copy takes no write,
+/// and the run's out directory, mounted from the handle passed for it, takes the command's writes
+/// by either path. Started again with the request changed, the step refuses with its own status
+/// and the command never runs.
 #[test]
-fn a_step_cannot_edit_the_request_by_its_own_path() {
+fn a_step_reads_a_sealed_copy_of_the_request() {
     if let Err(e) = solar_certify::sandbox::check_userns() {
         eprintln!("skipped: {e}");
         return;
@@ -260,36 +294,55 @@ fn a_step_cannot_edit_the_request_by_its_own_path() {
     for d in solar_certify::sandbox::RUN_OUTPUTS {
         staging.mkdir(d).unwrap();
     }
+    let out = staging.open_dir("out").unwrap();
     let shown = staging.shown().to_path_buf();
-    solar_certify::util::write(&shown.join("request.json"), "{}").unwrap();
+    let text = whole_request(&shown);
+    solar_certify::util::write(&shown.join("request.json"), &text).unwrap();
+    let sha256 = solar_certify::util::sha256(text.as_bytes()).to_string();
     let script = "d=\"$0\"; m=/tmp/certify-run
-if (echo changed > \"$d/request.json\") 2>/dev/null; then
-  echo \"edited: $(cat \"$m/request.json\")\"; printf '{}' > \"$d/request.json\"
-fi
-(: > \"$d/beside\") 2>/dev/null && echo beside
+printf changed > \"$d/request.json\" && echo changed by its path
+grep -q certify_request \"$m/request.json\" && echo the copy is the request
+(printf x > \"$m/request.json\") 2>/dev/null || echo the copy is read-only
 echo by-name > \"$d/out/x\" && echo by-mount > \"$m/out/y\" && echo outputs written";
-    let fd = staging.fd();
-    let mut cmd = Command::new(super::DRIVER);
-    cmd.args(["step", "--rw"])
-        .arg(&build)
-        .args(["--run-fd", &fd.to_string(), "--unit", "t", "--", "sh", "-c", script])
-        .arg(&shown)
-        .env("HOME", &home)
-        .stdout(Stdio::piped());
-    // SAFETY: fcntl on the descriptor the test holds, so that the step inherits it.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "outputs written\n");
-    assert_eq!(std::fs::read_to_string(shown.join("request.json")).unwrap(), "{}");
-    assert!(!shown.join("beside").exists());
+    let (fd, out_fd) = (staging.fd(), out.fd());
+    let step = || {
+        let mut cmd = Command::new(super::DRIVER);
+        cmd.args(["step", "--rw"])
+            .arg(&build)
+            .args(["--run-fd", &fd.to_string(), "--request", "request.json"])
+            .args(["--request-sha256", &sha256, "--output", &format!("out={out_fd}")])
+            .args(["--unit", "t", "--", "sh", "-c", script])
+            .arg(&shown)
+            .env("HOME", &home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // SAFETY: fcntl on the descriptors the test holds, so that the step inherits them.
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in [fd, out_fd] {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        cmd.output().unwrap()
+    };
+    let ran = step();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "changed by its path\nthe copy is the request\nthe copy is read-only\noutputs written\n"
+    );
+    assert_eq!(std::fs::read_to_string(shown.join("request.json")).unwrap(), "changed");
     assert_eq!(std::fs::read_to_string(shown.join("out/x")).unwrap(), "by-name\n");
     assert_eq!(std::fs::read_to_string(shown.join("out/y")).unwrap(), "by-mount\n");
+    std::fs::remove_file(shown.join("out/x")).unwrap();
+    let refused = step();
+    assert_eq!(refused.status.code(), Some(solar_certify::step::REFUSED));
+    assert_eq!(refused.stdout, b"");
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("request.json is not the file the run wrote"), "{stderr}");
+    assert!(!shown.join("out/x").exists());
 }

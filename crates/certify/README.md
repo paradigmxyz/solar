@@ -78,22 +78,26 @@ prints `certify: error: MESSAGE` and exits non-zero:
   it the run records the trusted-build caveat. The checkout's `.lake` is opened once without
   following a link and the caches are removed through that handle; a `.lake` that is a symbolic
   link is refused, so what it points at is never removed.
-- Each Lean step sees the run's directory at `/tmp/certify-run` (`sandbox::RUN_MOUNT`), in its
-  sandbox's own fresh `/tmp`, mounted from the descriptor the driver holds, never by its name:
-  the `modules`, `replay` and `check-final` steps run in a sandbox whose home is read-only but
-  the package's `.lake/build` and that mount; each build's step wrapper gets the descriptor
-  (`--run-fd`) and mounts it the same way, and the further sandbox of each Lean process mounts
-  it again over its own fresh `/tmp` (`CERTIFY_RUN_MOUNT`). A process outside that renames the
-  directory or links another in its place cannot redirect a step's writes. The mount is
-  read-only but for the run's `out/` (Lean's report, the replay's receipt and the final check's
-  document) and `replay/` (the pinned replay's closure), each mounted writable over it, so no
-  step can change the request, the source or the documents it names. The same mount covers
-  every other path that names the run's directory in the sandbox, its own path among them (as
-  with a checkout outside the home); a step whose sandbox cannot cover one does not start. Each
-  writable directory is opened once without following a link, before anything is removed: that
-  handle removes a stale document, is the directory the sandbox mounts and reads the new one.
-  The driver reads Lean's documents through the held directory, and copies the replay's receipt
-  to `replay_receipt.json`.
+- Each Lean step sees its request at `/tmp/certify-run` (`sandbox::RUN_MOUNT`), in its
+  sandbox's own fresh `/tmp`, as a sealed copy: the request, its source, every document it
+  names and every stage of its stage manifest, read through the descriptor the driver holds
+  without following a link, checked against the digests the run recorded
+  (`run::request_inputs`), written into a fresh tmpfs inside the sandbox and then remounted
+  read-only. The `modules`, `replay` and `check-final` steps run in a sandbox whose home is
+  read-only but the package's `.lake/build`; each build's step wrapper gets the descriptor, the
+  request and its digest (`--run-fd`, `--request`, `--request-sha256`) and makes the same copy,
+  and the further sandbox of each Lean process mounts that copy again over its own fresh `/tmp`
+  (`CERTIFY_RUN_MOUNT`). No path, name or link outside the sandbox reaches the copy, so a step
+  that changes the run's files by the directory's own path, through a hard link, or after the
+  directory moved still reads what the run checked, and whatever it leaves changed fails the run
+  at its end. The only writable part is the run's `out/` (Lean's report, the replay's receipt
+  and the final check's document) and `replay/` (the pinned replay's closure): each is opened
+  once per request without following a link, before anything is removed, and that one handle
+  removes a stale document, is mounted writable in each step of the request (passed to a build's
+  wrapper as `--output`) and reads what it wrote; a process outside that renames the directory
+  or links another in its place cannot redirect a step's writes. The driver copies the replay's
+  receipt to `replay_receipt.json`. A wrapper that refuses to start a step exits 125
+  (`step::REFUSED`), which is never a module that does not check.
   The output of every lake process goes to the run's `lake.log`, opened through the held
   directory and never through a link.
 - The run ends with the digests the driver took, never taken again: before the record, receipts,
@@ -125,7 +129,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
   checkout's `Certify/Negative/negatives-table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
   named by `certify_request.<id>.json`, whose `negative` carries the id and expected class; the
-  mutant passes when Lean's report refuses a theorem with that class. Without the table no
+  mutant passes when Lean's report refuses a theorem with that class. The report is the one the
+  mutant's own steps wrote, read through the output directory they hold, and only after builds
+  that ran and failed to check: a build stopped by anything else (a request that changed, a step
+  that refused to start) fails the control whatever report there is. Without the table no
   control runs, the run records a caveat and cannot reach `CERTIFIED`.
 - solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
   `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
