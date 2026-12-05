@@ -19,6 +19,25 @@
 //! Environment reads that calls or creates change (balances, code size and hash, return data
 //! size) stay in loops that call or create. Frame loads and the free memory pointer never move.
 //!
+//! A loop that may run zero times has no block that runs only when it is entered, so a read the
+//! first iteration executes cannot leave it. In gas mode, a second step gives such a loop one.
+//! When the loop's header only speculates instructions and branches into the body or out to an
+//! exit block that only it reaches, a copy of the header's test ends the preheader and a new
+//! preheader behind it takes the hoists. Control reaches it only when the first iteration runs,
+//! so a read that the body executes on every path out of the loop, and that nothing in the loop
+//! writes, moves there. Behind the guard, a slot hash may also move above a check, since it has
+//! no effect a failing check would skip, and a read that expands memory stays in a loop that
+//! reads the memory size or calls. The exit block gets a phi for each header value read at or
+//! after it, taking the value the preheader would have produced. The guard costs the copied
+//! instructions and a branch once per entry, so it is built only when the saving of the reads
+//! that need it, over the expected iterations beyond the first, repays that and the deposit of
+//! its bytes:
+//!
+//! ```text
+//! preheader: ...; jumpi test', entry, exit      entry: hoisted reads; jump header
+//! header: ...; jumpi test, body, exit           exit: v' = phi [header: v], [preheader: v_0]
+//! ```
+//!
 //! In gas mode, a loop without a computable trip count counts as running
 //! `2^MAX_TRIP_COUNT_BITS` times, so scalar evolution still bounds its affine offsets, far below
 //! a wrap of the address space.
@@ -157,6 +176,9 @@ struct LoopOptContext<'a> {
     inst_blocks: &'a IndexVec<InstId, Option<BlockId>>,
     /// The loop's blocks from which it can actually exit.
     exiting: &'a [BlockId],
+    /// Whether a copy of the loop's entry test guards its preheader: whatever runs only after
+    /// that test passes runs on the first iteration.
+    guarded: bool,
 }
 
 impl LoopOptContext<'_> {
@@ -195,6 +217,34 @@ impl Scratch {
 
 /// Maximum number of instructions hoisted from one loop.
 const MAX_LICM_HOISTED_INSTS: usize = 8;
+
+/// How [`LoopOptimizer::apply_licm`] treats the loop's entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardMode {
+    /// The loop's entry is unguarded, so a hoist needs an execution guarantee.
+    Off,
+    /// Insert a copy of the loop's entry test when a hoist needs it.
+    Insert,
+    /// The preheader is behind a copy of the loop's entry test.
+    Entered,
+}
+
+/// A copy of a loop's entry test in front of the loop, see [`LoopOptimizer::guard_plan`].
+struct GuardPlan {
+    preheader: BlockId,
+    header: BlockId,
+    /// The block the header leaves the loop to.
+    exit: BlockId,
+    condition: ValueId,
+    /// Whether the header enters the body when its condition is true.
+    enters_on_true: bool,
+    /// The header instructions the test needs, in order.
+    copied: Vec<InstId>,
+    /// The header values read at or after the exit.
+    live_out: Vec<ValueId>,
+    /// The blocks the exit reaches without passing the header.
+    reachable: DenseBitSet<BlockId>,
+}
 
 /// Loop optimizer.
 pub(super) struct LoopOptimizer {
@@ -237,19 +287,7 @@ impl LoopOptimizer {
                 &mut scratch.values,
             );
         }
-        let inst_blocks = func.inst_block_table();
-        let mut carried = loops
-            .iter()
-            .map(|loop_data| {
-                let words = Self::carried_words(
-                    func,
-                    loop_data,
-                    |inst| Self::in_loop(loop_data, &inst_blocks, inst),
-                    &mut scratch.values,
-                );
-                (loop_data.header, words)
-            })
-            .collect::<FxHashMap<_, _>>();
+        let mut carried = Self::carried_counts(func, &loops, &mut scratch.values);
         if self.hoist_cheap {
             // Outer loops first, so a sum an inner loop shares with its outer loop is rewritten
             // with the outer loop's view of the index.
@@ -261,10 +299,87 @@ impl LoopOptimizer {
             }
         }
         for loop_data in &loops {
-            self.apply_licm(func, loop_data, cfg.dominators(), &loops, &mut carried, &mut scratch);
+            self.apply_licm(
+                func,
+                loop_data,
+                cfg.dominators(),
+                &loops,
+                &mut carried,
+                &mut scratch,
+                GuardMode::Off,
+            );
+        }
+        if self.hoist_cheap {
+            let headers = loops.iter().map(|loop_data| loop_data.header).collect();
+            self.hoist_behind_guards(func, cfg, headers, &mut scratch);
         }
 
         self.hoisted
+    }
+
+    /// Hoists what a loop reads only once its entry test has passed, behind a copy of that test
+    /// in front of the loop. The ordinary hoists have moved instructions since the loops were
+    /// analyzed, and each insertion changes the CFG, so the analyses are rebuilt before the
+    /// first loop and after each insertion. A second round then hoists what the first one's
+    /// hoists exposed, such as a load of a hoisted slot hash, into the same preheader.
+    fn hoist_behind_guards(
+        &mut self,
+        func: &mut Function,
+        mut cfg: Rc<CfgInfo>,
+        headers: Vec<BlockId>,
+        scratch: &mut Scratch,
+    ) {
+        let mut stale = true;
+        let mut loops = Vec::new();
+        let mut carried = FxHashMap::default();
+        for header in headers {
+            for mode in [GuardMode::Insert, GuardMode::Entered] {
+                if stale {
+                    let info = LoopAnalyzer::new().analyze_with_cfg(func, Rc::clone(&cfg));
+                    loops = info.loops.into_values().collect();
+                    carried = Self::carried_counts(func, &loops, &mut scratch.values);
+                    stale = false;
+                }
+                let Some(loop_data) = loops.iter().find(|loop_data| loop_data.header == header)
+                else {
+                    break;
+                };
+                if !self.apply_licm(
+                    func,
+                    loop_data,
+                    cfg.dominators(),
+                    &loops,
+                    &mut carried,
+                    scratch,
+                    mode,
+                ) {
+                    break;
+                }
+                cfg = Rc::new(CfgInfo::new(func));
+                stale = true;
+            }
+        }
+    }
+
+    /// The words each loop carries, keyed by header.
+    fn carried_counts(
+        func: &Function,
+        loops: &[Loop],
+        seen: &mut DenseBitSet<ValueId>,
+    ) -> FxHashMap<BlockId, usize> {
+        let inst_blocks = func.inst_block_table();
+        loops
+            .iter()
+            .map(|loop_data| {
+                let words = Self::carried_words(
+                    func,
+                    loop_data,
+                    |inst| Self::in_loop(loop_data, &inst_blocks, inst),
+                    seen,
+                );
+                (loop_data.header, words)
+            })
+            .collect()
     }
 
     /// The words the backend carries through a loop: the header's phis and the values defined
@@ -370,6 +485,7 @@ impl LoopOptimizer {
         delta
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_licm(
         &mut self,
         func: &mut Function,
@@ -378,11 +494,18 @@ impl LoopOptimizer {
         loops: &[Loop],
         carried: &mut FxHashMap<BlockId, usize>,
         scratch: &mut Scratch,
-    ) {
-        let Some(preheader) = loop_data.preheader else { return };
+        mode: GuardMode,
+    ) -> bool {
+        let Some(preheader) = loop_data.preheader else { return false };
         if loop_data.invariant_insts.is_empty() {
-            return;
+            return false;
         }
+        let plan = if mode == GuardMode::Insert {
+            let Some(plan) = self.guard_plan(func, loop_data, dominators) else { return false };
+            Some(plan)
+        } else {
+            None
+        };
 
         let scev = ScalarEvolution::analyze(func, loop_data);
         let inst_blocks = func.inst_block_table();
@@ -393,7 +516,9 @@ impl LoopOptimizer {
             dominators,
             inst_blocks: &inst_blocks,
             exiting: &exiting,
+            guarded: mode != GuardMode::Off,
         };
+        let unguarded = LoopOptContext { guarded: false, ..ctx };
         let mut roots: Vec<InstId> = loop_data
             .invariant_insts
             .iter()
@@ -403,7 +528,17 @@ impl LoopOptimizer {
             })
             .collect();
         if roots.is_empty() {
-            return;
+            return false;
+        }
+        if let Some(plan) = &plan {
+            let saving = roots
+                .iter()
+                .filter(|&&root| !self.can_hoist_safely(func, root, unguarded))
+                .map(|&root| self.target.licm_saving(func, root))
+                .sum();
+            if !self.guard_pays(func, plan, saving, loop_data.trip_count) {
+                return false;
+            }
         }
         roots.sort_unstable_by_key(|&inst_id| {
             (Reverse(self.target.licm_saving(func, inst_id)), inst_id.index())
@@ -468,8 +603,16 @@ impl LoopOptimizer {
         }
 
         if selected.is_empty() {
-            return;
+            return false;
         }
+
+        let needs_guard = plan.as_ref().filter(|_| {
+            selected.iter().any(|inst_id| !self.can_hoist_safely(func, inst_id, unguarded))
+        });
+        let preheader = match needs_guard {
+            Some(plan) => Self::insert_guard(func, plan),
+            None => preheader,
+        };
 
         visiting.clear();
         let ordered = self.topological_sort_instructions(func, selected, visiting);
@@ -489,6 +632,7 @@ impl LoopOptimizer {
             }
         }
         self.reuse_hoisted_loads(func, loop_data, preheader, &moved);
+        needs_guard.is_some()
     }
 
     /// Replaces each hoisted load with the word the preheader just stored there, when nothing
@@ -603,8 +747,20 @@ impl LoopOptimizer {
         let inst = func.inst(inst_id);
 
         if matches!(inst.kind, InstKind::StorageArrayDataSlot(_) | InstKind::MappingSlot(..)) {
-            return self.slot_hash_scratch_is_private(func, inst_id)
-                && self.hoist_execution_guaranteed(func, inst_id, ctx);
+            // A hash of constants folds to a constant, so moving it saves nothing. It has no
+            // effect but its scratch writes, which a check that exits first overwrites or never
+            // observes, so behind a guard it may move above one.
+            if ctx.guarded
+                && inst.kind.operands().into_iter().all(|value| func.value_u256(value).is_some())
+            {
+                return false;
+            }
+            return self.slot_hash_scratch_is_private(func, inst_id, ctx.guarded)
+                && if ctx.guarded {
+                    self.runs_with_the_loop(inst_id, ctx)
+                } else {
+                    self.hoist_execution_guaranteed(func, inst_id, ctx)
+                };
         }
         if inst.kind.has_side_effects() {
             return false;
@@ -619,6 +775,7 @@ impl LoopOptimizer {
             // it never did.
             InstKind::Load(addr, PtrLocation::Memory) => {
                 return self.hoist_execution_guaranteed(func, inst_id, ctx)
+                    && !(ctx.guarded && self.loop_observes_memory_size(func, ctx.loop_data))
                     && !self.loop_may_mutate_memory_range(func, ctx, addr, Some(32));
             }
             // A frame slot's address is implicit until frame lowering. Keep the load in place so a
@@ -626,6 +783,7 @@ impl LoopOptimizer {
             InstKind::FrameLoad { .. } => return false,
             InstKind::Keccak256(offset, size) => {
                 return self.hoist_execution_guaranteed(func, inst_id, ctx)
+                    && !(ctx.guarded && self.loop_observes_memory_size(func, ctx.loop_data))
                     && !self.loop_may_mutate_memory_range(func, ctx, offset, func.value_u64(size));
             }
             InstKind::Load(slot, location @ (PtrLocation::Storage | PtrLocation::Transient)) => {
@@ -677,24 +835,35 @@ impl LoopOptimizer {
         inst_id: InstId,
         ctx: LoopOptContext<'_>,
     ) -> bool {
-        let loop_data = ctx.loop_data;
-        let Some(inst_block) = ctx.loop_block(inst_id) else { return false };
-
         // Semantic checks and calls can exit without a CFG edge. The candidate must execute
         // before each such operation, including those earlier in its own block.
-        for block_id in &loop_data.blocks {
-            if block_id != inst_block && ctx.dominators.dominates(inst_block, block_id) {
-                continue;
-            }
-            if func.blocks[block_id]
-                .instructions
-                .iter()
-                .take_while(|&&other| other != inst_id)
-                .any(|&other| func.inst(other).kind.effects().control.any())
-            {
-                return false;
-            }
-        }
+        self.runs_before_checks(func, inst_id, ctx) && self.runs_with_the_loop(inst_id, ctx)
+    }
+
+    /// Whether no semantic check or call that may exit without a CFG edge can run before
+    /// `inst_id` in an iteration.
+    fn runs_before_checks(
+        &self,
+        func: &Function,
+        inst_id: InstId,
+        ctx: LoopOptContext<'_>,
+    ) -> bool {
+        let Some(inst_block) = ctx.loop_block(inst_id) else { return false };
+        ctx.loop_data.blocks.iter().all(|block_id| {
+            (block_id != inst_block && ctx.dominators.dominates(inst_block, block_id))
+                || !func.blocks[block_id]
+                    .instructions
+                    .iter()
+                    .take_while(|&&other| other != inst_id)
+                    .any(|&other| func.inst(other).kind.effects().control.any())
+        })
+    }
+
+    /// Whether every path that leaves the loop, or runs the loop on, passes the block of
+    /// `inst_id`, so that it runs whenever the loop does.
+    fn runs_with_the_loop(&self, inst_id: InstId, ctx: LoopOptContext<'_>) -> bool {
+        let loop_data = ctx.loop_data;
+        let Some(inst_block) = ctx.loop_block(inst_id) else { return false };
 
         // No live exit means the loop only terminates by running out of gas,
         // which consumes the entire gas budget regardless of what executes
@@ -706,9 +875,265 @@ impl LoopOptimizer {
             return true;
         }
 
+        // Behind the entry test's copy, control reaches the body, and every way on from there,
+        // an exit other than the header's or a back edge, passes the instruction's block.
+        let leaves_through_block = |block| ctx.dominators.dominates(inst_block, block);
+        if ctx.guarded
+            && ctx
+                .exiting
+                .iter()
+                .all(|&block| block == loop_data.header || leaves_through_block(block))
+            && loop_data.back_edges.iter().all(|&latch| leaves_through_block(latch))
+        {
+            return true;
+        }
+
         loop_data.trip_count.is_some_and(|trip| trip >= 1)
             && ctx.exiting.len() == 1
             && loop_data.back_edges.iter().all(|&latch| ctx.dominators.dominates(inst_block, latch))
+    }
+
+    /// Plans a copy of the loop's entry test in front of it, when the loop is entered through a
+    /// dedicated preheader and its header branches into the body or out of the loop to an exit
+    /// block that only the header reaches. The copy decides whether the loop runs at all, so code
+    /// that the loop's first iteration always executes may move behind it without running on a
+    /// zero-trip entry.
+    ///
+    /// The header's instructions all speculate, so skipping them on that entry is unobservable.
+    /// The new edge into the exit block bypasses the header, so each header value read at or
+    /// after the exit gets a phi there. Every reader of a header value that the exit reaches
+    /// without passing the header must lie behind the exit, or the plan fails.
+    fn guard_plan(
+        &self,
+        func: &Function,
+        loop_data: &Loop,
+        dominators: &DominatorTree,
+    ) -> Option<GuardPlan> {
+        let preheader = loop_data.preheader?;
+        let header = loop_data.header;
+        if !matches!(func.blocks[preheader].terminator, Some(Terminator::Jump(target)) if target == header)
+        {
+            return None;
+        }
+        let Some(Terminator::Branch { condition, then_block, else_block }) =
+            func.blocks[header].terminator
+        else {
+            return None;
+        };
+        let (exit, enters_on_true) =
+            match (loop_data.blocks.contains(then_block), loop_data.blocks.contains(else_block)) {
+                (true, false) => (else_block, true),
+                (false, true) => (then_block, false),
+                _ => return None,
+            };
+        if func.blocks[exit].predecessors.as_slice() != [header] {
+            return None;
+        }
+
+        let mut header_values = FxHashSet::default();
+        for &inst_id in &func.blocks[header].instructions {
+            let kind = &func.inst(inst_id).kind;
+            if !matches!(kind, InstKind::Phi(_))
+                && (kind.effect_kind() != EffectKind::Pure || !kind.effects().can_speculate())
+            {
+                return None;
+            }
+            header_values.extend(func.inst_result_value(inst_id));
+        }
+
+        // The header values the preheader must produce: the test, what the exit block's phis
+        // take from the header, and what is read at or after the exit.
+        let mut demanded = FxHashSet::default();
+        demanded.insert(condition);
+        for &inst_id in &func.blocks[exit].instructions {
+            if let InstKind::Phi(incoming) = &func.inst(inst_id).kind {
+                demanded.extend(
+                    incoming.iter().filter(|&&(from, _)| from == header).map(|&(_, value)| value),
+                );
+            }
+        }
+        let mut live_out = Vec::new();
+        let reachable = Self::reachable_avoiding(func, exit, header);
+        for block in reachable.iter() {
+            let contents = &func.blocks[block];
+            let mut uses = Vec::new();
+            for &inst_id in &contents.instructions {
+                match &func.inst(inst_id).kind {
+                    InstKind::Phi(incoming) => uses.extend(
+                        incoming
+                            .iter()
+                            .filter(|&&(from, _)| reachable.contains(from))
+                            .map(|&(from, value)| (from, value)),
+                    ),
+                    kind => uses.extend(kind.operands().into_iter().map(|value| (block, value))),
+                }
+            }
+            if let Some(term) = &contents.terminator {
+                term.visit_operands(|value| uses.push((block, value)));
+            }
+            for (at, value) in uses {
+                if !header_values.contains(&value) {
+                    continue;
+                }
+                if !dominators.dominates(exit, at) {
+                    return None;
+                }
+                if !live_out.contains(&value) {
+                    live_out.push(value);
+                }
+            }
+        }
+        demanded.extend(live_out.iter().copied());
+
+        // Operands precede their users, so one backward walk finds the closure.
+        let mut copied = Vec::new();
+        for &inst_id in func.blocks[header].instructions.iter().rev() {
+            if let Some(result) = func.inst_result_value(inst_id)
+                && demanded.contains(&result)
+                && !matches!(func.inst(inst_id).kind, InstKind::Phi(_))
+            {
+                demanded.extend(func.inst(inst_id).kind.operands());
+                copied.push(inst_id);
+            }
+        }
+        copied.reverse();
+        Some(GuardPlan {
+            preheader,
+            header,
+            exit,
+            condition,
+            enters_on_true,
+            copied,
+            live_out,
+            reachable,
+        })
+    }
+
+    /// The blocks reachable from `start` without entering `avoided`.
+    fn reachable_avoiding(
+        func: &Function,
+        start: BlockId,
+        avoided: BlockId,
+    ) -> DenseBitSet<BlockId> {
+        let mut reached = DenseBitSet::new_empty(func.blocks.len());
+        let mut pending = vec![start];
+        while let Some(block) = pending.pop() {
+            if block != avoided && reached.insert(block) {
+                pending
+                    .extend(func.blocks[block].terminator.iter().flat_map(Terminator::successors));
+            }
+        }
+        reached
+    }
+
+    /// Whether the `saving` gas per iteration that the guard allows repays it. The preheader
+    /// runs the copied instructions, the branch and the jump into the loop once more, and the
+    /// loop makes `trip_count` iterations, or [`Target::UNCOUNTED_LOOP_ITERATIONS`] when it has
+    /// no known count. The first iteration saves nothing, as its instructions run once either
+    /// way. The gas that remains per entry must also outweigh the deposit of the guard's bytes.
+    fn guard_pays(
+        &self,
+        func: &Function,
+        plan: &GuardPlan,
+        saving: u32,
+        trip_count: Option<u64>,
+    ) -> bool {
+        let guard =
+            plan.copied.iter().fold(self.target.branch() + self.target.jump(), |cost, &inst_id| {
+                cost + self.target.op(&func.inst(inst_id).kind.op(), |value| func.value_u256(value))
+            });
+        let trips = trip_count.unwrap_or(Target::UNCOUNTED_LOOP_ITERATIONS);
+        let saved = u64::from(saving) * trips.saturating_sub(1);
+        let spent = u64::from(self.target.runtime_gas(guard));
+        saved > spent && !self.target.deposit_repays_gas(u64::from(guard.bytes), saved - spent)
+    }
+
+    /// Puts a copy of the loop's entry test at the end of its preheader and moves the loop's
+    /// entry behind it, returning the new preheader that only the test's passing enters:
+    ///
+    /// ```text
+    /// preheader: ...; test' = copy of the header's test; jumpi test', entry, exit
+    /// entry: jump header
+    /// exit: v' = phi [header: v], [preheader: v_0]
+    /// ```
+    fn insert_guard(func: &mut Function, plan: &GuardPlan) -> BlockId {
+        let GuardPlan { preheader, header, exit, .. } = *plan;
+        // preheader: jump header => preheader: jump entry; entry: jump header
+        let entry = mir_utils::split_edge(func, preheader, header);
+
+        // The value of each header phi when the loop is entered, and of each copied instruction.
+        let mut init = FxHashMap::default();
+        for inst_id in func.blocks[header].instructions.clone() {
+            if let InstKind::Phi(incoming) = &func.inst(inst_id).kind {
+                let &(_, value) = incoming.iter().find(|&&(from, _)| from == entry).unwrap();
+                init.insert(func.inst_result_value(inst_id).unwrap(), value);
+            }
+        }
+        for &inst_id in &plan.copied {
+            let original = func.inst(inst_id);
+            let mut copy = Instruction::new(original.kind.clone(), original.result_ty);
+            copy.metadata = original.metadata.without_operand_facts();
+            copy.kind
+                .visit_operands_mut(|value| *value = init.get(value).copied().unwrap_or(*value));
+            let result = func.inst_result_value(inst_id).unwrap();
+            let (copied, copied_result) = func.alloc_value_inst(copy);
+            func.blocks[preheader].instructions.push(copied);
+            init.insert(result, copied_result);
+        }
+        let entering = |value: ValueId| init.get(&value).copied().unwrap_or(value);
+
+        // The exit block's own phis take the same values from the preheader.
+        for inst_id in func.blocks[exit].instructions.clone() {
+            if let InstKind::Phi(incoming) = &mut func.inst_mut(inst_id).kind {
+                let &(_, value) = incoming.iter().find(|&&(from, _)| from == header).unwrap();
+                incoming.push((preheader, entering(value)));
+            }
+        }
+
+        // Readers behind the exit read its phis instead of the header values.
+        let phis = plan
+            .live_out
+            .iter()
+            .map(|&value| {
+                let phi = Instruction::new(
+                    InstKind::Phi(vec![(header, value), (preheader, entering(value))]),
+                    func.value_ty(value),
+                )
+                .with_debug_loc_dropped();
+                let (inst_id, result) = func.alloc_value_inst(phi);
+                (value, (inst_id, result))
+            })
+            .collect::<FxHashMap<_, _>>();
+        let replacements = phis.iter().map(|(&value, &(_, phi))| (value, phi)).collect();
+        for block in plan.reachable.iter() {
+            for inst_id in func.blocks[block].instructions.clone() {
+                if let InstKind::Phi(incoming) = &mut func.inst_mut(inst_id).kind {
+                    for (from, value) in incoming {
+                        if plan.reachable.contains(*from)
+                            && let Some(&(_, phi)) = phis.get(value)
+                        {
+                            *value = phi;
+                        }
+                    }
+                } else {
+                    func.replace_inst_uses(inst_id, &replacements);
+                }
+            }
+            if let Some(term) = &mut func.blocks[block].terminator {
+                mir_utils::replace_terminator_uses(term, &replacements);
+            }
+        }
+        func.blocks[exit].instructions.splice(0..0, phis.values().map(|&(inst_id, _)| inst_id));
+
+        // preheader: jump entry => jumpi test', entry, exit
+        let (then_block, else_block) =
+            if plan.enters_on_true { (entry, exit) } else { (exit, entry) };
+        let branch =
+            Terminator::Branch { condition: entering(plan.condition), then_block, else_block };
+        mir_utils::replace_terminator(func, preheader, branch);
+        func.blocks[preheader].terminator_metadata =
+            func.blocks[header].terminator_metadata.without_operand_facts();
+        entry
     }
 
     /// Returns the in-loop blocks from which the loop can actually exit.
@@ -737,6 +1162,14 @@ impl LoopOptimizer {
             }
         }
         exiting
+    }
+
+    /// Whether the loop reads the memory size, directly or in a callee: a read that expands
+    /// memory and moves ahead of it changes what it sees.
+    fn loop_observes_memory_size(&self, func: &Function, loop_data: &Loop) -> bool {
+        self.loop_contains(func, loop_data, |kind| {
+            matches!(kind, InstKind::MSize) || kind.effect_kind() == EffectKind::ICall
+        })
     }
 
     fn loop_contains(
@@ -831,7 +1264,7 @@ impl LoopOptimizer {
             return true;
         };
         let Some(load) = Location::slot(location, load_alias) else { return true };
-        if !Self::can_use_storage_alias_for_licm(load_alias, ctx.loop_data) {
+        if !Self::can_use_storage_alias_for_licm(load_alias, ctx) {
             return true;
         }
 
@@ -844,7 +1277,7 @@ impl LoopOptimizer {
                         else {
                             return true;
                         };
-                        if !Self::can_use_storage_alias_for_licm(store_alias, ctx.loop_data) {
+                        if !Self::can_use_storage_alias_for_licm(store_alias, ctx) {
                             return true;
                         }
                         let Some(store) = Location::slot(location, store_alias) else {
@@ -1011,8 +1444,13 @@ impl LoopOptimizer {
         Some(alias)
     }
 
-    fn can_use_storage_alias_for_licm(alias: StorageAlias, loop_data: &Loop) -> bool {
-        matches!(alias, StorageAlias::Slot(_)) || loop_data.trip_count.is_some_and(|trip| trip > 1)
+    /// Whether the loop's hoists may rely on `alias`. A symbolic one needs a loop that runs more
+    /// than once: a known trip count above one, or a guard that [`Self::guard_pays`] priced for
+    /// the iterations of a loop of unknown count.
+    fn can_use_storage_alias_for_licm(alias: StorageAlias, ctx: LoopOptContext<'_>) -> bool {
+        matches!(alias, StorageAlias::Slot(_))
+            || ctx.guarded
+            || ctx.loop_data.trip_count.is_some_and(|trip| trip > 1)
     }
 
     fn value_defined_in_loop(func: &Function, value: ValueId, ctx: LoopOptContext<'_>) -> bool {
@@ -1129,8 +1567,16 @@ impl LoopOptimizer {
 
     /// Moving a fixed-width hash also moves its scratch writes and memory expansion. Require
     /// no other observer or clobber of scratch in the whole function, including calls; retain
-    /// the existing must-execute proof so zero-trip loops do not acquire a hash.
-    fn slot_hash_scratch_is_private(&self, func: &Function, candidate: InstId) -> bool {
+    /// the existing must-execute proof so zero-trip loops do not acquire a hash. Behind a guard
+    /// (`ignore_hashes`), another fixed-width hash does not count: it writes both words it
+    /// hashes before it reads them, so it neither observes nor depends on what a moved hash
+    /// left there.
+    fn slot_hash_scratch_is_private(
+        &self,
+        func: &Function,
+        candidate: InstId,
+        ignore_hashes: bool,
+    ) -> bool {
         let aa = &self.alias;
         let scratch = Location::Memory(MemoryLocation::new(
             MemoryAddress::absolute(0),
@@ -1140,6 +1586,13 @@ impl LoopOptimizer {
             |effects: ModRef| !effects.may_read(aa, scratch) && !effects.may_write(aa, scratch);
         func.instructions()
             .filter(|&inst| inst != candidate)
+            .filter(|&inst| {
+                !ignore_hashes
+                    || !matches!(
+                        func.inst(inst).kind,
+                        InstKind::StorageArrayDataSlot(_) | InstKind::MappingSlot(..)
+                    )
+            })
             .all(|inst| private(aa.instruction_mod_ref(func, inst)))
             && func
                 .blocks
