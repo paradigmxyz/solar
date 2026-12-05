@@ -29,12 +29,14 @@ def run(*args, env=None):
 
 
 class Checkout:
-    """A synthetic solidity-lean checkout after run.sh: inputs, generated modules and oleans."""
+    """A synthetic solidity-lean checkout after run.sh's build: inputs, generated modules and
+    oleans in the checkout's .lake, Init.Prelude in a toolchain."""
 
     def __init__(self, root):
         self.root = root
         self.lean = root / "lean"
         self.lib = self.lean / ".lake" / "build" / "lib" / "lean"
+        self.toolchain = root / "toolchain"
         for f in [
             "lakefile.lean",
             "lake-manifest.json",
@@ -50,17 +52,19 @@ class Checkout:
         ]:
             self.put(f, f"-- {f}\n")
         self.mods = {}
-        for m in [
-            f"{NAME}.Final",
-            f"{NAME}.Statement",
-            f"{NAME}.Proof",
-            "Init.Prelude",
+        for m, lib in [
+            (f"{NAME}.Final", self.lib),
+            (f"{NAME}.Statement", self.lib),
+            (f"{NAME}.Proof", self.lib),
+            ("Init.Prelude", self.toolchain / "lib" / "lean"),
         ]:
-            p = self.lib / (m.replace(".", "/") + ".olean")
+            p = lib / (m.replace(".", "/") + ".olean")
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(m.encode())
             pathlib.Path(str(p) + ".private").write_bytes(b"private " + m.encode())
             self.mods[m] = str(p)
+        (self.toolchain / "bin").mkdir()
+        (self.toolchain / "bin" / "lean").write_bytes(b"lean")
         subprocess.run(["git", "init", "-q", str(self.lean)], check=True)
         subprocess.run(
             [
@@ -89,23 +93,52 @@ class Checkout:
                 }
             )
         )
-        self.check = root / "check_final.json"
-        self.write_check(ok=True)
         self.certify = root / "certify"
         self.certify.write_bytes(b"certify")
         self.solar = root / "solar"
         self.solar.write_bytes(b"solar")
-        self.toolchain = root / "toolchain"
-        self.toolchain.mkdir()
+        self.seal_sha = {}
 
     def put(self, rel, text):
         p = self.lean / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
 
-    def write_check(self, ok, mods=None):
-        rows = [{"module": m, "path": p} for m, p in (mods or self.mods).items()]
-        self.check.write_text(
+    def listing(self, path, mods):
+        rows = [{"module": m, "path": p} for m, p in mods.items()]
+        path.write_text(json.dumps({"ok": True, "command": "modules", "modules": rows}))
+
+    def seal(self, out):
+        """run.sh's seal: the closure as the build resolved it, copied into OUT/snapshot."""
+        self.listing(out / "closure.json", self.mods)
+        r = run(
+            "seal",
+            out,
+            "--closure",
+            out / "closure.json",
+            "--toolchain",
+            self.toolchain,
+        )
+        if r.returncode == 0:
+            self.seal_sha[out] = r.stdout.strip()
+        return r
+
+    def snapshot_mods(self, out):
+        return json.loads((out / "seal.json").read_text())["modules"]
+
+    def prepare(self, out, mods=None):
+        """run.sh after the build: the seal, check-final reading MODS (by default the
+        snapshot's) and a passing binding of the fresh emit's bytes."""
+        r = self.seal(out)
+        assert r.returncode == 0, r.stderr
+        self.write_check(out, ok=True, mods=mods or self.snapshot_mods(out))
+        (out / "bind.lean").write_text(run("bind", self.fresh).stdout)
+        (out / "bind.log").write_text("")
+        (out / "bind.time").write_text("\tExit status: 0\n")
+
+    def write_check(self, out, ok, mods):
+        rows = [{"module": m, "path": p} for m, p in mods.items()]
+        (out / "check_final.json").write_text(
             json.dumps(
                 {
                     "ok": ok,
@@ -116,22 +149,27 @@ class Checkout:
             )
         )
 
-    def write(self, out):
-        return run(
-            "write",
-            self.lean,
-            out,
-            "--fresh",
-            self.fresh,
-            "--check-final",
-            self.check,
-            "--certify",
-            self.certify,
-            "--solar",
-            self.solar,
-            "--toolchain",
-            self.toolchain,
-        )
+    def write(self, out, **over):
+        opts = {
+            "fresh": self.fresh,
+            "check-final": out / "check_final.json",
+            "certify": self.certify,
+            "solar": self.solar,
+            "toolchain": self.toolchain,
+            "seal": out / "seal.json",
+            "seal-sha": self.seal_sha.get(out, "0" * 64),
+            "bind": out / "bind.lean",
+            "bind-log": out / "bind.log",
+            "bind-time": out / "bind.time",
+        }
+        opts.update({k.replace("_", "-"): v for k, v in over.items()})
+        args = [x for k, v in opts.items() for x in (f"--{k}", v)]
+        return run("write", self.lean, out, *args)
+
+
+def writable(path):
+    """Lets a test change a sealed file or directory, as an attacker with the uid could."""
+    os.chmod(path, 0o755 if os.path.isdir(path) else 0o644)
 
 
 class PlanTest(unittest.TestCase):
@@ -151,6 +189,7 @@ class PlanTest(unittest.TestCase):
 
     def written(self, out=None):
         out = out or self.out
+        self.co.prepare(out)
         r = self.co.write(out)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
@@ -158,6 +197,12 @@ class PlanTest(unittest.TestCase):
     def refused(self, r, msg):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn(msg, r.stderr)
+
+    def verify(self, sha):
+        return run("verify", self.out / "run.json", sha)
+
+    def snap(self, rel):
+        return self.out / "snapshot" / rel
 
     def test_write_then_verify(self):
         sha = self.written()
@@ -167,48 +212,122 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(os.access(run_json, os.W_OK))
         plan = json.loads(run_json.read_text())
         self.assertEqual(
-            plan["modules"][f"{NAME}.Final"], self.co.mods[f"{NAME}.Final"]
+            plan["modules"][f"{NAME}.Final"],
+            str(self.snap(f"lib/{NAME}/Final.olean")),
         )
-        self.assertIn(self.co.mods["Init.Prelude"] + ".server", plan["absent"])
-        r = run("verify", run_json, sha)
+        self.assertEqual(
+            plan["modules"]["Init.Prelude"],
+            str(self.snap("sys/lib/lean/Init/Prelude.olean")),
+        )
+        seal = json.loads((self.out / "seal.json").read_text())
+        self.assertIn("sys/lib/lean/Init/Prelude.olean.server", seal["absent"])
+        self.assertEqual(
+            self.snap(f"lib/{NAME}/Proof.olean.private").read_bytes(),
+            f"private {NAME}.Proof".encode(),
+        )
+        self.assertFalse(os.access(self.snap(f"lib/{NAME}/Final.olean"), os.W_OK))
+        self.assertFalse(os.access(self.snap("lib"), os.W_OK))
+        self.assertEqual(plan["seal"]["lib"], str(self.snap("lib")))
+        r = self.verify(sha)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = run("field", run_json, sha, "replay.theorem")
         self.assertEqual(r.stdout.strip(), f"Certified.{NAME}.Final.final")
+        r = run("sealed", self.out / "seal.json", self.co.seal_sha[self.out])
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_changed_statement_and_olean_change_the_plan_and_are_refused(self):
         sha = self.written()
         self.co.put(f"Certified/{NAME}/Statement.lean", "-- another statement\n")
         pathlib.Path(self.co.mods[f"{NAME}.Statement"]).write_bytes(b"another olean")
-        self.refused(
-            run("verify", self.out / "run.json", sha), "Statement.lean changed"
-        )
+        self.refused(self.verify(sha), "Statement.lean changed")
         out2 = self.tmp / "out2"
         out2.mkdir()
         self.assertNotEqual(self.written(out2), sha)
 
-    def test_changed_olean_alone_is_refused(self):
+    def test_checkout_olean_after_the_seal_is_harmless(self):
+        # The run reads the snapshot: another build in the checkout's .lake changes nothing.
         sha = self.written()
-        pathlib.Path(self.co.mods["Init.Prelude"]).write_bytes(b"other")
-        self.refused(run("verify", self.out / "run.json", sha), "Prelude.olean changed")
+        pathlib.Path(self.co.mods[f"{NAME}.Final"]).write_bytes(b"another build")
+        r = self.verify(sha)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_changed_private_olean_is_refused(self):
+    def test_changed_snapshot_olean_is_refused(self):
         sha = self.written()
-        pathlib.Path(self.co.mods[f"{NAME}.Proof"] + ".private").write_bytes(b"other")
-        self.refused(
-            run("verify", self.out / "run.json", sha), "Proof.olean.private changed"
-        )
+        p = self.snap("sys/lib/lean/Init/Prelude.olean")
+        writable(p)
+        p.write_bytes(b"other")
+        os.chmod(p, 0o444)
+        self.refused(self.verify(sha), "Prelude.olean changed")
 
-    def test_appeared_variant_is_refused(self):
+    def test_changed_snapshot_private_olean_is_refused(self):
         sha = self.written()
-        pathlib.Path(self.co.mods[f"{NAME}.Final"] + ".server").write_bytes(b"new")
-        self.refused(
-            run("verify", self.out / "run.json", sha), "Final.olean.server appeared"
-        )
+        p = self.snap(f"lib/{NAME}/Proof.olean.private")
+        writable(p)
+        p.write_bytes(b"other")
+        os.chmod(p, 0o444)
+        self.refused(self.verify(sha), "Proof.olean.private changed")
+
+    def test_swapped_snapshot_is_refused(self):
+        # B's snapshot moved into A's place: same paths, other modules.
+        sha = self.written()
+        out2 = self.tmp / "out2"
+        out2.mkdir()
+        pathlib.Path(self.co.mods[f"{NAME}.Proof"]).write_bytes(b"build B")
+        self.co.seal(out2)
+        writable(self.out)
+        writable(self.out / "snapshot")
+        (self.out / "snapshot").rename(self.tmp / "snapshot-a")
+        writable(out2 / "snapshot")
+        (out2 / "snapshot").rename(self.out / "snapshot")
+        os.chmod(self.out / "snapshot", 0o555)
+        self.refused(self.verify(sha), "Proof.olean changed")
+
+    def test_extra_snapshot_file_is_refused(self):
+        sha = self.written()
+        d = self.snap(f"lib/{NAME}")
+        writable(d)
+        (d / "Final.olean.server").write_bytes(b"new")
+        os.chmod(d / "Final.olean.server", 0o444)
+        os.chmod(d, 0o555)
+        self.refused(self.verify(sha), "Final.olean.server is not sealed")
+
+    def test_missing_snapshot_file_is_refused(self):
+        sha = self.written()
+        d = self.snap(f"lib/{NAME}")
+        writable(d)
+        (d / "Proof.olean.private").unlink()
+        os.chmod(d, 0o555)
+        self.refused(self.verify(sha), "Proof.olean.private is missing")
+
+    def test_writable_snapshot_file_is_refused(self):
+        sha = self.written()
+        writable(self.snap(f"lib/{NAME}/Final.olean"))
+        self.refused(self.verify(sha), "Final.olean is writable")
+
+    def test_symlinked_snapshot_file_is_refused(self):
+        sha = self.written()
+        d = self.snap(f"lib/{NAME}")
+        writable(d)
+        (d / "Final.olean").unlink()
+        (d / "Final.olean").symlink_to(self.co.mods[f"{NAME}.Final"])
+        os.chmod(d, 0o555)
+        self.refused(self.verify(sha), "Final.olean is a symlink")
+
+    def test_changed_toolchain_is_refused(self):
+        sha = self.written()
+        (self.co.toolchain / "bin" / "lean").write_bytes(b"another lean")
+        self.refused(self.verify(sha), "changed")
 
     def test_changed_certify_is_refused(self):
         sha = self.written()
         self.co.certify.write_bytes(b"other certify")
-        self.refused(run("verify", self.out / "run.json", sha), "certify changed")
+        self.refused(self.verify(sha), "certify changed")
+
+    def test_changed_binding_is_refused(self):
+        sha = self.written()
+        p = self.out / "bind.log"
+        p.write_text("error\n")
+        self.refused(self.verify(sha), "bind.log changed")
 
     def test_existing_manifest_is_not_replaced(self):
         sha = self.written()
@@ -218,52 +337,109 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((self.out / "run.json").read_bytes(), before)
         self.assertEqual((self.out / "run.json.sha256").read_text().split()[0], sha)
 
+    def test_existing_snapshot_is_not_replaced(self):
+        self.written()
+        before = (self.out / "seal.json").read_bytes()
+        self.refused(self.co.seal(self.out), "already holds a sealed snapshot")
+        self.assertEqual((self.out / "seal.json").read_bytes(), before)
+
+    def test_olean_off_its_module_path_is_refused(self):
+        other = self.tmp / "Other.olean"
+        other.write_bytes(b"x")
+        self.co.mods[f"{NAME}.Proof"] = str(other)
+        self.refused(self.co.seal(self.out), "is not at its module path")
+
     def test_wrong_or_missing_sha_is_refused(self):
         self.written()
-        self.refused(
-            run("verify", self.out / "run.json", "0" * 64), "is not the run manifest"
-        )
-        self.refused(run("verify", self.out / "run.json", ""), "must be given")
+        self.refused(self.verify("0" * 64), "is not the run manifest")
+        self.refused(self.verify(""), "must be given")
         self.refused(
             run("field", self.out / "run.json", "0" * 64, "lean_dir"), "is not the run"
         )
 
     def test_failed_check_final_is_refused(self):
-        self.co.write_check(ok=False)
+        self.co.prepare(self.out)
+        self.co.write_check(self.out, ok=False, mods=self.co.snapshot_mods(self.out))
         self.refused(self.co.write(self.out), "is not a passing check-final result")
         self.assertFalse((self.out / "run.json").exists())
 
     def test_missing_statement_module_is_refused(self):
-        mods = dict(self.co.mods)
+        self.co.prepare(self.out)
+        mods = dict(self.co.snapshot_mods(self.out))
         del mods[f"{NAME}.Statement"]
-        self.co.write_check(ok=True, mods=mods)
+        self.co.write_check(self.out, ok=True, mods=mods)
         self.refused(self.co.write(self.out), "does not hold")
+
+    def test_check_final_of_the_checkout_is_refused(self):
+        # check-final that read the checkout's .lake, not the snapshot, is not the sealed run.
+        self.co.prepare(self.out, mods=self.co.mods)
+        self.refused(self.co.write(self.out), "did not read the sealed snapshot")
+        self.assertFalse((self.out / "run.json").exists())
+
+    def test_check_final_of_another_seal_is_refused(self):
+        # A's result with B's modules: check-final ran on another snapshot than this run's.
+        out_b = self.tmp / "out-b"
+        out_b.mkdir()
+        self.co.prepare(out_b)
+        self.co.prepare(self.out, mods=self.co.snapshot_mods(out_b))
+        self.refused(self.co.write(self.out), "did not read the sealed snapshot")
+
+    def test_snapshot_changed_before_write_is_refused(self):
+        self.co.prepare(self.out)
+        p = self.snap(f"lib/{NAME}/Final.olean")
+        writable(p)
+        p.write_bytes(b"B")
+        os.chmod(p, 0o444)
+        self.refused(self.co.write(self.out), "is not the sealed one")
+
+    def test_wrong_seal_sha_is_refused(self):
+        self.co.prepare(self.out)
+        self.refused(self.co.write(self.out, seal_sha="0" * 64), "is not the seal")
+
+    def test_binding_of_other_bytes_is_refused(self):
+        self.co.prepare(self.out)
+        other = self.tmp / "other.json"
+        other.write_text(
+            json.dumps({"contracts": {"x.sol:UniswapV2ERC20": {"bin-runtime": "6081"}}})
+        )
+        (self.out / "bind.lean").write_text(run("bind", other).stdout)
+        self.refused(self.co.write(self.out), "does not bind the fresh emit's")
+
+    def test_failed_binding_is_refused(self):
+        self.co.prepare(self.out)
+        (self.out / "bind.time").write_text("\tExit status: 1\n")
+        self.refused(self.co.write(self.out), "did not pass")
+        (self.out / "bind.time").write_text("\tExit status: 0\n")
+        (self.out / "bind.log").write_text("warning: declaration uses 'sorry'\n")
+        self.refused(self.co.write(self.out), "printed something")
+
+    def test_bind_source(self):
+        src = run("bind", self.co.fresh).stdout
+        self.assertEqual(
+            src,
+            f"import {NAME}.Statement\n\nset_option maxRecDepth 100000 in\n"
+            f"example : Certified.{NAME}.Final.runtimeBytes =\n"
+            "    [96, 128] := by\n  decide +kernel\n",
+        )
+
+    def test_other_toolchain_is_refused(self):
+        self.co.prepare(self.out)
+        other = self.tmp / "toolchain2"
+        shutil.copytree(self.co.toolchain, other)
+        self.refused(self.co.write(self.out, toolchain=other), "seal's toolchain")
 
     def test_closure(self):
         sha = self.written()
         listing = self.tmp / "closure.json"
-        rows = [{"module": m, "path": p} for m, p in self.co.mods.items()]
-        listing.write_text(
-            json.dumps({"ok": True, "command": "modules", "modules": rows})
-        )
+        snap_mods = self.co.snapshot_mods(self.out)
+        self.co.listing(listing, snap_mods)
         r = run("closure", self.out / "run.json", sha, listing)
         self.assertEqual(r.returncode, 0, r.stderr)
         other = self.tmp / "Other.olean"
         other.write_bytes(b"x")
-        listing.write_text(
-            json.dumps(
-                {
-                    "ok": True,
-                    "modules": rows + [{"module": "Other", "path": str(other)}],
-                }
-            )
-        )
+        self.co.listing(listing, dict(snap_mods, Other=str(other)))
         self.refused(run("closure", self.out / "run.json", sha, listing), "Other at")
-        moved = [
-            dict(r, path=str(other)) if r["module"] == "Init.Prelude" else r
-            for r in rows
-        ]
-        listing.write_text(json.dumps({"ok": True, "modules": moved}))
+        self.co.listing(listing, self.co.mods)
         self.refused(
             run("closure", self.out / "run.json", sha, listing), "other modules"
         )
@@ -313,6 +489,18 @@ class ScriptTest(unittest.TestCase):
         )
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already holds a run manifest", r.stderr)
+
+    def test_run_refuses_an_out_with_a_snapshot(self):
+        out = self.tmp / "out"
+        (out / "snapshot").mkdir(parents=True)
+        r = subprocess.run(
+            ["bash", str(HERE / "run.sh"), str(self.tmp), str(self.tmp), str(out)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already holds a sealed snapshot", r.stderr)
 
     def test_replay_refuses_without_the_manifest_digest(self):
         run_json = self.tmp / "run.json"

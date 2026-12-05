@@ -5,13 +5,17 @@
 #
 # RUN_JSON is run.sh's run manifest and RUN_SHA256 (required) its SHA-256. neg.sh refuses an OUT it
 # cannot write and an OUT that already holds negatives (OUT/neg), and refuses unless the checkout
-# is the run's (plan.py verify) before the cases and again after them; it takes the checkout and
-# the fresh emit from the manifest. Each case runs under GNU time with its log and time file in
-# OUT/neg and one JSON line (name, kind, exit, log, time) in OUT/neg/results.jsonl; neg_check.py
-# then judges them all against its table and neg.sh exits with its status. A case counts only
-# when it fails with exit 1 and exactly one error, the mutation's intended diagnostic, and no sign
-# of a resource limit, a signal or a setup error; a control counts only when it passes cleanly; a
-# missing or repeated case fails the run.
+# is the run's (plan.py verify: the checkout's inputs and the sealed import snapshot) before the
+# cases and again after them; it takes the checkout, the fresh emit, the toolchain and the snapshot
+# from the manifest. The Lean cases import from the run's sealed snapshot alone (sealed.sh): the
+# modules check-final read, whatever the caller's LEAN_PATH or the checkout's .lake holds. Each
+# case runs under GNU time with its log and time file in OUT/neg and one JSON line (name, kind,
+# exit, log, time, src) in OUT/neg/results.jsonl; neg_check.py then judges them all against its
+# table and neg.sh exits with its status. A case counts only when it fails with exit 1 and exactly
+# one error, the mutation's intended diagnostic at the mutated proof site (the proof term of the
+# case's one example, in the case's own file), and no sign of a resource limit, a signal or a
+# setup error; a control counts only when it passes cleanly; a missing or repeated case fails the
+# run.
 #
 # Byte and source-digest cases are kernel refutations of the mutated binding. The property cases
 # are harness cases: the proof does not certify the mutated specification (they do not show the
@@ -31,19 +35,24 @@ d=$out/neg
 [[ -e $d ]] && { echo "refused: $d exists (negatives are never written over others)" >&2; exit 1; }
 [[ -x /usr/bin/time ]] || { echo "refused: /usr/bin/time (GNU time) is missing; it records each case's exit and peak RSS" >&2; exit 1; }
 mkdir "$d" || exit 1
+# shellcheck source=sealed.sh
+source "$here/sealed.sh"
 plan() { python3 "$here/plan.py" "$@"; }
 plan verify "$run" "$RUN_SHA256" > "$d/verify.before" || { echo "refused: the checkout is not the run's" >&2; exit 1; }
-lean=$(plan field "$run" "$RUN_SHA256" lean_dir) && fresh=$(plan field "$run" "$RUN_SHA256" fresh.path) || exit 1
+field() { plan field "$run" "$RUN_SHA256" "$1"; }
+lean=$(field lean_dir) && fresh=$(field fresh.path) && tc=$(field toolchain) && lib=$(field seal.lib) && sys=$(field seal.sys) || exit 1
+sealed_env "$lib" "$sys"
 flat=scripts/verify/uniswap-v2/UniswapV2ERC20.sol
 flat_sha=$(plan digest "$run" "$RUN_SHA256" "$flat") || exit 1
 cd "$lean" || exit 1
 results=$d/results.jsonl; : > "$results"
 sha() { sha256sum < "$1" | cut -c1-64; }
-# timed NAME KIND CMD...: CMD under GNU time, its output to OUT/neg/NAME.log, and its result line.
-timed() { local n=$1 kind=$2; shift 2
+# timed NAME KIND SRC CMD...: CMD under GNU time, its output to OUT/neg/NAME.log, and its result
+# line. SRC is the Lean case's source (where its error must be), empty for a gen case.
+timed() { local n=$1 kind=$2 src=$3; shift 3
   /usr/bin/time -v -o "$d/$n.time" "$@" > "$d/$n.log" 2>&1; local rc=$?
-  python3 -c 'import json, sys; print(json.dumps(dict(zip(["name", "kind", "exit", "log", "time"], sys.argv[1:]))))' \
-    "$n" "$kind" "$rc" "$d/$n.log" "$d/$n.time" >> "$results" || exit 1; }
+  python3 -c 'import json, sys; print(json.dumps(dict(zip(["name", "kind", "exit", "log", "time", "src"], sys.argv[1:]))))' \
+    "$n" "$kind" "$rc" "$d/$n.log" "$d/$n.time" "$src" >> "$results" || exit 1; }
 F="Certified.$name.Final"; P="Certified.$name.Proof"
 hdr="import $name.Final
 open SolarTV SolidCore.Refinement SolidCore.Spec SolidCore.Verify.Generic $F
@@ -51,7 +60,7 @@ open SolidCore.Spec.UniswapV2.ERC20.Slice (Valid transferCall balKey balanceSlot
 set_option maxRecDepth 100000"
 case_() { local n=$1 body=$2
   printf '%s\n\n%s\n' "$hdr" "$body" > "$d/$n.lean" || exit 1
-  timed "$n" lean lake env lean "$d/$n.lean"; }
+  timed "$n" lean "$d/$n.lean" "${SEALED[@]}" "$tc/bin/lean" "$d/$n.lean"; }
 case_ control "example : Statement := $P.statement"
 case_ byte_first "example : SolarTV.Export.UniswapV2ERC20.bytecode = (runtimeBytes.head! + 1) :: runtimeBytes.tail := by decide +kernel"
 case_ byte_last "example : SolidCore.Spec.UniswapV2.ERC20.Certified.code.data.toList.map (·.toNat) = runtimeBytes.dropLast ++ [runtimeBytes.getLast! ^^^ 1] := by decide +kernel"
@@ -68,7 +77,7 @@ case_ gas_minus_one "example : Expected src { specAny with gas := fun _ _ => 819
 case_ footprint_dropped "example : Expected src { specScoped with Valid := fun _ call => Valid deployed call } runtimeBytes := $P.scopedExpected"
 # The gen cases: gen.py --check writes nothing. The control must accept the run's generation.
 gen() { local n=$1 emit=$2 fs=$3
-  FLAT_SHA256=$fs timed "$n" gen python3 "$here/gen.py" "$lean" "$emit" "$name" --check; }
+  FLAT_SHA256=$fs timed "$n" gen "" python3 "$here/gen.py" "$lean" "$emit" "$name" --check; }
 gen gen_control "$fresh" "$flat_sha"
 python3 - "$fresh" "$d/fresh-mut.json" <<'EOF' || exit 1
 import json, sys

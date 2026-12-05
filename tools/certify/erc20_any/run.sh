@@ -13,14 +13,20 @@
 # digest is checked again after gen.py, the build and check-final.
 # Steps: the proof's pins; solidity-lean's certify executable (built into
 # LEAN_DIR/.lake/certify-tool before any generated module, as scripts/certify builds it); fresh
-# emit; gen.py; build; check-final (its result to OUT/check_final.json); the run manifest. Each
-# step's exit and peak RSS go to OUT/steps. The run manifest, OUT/run.json (plan.py write), records
-# what check-final accepted: the checkout's HEAD, the fresh emit, the certify and solar executables,
-# the toolchain, every input file's digest and every module of the final theorem's closure with
-# the digests of its oleans. run.sh prints its SHA-256 last (also OUT/run.json.sha256); the kernel
-# replay (replay.sh) and the negatives (neg.sh) take the manifest and that digest and refuse a
-# checkout that is not the run's. An OUT that already holds a manifest is refused. LEAN_MEMORY (MB,
-# default 12000) caps each Lean process of the builds.
+# emit; gen.py; build; the toolchain against tools/certify/toolchain.sha256; the sealed import
+# snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it, copied to
+# OUT/snapshot, hashed and made read-only); check-final (its result to OUT/check_final.json); the
+# binding of the bytes (OUT/bind.lean: the snapshot's runtimeBytes are the fresh emit's runtime
+# bytes, by decide +kernel); the run manifest. check-final and the binding import from the snapshot
+# alone (sealed.sh), and the snapshot is checked after each. Each step's exit and peak RSS go to
+# OUT/steps. The run manifest, OUT/run.json (plan.py write), records what check-final accepted: the
+# checkout's HEAD, the fresh emit, the certify and solar executables, the toolchain and its file
+# list, the seal and the binding, every input file's digest and every module of the final theorem's
+# closure, at its snapshot olean. run.sh prints its SHA-256 last (also OUT/run.json.sha256); the
+# kernel replay (replay.sh) and the negatives (neg.sh) take the manifest and that digest, refuse a
+# checkout or snapshot that is not the run's and import from the same snapshot. An OUT that already
+# holds a manifest or a snapshot is refused; the snapshot is read-only (chmod -R u+w to remove it).
+# LEAN_MEMORY (MB, default 12000) caps each Lean process of the builds.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 certify=$(cd "$here/.." && pwd)
@@ -28,9 +34,12 @@ lean=$(realpath "$1"); solar=$(realpath "$2"); out=$(realpath -m "$3"); name=erc
 mem=${LEAN_MEMORY:-12000}
 mkdir -p "$out"
 [[ -e $out/run.json || -e $out/run.json.sha256 ]] && { echo "refused: $out already holds a run manifest" >&2; exit 1; }
+[[ -e $out/snapshot || -e $out/seal.json ]] && { echo "refused: $out already holds a sealed snapshot" >&2; exit 1; }
 [[ -x /usr/bin/time ]] || { echo "refused: /usr/bin/time (GNU time) is missing; it records each step's peak RSS" >&2; exit 1; }
 # shellcheck source=../inputs.sh
 source "$certify/inputs.sh"
+# shellcheck source=sealed.sh
+source "$here/sealed.sh"
 # step NAME CMD...: CMD with its output to OUT/NAME.log. STDOUT=FILE sends its stdout to FILE alone.
 step() { local n=$1; shift
   if [[ -n ${STDOUT:-} ]]; then /usr/bin/time -v -o "$out/$n.time" "$@" > "$STDOUT" 2> "$out/$n.log"
@@ -76,18 +85,33 @@ FLAT_SHA256=$flat_sha python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" |
 proof_same "after gen.py"
 LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-1} step build lake build -v "-KleanMemory=$mem" "$name" || exit 1
 proof_same "after the build"
+# The sealed import snapshot of this build: check-final, the binding of the bytes, the replay and
+# the negatives all import from it, so the result, the bytes and the replay are of one build.
+tc=$(cd "$(dirname "$(readlink -f "$(lake env which lean)")")/.." && pwd) || { echo "refused: cannot find the toolchain" >&2; exit 1; }
+bash "$certify/toolchain_digest.sh" "$tc" "$certify/toolchain.sha256" "$out/toolchain.files" || exit 1
+STDOUT=$out/closure.json step closure lake env "$certify_bin" check-final --closure "$name.Final" || {
+  cat "$out/closure.log" >&2; echo "refused: cannot list the closure of $name.Final" >&2; exit 1; }
+seal_sha=$(python3 "$here/plan.py" seal "$out" --closure "$out/closure.json" --toolchain "$tc") || exit 1
+sealed_env "$out/snapshot/lib" "$out/snapshot/sys"
+seal_same() { python3 "$here/plan.py" sealed "$out/seal.json" "$seal_sha" >> "$out/sealed.log" || {
+  echo "refused: the sealed snapshot changed ($1)" >&2; exit 1; }; }
+seal_same "after sealing"
 # check-final: the published theorem's type is exactly the statement module's Statement, that
 # module imports no proof module, and its axioms are propext, Classical.choice and Quot.sound.
-# The statement binds the stage export's bytecode to runtimeBytes, and gen.py refuses an export
-# whose bytecode is not this run's emit; the checker's HEX gate, which reads a statement whose
-# first conjunct binds runtimeBytes, is not passed.
-STDOUT=$out/check_final.json step check_final lake env "$certify_bin" check-final "$name" "$name.Proof" || {
+# The statement binds the stage export's bytecode to runtimeBytes; the checker's HEX gate, which
+# reads a statement whose first conjunct binds runtimeBytes, is not passed: the binding step below
+# checks the snapshot's runtimeBytes against this run's emit.
+STDOUT=$out/check_final.json step check_final "${SEALED[@]}" "$certify_bin" check-final "$name" "$name.Proof" || {
   cat "$out/check_final.log" "$out/check_final.json" >&2; exit 1; }
+python3 "$here/plan.py" bind "$out/fresh.json" > "$out/bind.lean" || exit 1
+step bind "${SEALED[@]}" "$tc/bin/lean" "$out/bind.lean" || {
+  cat "$out/bind.log" >&2; echo "refused: the snapshot's runtimeBytes are not this run's emit" >&2; exit 1; }
+seal_same "after check-final and the binding"
 proof_same "after check-final"
 [[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed during the run" >&2; exit 1; }
 echo "$(proof_digest)  $te" > "$out/proof.after"
 # The run manifest: what check-final just accepted, for the replay and the negatives.
-tc=$(cd "$(dirname "$(readlink -f "$(lake env which lean)")")/.." && pwd) || { echo "refused: cannot find the toolchain" >&2; exit 1; }
 run_sha=$(python3 "$here/plan.py" write "$lean" "$out" --fresh "$out/fresh.json" --check-final "$out/check_final.json" \
-  --certify "$certify_bin" --solar "$solar" --toolchain "$tc") || exit 1
+  --certify "$certify_bin" --solar "$solar" --toolchain "$tc" --seal "$out/seal.json" --seal-sha "$seal_sha" \
+  --bind "$out/bind.lean" --bind-log "$out/bind.log" --bind-time "$out/bind.time") || exit 1
 echo "run done; run manifest $out/run.json sha256 $run_sha"
