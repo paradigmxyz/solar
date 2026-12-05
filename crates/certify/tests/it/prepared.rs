@@ -4,7 +4,7 @@
 use super::{Scratch, solar};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
-use solar_certify_schema::{Body, request::CertifyRequest};
+use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
 use std::{
     path::{Path, PathBuf},
     process::Output,
@@ -22,9 +22,9 @@ impl Scratch {
         cmd.output().unwrap()
     }
 
-    /// Runs `run --prepare-only` as [Self::prepare_certified] does, with `git`, the first on
-    /// `PATH`, running `script` before the real git.
-    fn prepare_with_git(&self, script: &str) -> Output {
+    /// Runs `run --prepare-only` as [Self::prepare_certified] does, named `name`, with `git`,
+    /// the first on `PATH`, running `script` before the real git.
+    fn prepare_with_git(&self, name: &str, script: &str) -> Output {
         let path = std::env::var_os("PATH").unwrap();
         let git =
             std::env::split_paths(&path).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
@@ -44,16 +44,36 @@ impl Scratch {
             .env("SOLIDITY_LEAN_DIR", self.path("lean"))
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
-            .args(["run", &self.path("counter.sol"), "--prepare-only"]);
+            .args(["run", &self.path("counter.sol"), "--prepare-only", "--name", name]);
         cmd.output().unwrap()
+    }
+
+    /// Runs `run --prepare-only` named `name` and this process's id, a name no earlier run
+    /// had, where the first git the driver starts once the run's request is written runs `action`
+    /// on the run's private directory `$d`, once.
+    fn act_on_the_request(&self, name: &str, action: &str) -> Output {
+        let name = format!("{name}_{}", std::process::id());
+        self.prepare_with_git(
+            &name,
+            &format!(
+                "for d in '{runs}'/{name}.*; do\n  if [ -f \"$d/certify_request.json\" ] && [ ! -e '{tmp}/acted' ]; then\n    : > '{tmp}/acted' && {action} || exit 99\n  fi\ndone",
+                runs = runs().display(),
+                tmp = self.tmp.path().display(),
+            ),
+        )
     }
 }
 
-/// The request a run's `request:` line names, under the checkout `lean`, when it is one the run
-/// could hand Lean: it reads, and every document it names is beside it with its digest.
-fn usable_request(lean: &Path, stdout: &str) -> Option<PathBuf> {
-    let rel = stdout.lines().find_map(|l| l.strip_prefix("request: "))?;
-    let path = lean.join(rel);
+/// Where the driver makes each run's private directory.
+fn runs() -> PathBuf {
+    solar_certify::cli::workspace_root().join(solar_certify::run::RUNS_DIR)
+}
+
+/// The request a run's `request:` line names, when it is one the run could hand Lean: it reads,
+/// every document it names, and the source, is beside it with its digest, and the source is the
+/// one its stage manifest names.
+fn usable_request(stdout: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(stdout.lines().find_map(|l| l.strip_prefix("request: "))?);
     let request = CertifyRequest::read(&std::fs::read_to_string(&path).ok()?).ok()?;
     let dir = path.parent()?;
     let documents = request
@@ -62,7 +82,12 @@ fn usable_request(lean: &Path, stdout: &str) -> Option<PathBuf> {
         .all(|d| solar_certify::util::sha256_file(&dir.join(&d.path)).is_ok_and(|h| h == d.sha256));
     let source = std::fs::read(dir.join(&request.source.path))
         .is_ok_and(|b| solar_certify::util::sha256(&b) == request.source.sha256);
-    (documents && source && !request.documents.is_empty()).then_some(path)
+    // The staged source is the one the stage manifest was checked against.
+    let manifest = request.documents.iter().find(|d| d.kind == Kind::StageManifest)?;
+    let manifest =
+        StageManifest::read(&std::fs::read_to_string(dir.join(&manifest.path)).ok()?).ok()?;
+    let checked = manifest.sources.iter().any(|f| f.sha256 == request.source.sha256);
+    (documents && source && checked && !request.documents.is_empty()).then_some(path)
 }
 
 fn names(dir: &Path) -> String {
@@ -155,7 +180,7 @@ fn a_run_directory_swapped_for_a_link_keeps_its_writes() {
     // The first git the driver starts once the source is copied into the run, which reads the
     // checkout's state before solar compiles, moves the run's directory and puts a link to
     // `outside`, holding the same source, in its place.
-    let out = s.prepare_with_git(&format!(
+    let out = s.prepare_with_git("counter", &format!(
         "if [ -f '{run}/counter.sol' ] && [ ! -L '{run}' ]; then\n  /bin/mv '{run}' '{moved}' && /bin/cp '{moved}/counter.sol' '{outside}/' && /bin/ln -s '{outside}' '{run}' || exit 99\nfi",
         run = run.display(),
         moved = moved.display(),
@@ -164,9 +189,8 @@ fn a_run_directory_swapped_for_a_link_keeps_its_writes() {
     let (stdout, stderr) =
         (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(run.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()), "{stdout}\n{stderr}");
-    let request = usable_request(&lean, &stdout);
-    let staged =
-        request.as_ref().is_some_and(|r| r.starts_with(lean.join(solar_certify::run::RUNS_DIR)));
+    let request = usable_request(&stdout);
+    let staged = request.as_ref().is_some_and(|r| r.starts_with(runs()));
     assert_data_eq!(
         format!(
             "outside: {}\nkept in the opened directory: {}\nusable request in the run's own directory: {staged}\nprepared: {}",
@@ -184,8 +208,8 @@ prepared: true
 }
 
 /// A run whose private directory is moved once its request is written, a link to a directory
-/// outside the checkout holding another request put in its place, is refused: it never reports a
-/// request or `PREPARED` its name no longer holds, and the link's target keeps its file.
+/// outside the checkout holding another request put in its place, is refused: it never reports
+/// `PREPARED` for a directory its name no longer holds, and the link's target keeps its file.
 #[test]
 fn a_private_run_directory_swapped_for_a_link_is_refused() {
     let Some(solar) = solar() else {
@@ -197,35 +221,79 @@ fn a_private_run_directory_swapped_for_a_link_is_refused() {
     if !s.can_prepare() {
         return;
     }
-    let lean = s.tmp.path().join("lean");
-    let runs = lean.join(solar_certify::run::RUNS_DIR);
     let outside = s.tmp.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("certify_request.json"), "planted").unwrap();
-    // The first git the driver starts once the request is written moves the run's private
-    // directory and puts a link to `outside` in its place.
-    let out = s.prepare_with_git(&format!(
-        "for d in '{runs}'/counter.*; do\n  if [ -f \"$d/certify_request.json\" ] && [ ! -L \"$d\" ]; then\n    /bin/mv \"$d\" \"$d.moved\" && /bin/ln -s '{outside}' \"$d\" || exit 99\n  fi\ndone",
-        runs = runs.display(),
-        outside = outside.display(),
-    ));
-    let (stdout, stderr) =
-        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let last = stderr.lines().last().unwrap_or("");
-    let refused = last.contains("no longer names the directory the run opened");
+    let action =
+        format!("/bin/mv \"$d\" \"$d.moved\" && /bin/ln -s '{}' \"$d\"", outside.display());
+    let out = s.act_on_the_request("swapped_dir", &action);
     assert_data_eq!(
         format!(
-            "outside: {} {}\nprepared: {}\nrefused: {refused}\nexit: {:?}",
+            "outside: {} {}\n{}",
             names(&outside),
             std::fs::read_to_string(outside.join("certify_request.json")).unwrap(),
-            stdout.lines().any(|l| l.starts_with("PREPARED: ")),
-            out.status.code(),
+            refusal(&out),
         ),
         str![[r#"
 outside: certify_request.json planted
 prepared: false
-refused: true
 exit: Some(1)
+last: [..]/swapped_dir_[..].[..] no longer names the directory the run opened: it was moved or replaced
 "#]]
     );
+}
+
+/// A run whose request is replaced once it is written, by another file renamed over it or by a
+/// link to a copy of its own bytes, is refused before `PREPARED`: the request is read again
+/// through the run's open directory, without following a link, and must have the digest the
+/// driver wrote it with.
+#[test]
+fn a_replaced_request_is_refused() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
+    let renamed = s.act_on_the_request(
+        "renamed_over",
+        "printf '{}' > \"$d/.other\" && /bin/mv \"$d/.other\" \"$d/certify_request.json\"",
+    );
+    std::fs::remove_file(s.tmp.path().join("acted")).unwrap();
+    let copy = s.tmp.path().join("copy.json");
+    let linked = s.act_on_the_request(
+        "linked",
+        &format!(
+            "/bin/cp \"$d/certify_request.json\" '{copy}' && /bin/rm \"$d/certify_request.json\" && /bin/ln -s '{copy}' \"$d/certify_request.json\"",
+            copy = copy.display()
+        ),
+    );
+    assert_data_eq!(
+        format!("renamed over:\n{}\nlinked:\n{}", refusal(&renamed), refusal(&linked)),
+        str![[r#"
+renamed over:
+prepared: false
+exit: Some(1)
+last: [..]/renamed_over_[..].[..]/certify_request.json is not the file the run wrote: its contents changed
+linked:
+prepared: false
+exit: Some(1)
+last: [..]/linked_[..].[..]/certify_request.json is not the file the run wrote: it is a symbolic link
+"#]]
+    );
+}
+
+/// Whether a run printed `PREPARED`, its exit status and the last line of its standard error.
+fn refusal(out: &Output) -> String {
+    let (stdout, stderr) =
+        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    format!(
+        "prepared: {}\nexit: {:?}\nlast: {}",
+        stdout.lines().any(|l| l.starts_with("PREPARED: ")),
+        out.status.code(),
+        stderr.lines().last().unwrap_or(""),
+    )
 }

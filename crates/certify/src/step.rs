@@ -3,7 +3,10 @@
 //! -- CMD...`. The driver puts it in front of every lake build, so that each Lean process a build
 //! starts may write only the package's build directory (`tools/certify/sandbox.sh`) and, when the
 //! caller has a delegated cgroup subtree, runs in a child cgroup capped at its memory without swap
-//! (`tools/certify/box_admit.sh`), whose admission it writes as a schema document.
+//! (`tools/certify/box_admit.sh`), whose admission it writes as a schema document. With
+//! `--run-fd N`, the run's private directory, open at the descriptor `N` it inherits, is
+//! mounted at [`sandbox::RUN_MOUNT`] from that descriptor ([`sandbox::Mount::Held`]),
+//! never by its name.
 
 use crate::{
     Error, Result,
@@ -31,6 +34,9 @@ pub struct Step {
     pub unit: String,
     /// Where the admission document goes.
     pub admission: Option<PathBuf>,
+    /// The descriptor of the run's private directory, inherited from the driver, to mount at
+    /// [`sandbox::RUN_MOUNT`]; needs [`Self::rw`].
+    pub run_fd: Option<i32>,
 }
 
 impl Step {
@@ -51,6 +57,9 @@ impl Step {
         args.extend(["--unit".into(), self.unit.clone()]);
         if let Some(a) = &self.admission {
             args.extend(["--admission".into(), a.display().to_string()]);
+        }
+        if let Some(fd) = self.run_fd {
+            args.extend(["--run-fd".into(), fd.to_string()]);
         }
         args.push("--".into());
         args
@@ -77,6 +86,20 @@ pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
         argv.split_first().ok_or_else(|| Error::refused("step: no command to run"))?;
     let mut cmd = Command::new(program);
     cmd.args(rest);
+    if let Some(fd) = step.run_fd {
+        if step.rw.is_none() {
+            return Err(Error::refused("step: --run-fd mounts the run only in a sandbox (--rw)"));
+        }
+        // The command gets the directory at RUN_MOUNT, never the descriptor itself.
+        // SAFETY: fcntl on a descriptor.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(Error::refused(format!(
+                "step: --run-fd {fd} is not an open descriptor: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        cmd.env(sandbox::RUN_MOUNT_VAR, "1");
+    }
     // NOTE: the signals are blocked before the cgroup exists, so one that comes once it does is
     // waited for rather than ending this process with the cgroup left behind; the command starts
     // with an empty mask, which std::process gives every child.
@@ -128,7 +151,13 @@ fn run_in(
     signals: &Signals,
 ) -> Result<Ran> {
     let mut child = match &step.rw {
-        Some(rw) => sandbox::spawn(cmd, &SandboxConfig::home_from_env(rw)?)?,
+        Some(rw) => {
+            let mut cfg = SandboxConfig::home_from_env(rw)?;
+            if let Some(fd) = step.run_fd {
+                cfg = cfg.with_run(fd);
+            }
+            sandbox::spawn(cmd, &cfg)?
+        }
         None => cmd.spawn().map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?,
     };
     let admission = match (cgroup, &step.admission) {
@@ -250,11 +279,12 @@ mod tests {
             memory_mb: 3000,
             unit: "build-x.Proofs".into(),
             admission: Some("/r/admission/build-x.Proofs.json".into()),
+            run_fd: Some(7),
         };
         assert_data_eq!(
             step.args().join(" "),
             str![
-                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --"
+                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --run-fd 7 --"
             ]
         );
         let bare = Step { unit: "u".into(), ..Default::default() };

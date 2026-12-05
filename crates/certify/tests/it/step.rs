@@ -134,3 +134,94 @@ echo olean > \"$out\"\n",
     assert!(!build.join("marker").exists() && !home.join("marker").exists());
     assert_eq!(std::fs::read_dir(build.join(".iso")).unwrap().count(), 0);
 }
+
+/// A build gets the run's directory from the handle the driver holds, through the step wrapper
+/// and the further sandbox of each Lean process: moved while the build runs, a link to another
+/// directory put where it was and then put back, the build's Lean process still reads the request
+/// and writes beside it in the run's directory, and the link's target gets nothing.
+#[test]
+fn a_build_gets_the_run_directory_from_its_handle() {
+    if let Err(e) = solar_certify::sandbox::check_userns() {
+        eprintln!("skipped: {e}");
+        return;
+    }
+    // Outside /tmp, which the sandboxes replace.
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let project = home.join("lean");
+    let build = project.join(".lake/build");
+    std::fs::create_dir_all(&build).unwrap();
+    let outside = home.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let tc = home.join("toolchain");
+    script(
+        &tc.join("bin/lake"),
+        "#!/bin/sh\nmkdir -p .lake/build/lib/lean\nexec \"$(dirname \"$0\")/lean\" X.lean -o \"$PWD/.lake/build/lib/lean/X.olean\"\n",
+    );
+    // A stand-in lean that reads the request at the run's fixed path, says it is ready, waits to
+    // be let go, writes its part's report beside the request and waits until the name is back.
+    script(
+        &tc.join("bin/lean"),
+        "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done
+d=/tmp/certify-run
+cat \"$d/request.json\" > /dev/null || exit 3
+: > \"$d/ready\"
+n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
+echo part > \"$d/X.report.json\"
+: > \"$d/done\"
+n=0; while [ ! -f \"$d/back\" ] && [ $n -lt 2000 ]; do sleep 0.01; n=$((n+1)); done
+echo olean > \"$out\"\n",
+    );
+    script(&tc.join("bin/leanchecker"), "#!/bin/sh\n");
+    std::fs::create_dir_all(tc.join("lib/lean")).unwrap();
+    let bin = solar_certify::sandbox::sysroot(
+        &tc,
+        &project.join(".lake/certify-sysroot"),
+        Path::new(super::DRIVER),
+    )
+    .unwrap();
+    let mut iso = IsoLean::new(bin, &tc, &build);
+    iso.env.push(("HOME".into(), home.display().to_string()));
+    let mut lean = LakeLean::new("lake".into(), project, LakeSettings::default(), home.join("log"));
+    lean.iso = Some(iso);
+    let staging = std::sync::Arc::new(
+        solar_certify::util::private_run_dir(&home, Path::new("runs"), "r").unwrap(),
+    );
+    let request = staging.path().join("request.json");
+    solar_certify::util::write(&request, "{}").unwrap();
+    lean.staging = Some(staging.clone());
+    lean.expect(&request, solar_certify::util::sha256(b"{}"));
+    lean.current = Some(request);
+    let fd = staging.fd().to_string();
+    lean.build_prefix = [
+        super::DRIVER,
+        "step",
+        "--rw",
+        build.to_str().unwrap(),
+        "--run-fd",
+        &fd,
+        "--unit",
+        "build-X",
+        "--",
+    ]
+    .map(String::from)
+    .to_vec();
+    let (held, shown) = (staging.path().to_path_buf(), staging.shown().to_path_buf());
+    let (moved, link_to) = (home.join("moved"), outside.clone());
+    let racer = std::thread::spawn(move || {
+        wait_for("the build to start", || held.join("ready").exists());
+        std::fs::rename(&shown, &moved).unwrap();
+        std::os::unix::fs::symlink(&link_to, &shown).unwrap();
+        std::fs::write(held.join("go"), "").unwrap();
+        wait_for("the build's report", || held.join("done").exists());
+        std::fs::remove_file(&shown).unwrap();
+        std::fs::rename(&moved, &shown).unwrap();
+        std::fs::write(held.join("back"), "").unwrap();
+    });
+    let built = lean.build(&["X".into()]);
+    racer.join().unwrap();
+    built.unwrap();
+    assert_eq!(std::fs::read_to_string(build.join("lib/lean/X.olean")).unwrap(), "olean\n");
+    assert_eq!(std::fs::read_to_string(staging.path().join("X.report.json")).unwrap(), "part\n");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}

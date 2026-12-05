@@ -558,14 +558,15 @@ pub fn run_prepare(
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
-    // NOTE: everything the run writes from here, the request, the documents it names and Lean's
-    // reports, goes to a fresh directory private to the driver, held open, under the checkout's
-    // .lake/certify-runs. Lean, which may not see the driver's processes, gets its name: the name
-    // must still name the open directory, the request in it the file the driver wrote, before the
-    // request is reported, before each Lean step starts and after it ends.
-    let staging = Arc::new(util::private_run_dir(&lean_dir, Path::new(run::RUNS_DIR), &name)?);
+    // NOTE: everything the run writes from here, the source it compiled, the request, the
+    // documents it names and Lean's reports, goes to a fresh directory private to the driver,
+    // held open, under the driver's own target/certify/runs, outside the checkout, where no cache
+    // cleanup reaches. Each Lean step sees it at the sandbox's fixed path, mounted from its handle,
+    // never by its name; the request must still be the bytes the driver wrote, read again through
+    // the handle, before it is reported, before PREPARED and before each Lean step.
+    let staging = Arc::new(util::private_run_dir(root, Path::new(run::RUNS_DIR), &name)?);
     let dir = staging.path();
-    let staged = staging.shown().strip_prefix(&lean_dir).unwrap_or(staging.shown()).display();
+    let staged = staging.shown().display();
     let export = run::compile_and_export(
         &Solar { path: solar_path.clone() },
         &lean_dir,
@@ -579,7 +580,8 @@ pub fn run_prepare(
         err,
     )?;
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
-    let source_bytes = util::read(&source)?;
+    // The bytes the stage manifest was checked against, never read again.
+    let source_bytes = export.source.clone();
     let source_in_run = format!("{name}.sol");
     let source = dir.join(&source_in_run);
     util::write(&source, &source_bytes)?;
@@ -645,8 +647,9 @@ pub fn run_prepare(
         path: "solc_ast.json".into(),
         sha256: util::sha256_file(&out_path)?,
     });
-    let (request_path, _) = run::write_request(dir, &layout, &request)?;
-    staging.check_holds(Path::new(&layout.request))?;
+    let (request_path, request_sha256) = run::write_request(dir, &layout, &request)?;
+    staging.check_digest(Path::new(&layout.request), &request_sha256)?;
+    staging.check_named()?;
     let _ = writeln!(out, "request: {staged}/{}", layout.request);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
@@ -659,7 +662,8 @@ pub fn run_prepare(
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
-        staging.check_holds(Path::new(&layout.request))?;
+        staging.check_digest(Path::new(&layout.request), &request_sha256)?;
+        staging.check_named()?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -679,8 +683,9 @@ pub fn run_prepare(
     }
     caveats.extend(provenance::Caveats::clean_build(&penv));
     let log = lean_dir.join(format!(".lake/certify-{name}.log"));
-    // Each module builds through the step wrapper: the read-only home but the package's build,
-    // and a child cgroup of CERTIFY_CGROUP_PARENT when the caller delegates one.
+    // Each module builds through the step wrapper: the read-only home but the package's build and
+    // the run's directory, mounted from the handle it inherits, and a child cgroup of
+    // CERTIFY_CGROUP_PARENT when the caller delegates one.
     let exe = std::env::current_exe().map_err(|e| Error::io("finding solar-certify", e))?;
     let build_dir = lean_dir.join(".lake/build");
     let admission_dir = dir.join("admission");
@@ -696,6 +701,7 @@ pub fn run_prepare(
             admission: cgroup_parent
                 .as_ref()
                 .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
+            run_fd: Some(staging.fd()),
         };
         step_prefix(&exe, &step)
     };
@@ -720,6 +726,7 @@ pub fn run_prepare(
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
     lean.staging = Some(staging.clone());
+    lean.expect(&request_path, request_sha256);
     let tier = tier_name(request.tier);
     let record_rel = format!("{staged}/{}", layout.record);
     let lib = build_dir.join("lib/lean");
@@ -760,6 +767,9 @@ pub fn run_prepare(
             let stages_dir = dir.join(layout.stage_manifest(&export.contract));
             let stages_dir = stages_dir.parent().expect("a file has a parent");
             let mutants = guard::write_mutants(dir, stages_dir, &export, &request, &table)?;
+            for (path, mutant) in &mutants {
+                lean.expect(path, util::sha256(mutant.clone().write().as_bytes()));
+            }
             let controls = guard::run_controls(&mut lean, &mutants, &prefix);
             for c in &controls {
                 let _ = writeln!(out, "{}", c.line());
@@ -868,6 +878,9 @@ pub struct StepArgs {
     /// Where the step's admission goes.
     #[arg(long)]
     pub admission: Option<PathBuf>,
+    /// The inherited descriptor of the run's directory, mounted at the sandbox's run path.
+    #[arg(long, requires = "rw")]
+    pub run_fd: Option<i32>,
     /// The command.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -881,6 +894,7 @@ pub fn step_command(args: &StepArgs) -> Result<i32> {
         memory_mb: args.memory_mb,
         unit: args.unit.clone(),
         admission: args.admission.clone(),
+        run_fd: args.run_fd,
     };
     step::run(&step, &crate::resources::Roots::system(), &args.command)
 }

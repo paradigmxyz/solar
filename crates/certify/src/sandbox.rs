@@ -6,6 +6,10 @@
 //! mounts of a [`SandboxConfig`] are made in order: read-only and writable bind mounts and fresh
 //! temporary directories; the command then executes as the caller's uid in a further user
 //! namespace, with no capability to change those mounts (`drop_privileges`).
+//! A run's private directory, held open by the driver, is mounted at the fixed path
+//! [`RUN_MOUNT`] ([`Mount::Held`]) from its open handle, never by its name, so a process outside
+//! the sandbox that renames the directory or links another in its place cannot redirect what a
+//! step writes there.
 //! [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
 //! [`SandboxConfig::lean_iso`] `tools/certify/lean_iso.sh`'s. [`BuildSnapshot`] is
 //! `tools/certify/guard_build.py`'s `snap` and `check`: the files of a build tree before a step,
@@ -23,13 +27,25 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString, OsStr, OsString},
     io,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command},
 };
 
 /// The temporary directories every sandbox gets fresh, when they exist.
 pub const TEMP_DIRS: [&str; 4] = ["/tmp", "/dev/shm", "/var/tmp", "/run/user"];
+
+/// Where a step sees the run's private directory ([`Mount::Held`]): in the sandbox's own fresh
+/// `/tmp`, which no process outside it can rename or replace.
+pub const RUN_MOUNT: &str = "/tmp/certify-run";
+
+/// Set for a build's lake by the step wrapper when [`RUN_MOUNT`] holds the run's directory, so
+/// that the further sandbox of each Lean process it starts ([`lean_iso`]) mounts it again over
+/// its own fresh `/tmp`.
+pub const RUN_MOUNT_VAR: &str = "CERTIFY_RUN_MOUNT";
 
 /// One mount a sandbox makes, in its namespace only.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +61,16 @@ pub enum Mount {
     },
     /// A fresh tmpfs over `path`, skipped when `path` is not a directory.
     Tmpfs(PathBuf),
+    /// The directory open at `fd` mounted, writable and `nosuid,nodev`, at `at`, a new directory
+    /// of a fresh tmpfs mounted before it: from the descriptor, never by a name, so whatever the
+    /// directory is named, or whatever another name now holds, the command writes to the open
+    /// directory there. A sandbox mounts at most one.
+    Held {
+        /// The open directory, inherited by the process that enters the sandbox.
+        fd: RawFd,
+        /// Where the command sees it.
+        at: PathBuf,
+    },
 }
 
 /// What a sandbox isolates.
@@ -90,6 +116,12 @@ impl SandboxConfig {
         mounts.extend(TEMP_DIRS.iter().map(|t| Mount::Tmpfs(PathBuf::from(t))));
         Self { mounts, pid_namespace: true, cwd: None }
     }
+
+    /// This sandbox with the run's open directory `fd` mounted at [`RUN_MOUNT`] ([`Mount::Held`]).
+    pub fn with_run(mut self, fd: RawFd) -> Self {
+        self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT) });
+        self
+    }
 }
 
 /// A mount, ready to be made after the fork without allocating.
@@ -97,6 +129,7 @@ impl SandboxConfig {
 enum Prepared {
     Bind { path: CString, remount: MsFlags },
     Tmpfs { path: CString },
+    Held { at: CString, remount: MsFlags },
 }
 
 /// Everything the hook needs, made before the fork.
@@ -110,6 +143,9 @@ struct Plan {
     inner_gid_map: Vec<u8>,
     cwd: CString,
     pid_namespace: bool,
+    /// The directory of the [`Mount::Held`], entered before the namespaces so that the new mount
+    /// namespace gives it back as the current directory, which is then mounted.
+    held: Option<RawFd>,
 }
 
 /// A path as a C string.
@@ -152,6 +188,8 @@ fn locked_flags(path: &CStr) -> Result<MsFlags> {
 impl Plan {
     fn new(cfg: &SandboxConfig, cmd: &Command) -> Result<Self> {
         let mut mounts = Vec::with_capacity(cfg.mounts.len());
+        let mut fresh: Vec<&Path> = Vec::new();
+        let mut held = None;
         for m in &cfg.mounts {
             match m {
                 Mount::Bind { path, writable, hardened } => {
@@ -166,9 +204,39 @@ impl Plan {
                     mounts.push(Prepared::Bind { path: c, remount });
                 }
                 Mount::Tmpfs(path) if path.is_dir() => {
+                    fresh.push(path);
                     mounts.push(Prepared::Tmpfs { path: c_path(path)? })
                 }
                 Mount::Tmpfs(_) => {}
+                Mount::Held { fd, at } => {
+                    if held.replace(*fd).is_some() {
+                        return Err(Error::refused("a sandbox mounts at most one held directory"));
+                    }
+                    if !at.parent().is_some_and(|p| fresh.contains(&p)) || at.file_name().is_none()
+                    {
+                        return Err(Error::refused(format!(
+                            "{} is not a new directory of a fresh temporary directory the sandbox mounts before it",
+                            at.display()
+                        )));
+                    }
+                    // SAFETY: fstat writes only the struct it is given, zeroed and large enough.
+                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                    if unsafe { libc::fstat(*fd, &mut st) } != 0
+                        || st.st_mode & libc::S_IFMT != libc::S_IFDIR
+                    {
+                        return Err(Error::refused(format!(
+                            "descriptor {fd} is not an open directory to mount at {}",
+                            at.display()
+                        )));
+                    }
+                    let open = c_path(Path::new(&format!("/proc/self/fd/{fd}")))?;
+                    let remount = MsFlags::MS_BIND
+                        | MsFlags::MS_REMOUNT
+                        | MsFlags::MS_NOSUID
+                        | MsFlags::MS_NODEV
+                        | locked_flags(&open)?;
+                    mounts.push(Prepared::Held { at: c_path(at)?, remount });
+                }
             }
         }
         let cwd = match (&cfg.cwd, cmd.get_current_dir()) {
@@ -187,6 +255,7 @@ impl Plan {
             inner_gid_map: format!("{gid} 0 1\n").into_bytes(),
             cwd: c_path(&cwd)?,
             pid_namespace: cfg.pid_namespace,
+            held,
         })
     }
 }
@@ -311,6 +380,15 @@ fn fork_into_pid_namespace() -> io::Result<()> {
 
 /// The hook that runs in the spawned process before it executes. Async-signal-safe.
 fn enter(plan: &Plan) -> io::Result<()> {
+    // NOTE: a descriptor opened before the namespaces names a mount of the caller's namespace,
+    // which a bind mount in the new one refuses; the current directory is moved to the new
+    // namespace's copy of its mount, so the held directory is entered first and bound as `.`.
+    // SAFETY: fchdir on a descriptor.
+    if let Some(fd) = plan.held
+        && unsafe { libc::fchdir(fd) } != 0
+    {
+        return Err(last_error());
+    }
     let extra = if plan.pid_namespace { CloneFlags::CLONE_NEWPID } else { CloneFlags::empty() };
     enter_namespaces(extra, &plan.uid_map, &plan.gid_map)?;
     if plan.pid_namespace {
@@ -326,6 +404,15 @@ fn enter(plan: &Plan) -> io::Result<()> {
             Prepared::Tmpfs { path } => {
                 let p = path.as_c_str();
                 mount(Some(c"tmpfs"), p, Some(c"tmpfs"), MsFlags::empty(), None::<&CStr>)?;
+            }
+            Prepared::Held { at, remount } => {
+                let p = at.as_c_str();
+                // SAFETY: mkdir on a valid C string; the fresh tmpfs holds nothing yet.
+                if unsafe { libc::mkdir(p.as_ptr(), 0o700) } != 0 {
+                    return Err(last_error());
+                }
+                mount(Some(c"."), p, None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
+                mount(Some(c"."), p, None::<&CStr>, *remount, None::<&CStr>)?;
             }
         }
     }
@@ -493,7 +580,22 @@ pub fn lean_iso(args: &[OsString]) -> Result<i32> {
     let threads = std::env::var("CERTIFY_LEAN_THREADS").ok().filter(|t| !t.is_empty());
     let mut cmd = Command::new(&real);
     cmd.args(&iso_args.args).env("LEAN_NUM_THREADS", threads.as_deref().unwrap_or("1"));
-    let status = spawn(&mut cmd, &SandboxConfig::lean_iso(&ro, &scratch.0))?
+    let mut cfg = SandboxConfig::lean_iso(&ro, &scratch.0);
+    // The step's sandbox mounted the run's directory at RUN_MOUNT, in the fresh /tmp this one
+    // replaces: it is held here, through the step's own mount, and mounted again.
+    let run = match std::env::var_os(RUN_MOUNT_VAR).filter(|v| !v.is_empty()) {
+        Some(_) => Some(std::fs::File::open(RUN_MOUNT).map_err(|e| Error::Refused {
+            message: format!(
+                "lean_iso: {RUN_MOUNT_VAR} is set but {RUN_MOUNT} cannot be opened: {e}"
+            ),
+            exit: 2,
+        })?),
+        None => None,
+    };
+    if let Some(run) = &run {
+        cfg = cfg.with_run(run.as_raw_fd());
+    }
+    let status = spawn(&mut cmd, &cfg)?
         .wait()
         .map_err(|e| Error::io(format!("waiting for {}", real.display()), e))?;
     use std::os::unix::process::ExitStatusExt;
@@ -1055,5 +1157,74 @@ a link to a directory: ok
             let out = child.wait_with_output().unwrap();
             String::from_utf8(out.stdout).unwrap()
         }
+    }
+
+    /// The run's directory is mounted at [RUN_MOUNT] from its open handle: moved before the
+    /// sandbox starts, a link to another directory put where it was, it still takes the command's
+    /// writes, and the link's target gets none.
+    #[test]
+    fn a_held_directory_is_mounted_from_its_handle() {
+        if !userns() {
+            return;
+        }
+        // Outside /tmp, which the sandbox replaces.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let tmp = tempfile::tempdir_in(target).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let held = util::private_run_dir(&root, Path::new("runs"), "r").unwrap();
+        let (shown, outside) = (held.shown().to_path_buf(), root.join("outside"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::rename(&shown, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, &shown).unwrap();
+        let cfg = SandboxConfig::home(&root, &outside).with_run(held.fd());
+        let script = format!("echo in > {RUN_MOUNT}/x");
+        let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
+        assert_eq!(status, "");
+        assert_eq!(util::read_to_string(&root.join("moved/x")).unwrap(), "in\n");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// A held directory goes only in a new directory of a fresh tmpfs mounted before it, one per
+    /// sandbox, from an open directory.
+    #[test]
+    fn a_held_mount_needs_a_fresh_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::File::open(tmp.path()).unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let file = std::fs::File::open(manifest).unwrap();
+        let fd = dir.as_raw_fd();
+        let base = || SandboxConfig {
+            mounts: vec![Mount::Tmpfs("/tmp".into())],
+            pid_namespace: false,
+            cwd: None,
+        };
+        let file_fd = format!("descriptor {}", file.as_raw_fd());
+        let refusal = |cfg: SandboxConfig| match Plan::new(&cfg, &Command::new("true")) {
+            Ok(_) => "ok".to_string(),
+            Err(e) => e.to_string().replace(&file_fd, "descriptor <file>"),
+        };
+        let mut no_fresh = base();
+        no_fresh.mounts.clear();
+        let mut elsewhere = base();
+        elsewhere.mounts.push(Mount::Held { fd, at: "/var/certify-run".into() });
+        let mut not_dir = base();
+        not_dir.mounts.push(Mount::Held { fd: file.as_raw_fd(), at: RUN_MOUNT.into() });
+        let out = [
+            refusal(base().with_run(fd)),
+            refusal(no_fresh.with_run(fd)),
+            refusal(elsewhere),
+            refusal(base().with_run(fd).with_run(fd)),
+            refusal(not_dir),
+        ];
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+ok
+/tmp/certify-run is not a new directory of a fresh temporary directory the sandbox mounts before it
+/var/certify-run is not a new directory of a fresh temporary directory the sandbox mounts before it
+a sandbox mounts at most one held directory
+descriptor <file> is not an open directory to mount at /tmp/certify-run
+"#]]
+        );
     }
 }

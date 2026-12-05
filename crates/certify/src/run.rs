@@ -344,11 +344,15 @@ pub struct Export {
     pub exports: BTreeMap<String, Sha256>,
     /// The documents the request names.
     pub documents: Vec<DocumentRef>,
+    /// The source's bytes as read once and checked against the stage manifest: the bytes the run
+    /// stages, never read again.
+    pub source: Vec<u8>,
 }
 
-/// Where each run's private directory is made, relative to the solidity-lean checkout
-/// ([crate::util::private_run_dir]): the request, the documents it names and Lean's reports.
-pub const RUNS_DIR: &str = ".lake/certify-runs";
+/// Where each run's private directory is made, relative to the driver's own checkout
+/// ([crate::util::private_run_dir]): the source, the request, the documents it names and Lean's
+/// reports, outside the solidity-lean checkout, whose caches a clean build removes.
+pub const RUNS_DIR: &str = "target/certify/runs";
 
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
 /// `options`, picks the contract, exports its stages and facts into the run's private directory
@@ -495,7 +499,15 @@ pub fn compile_and_export(
         exports.insert(rel.clone(), digest);
         documents.push(DocumentRef { kind, path: rel, sha256: digest });
     }
-    Ok(Export { contract, bytecode, manifest, manifest_sha256, exports, documents })
+    Ok(Export {
+        contract,
+        bytecode,
+        manifest,
+        manifest_sha256,
+        exports,
+        documents,
+        source: source_bytes,
+    })
 }
 
 /// The prefix `-Zlean-stages-namespace` takes for a run whose `shape.json` (at `path`, named
@@ -1438,6 +1450,7 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
             manifest,
             exports,
             documents: Vec::new(),
+            source: b"contract Entry {}\n".to_vec(),
         };
         let record =
             record(&request, Status::Certified, &report, Some(replay), sha256(b"m"), vec![]);

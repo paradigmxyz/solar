@@ -37,10 +37,16 @@ pub fn no_table_caveat() -> String {
     )
 }
 
+/// What a clean build removes from the checkout's `.lake`, by name: lake's build and configuration
+/// cache, and the driver's caches (the frozen checker, the sysroot, the toolchain's receipts).
+/// Anything else there, such as a run's log, stays.
+pub const CLEAN_BUILD_CACHES: [&str; 5] =
+    ["build", "config", "certify-tool", "certify-sysroot", "certify-toolchain"];
+
 /// `CERTIFY_CLEAN_BUILD=1`: removes every build directory of the checkout and its path
-/// dependencies (outside `.lake/packages`, whose git-pinned packages stay trusted by directory),
-/// lake's configuration cache and the driver's own files in `.lake`, so every module of the
-/// package is compiled again from its source. A link among them is removed, not followed.
+/// dependencies (outside `.lake/packages`, whose git-pinned packages stay trusted by directory)
+/// and the caches [CLEAN_BUILD_CACHES] names in its `.lake`, so every module of the package is
+/// compiled again from its source. A link among them is removed, not followed.
 pub fn clean_build(lean_dir: &Path) -> Result<()> {
     fn walk(dir: &Path, packages: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         let entries = std::fs::read_dir(dir)
@@ -68,16 +74,9 @@ pub fn clean_build(lean_dir: &Path) -> Result<()> {
             lean_dir.display()
         ))
     })?;
-    // The package's own build and lake's configuration cache by name, as `rm -rf` does: a link
-    // there (which the walk does not enter) is removed, never followed.
-    doomed.extend([lake.join("build"), lake.join("config")]);
-    if let Ok(entries) = std::fs::read_dir(&lake) {
-        doomed.extend(
-            entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
-                p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("certify"))
-            }),
-        );
-    }
+    // The caches by name, as `rm -rf` does: a link there (which the walk does not enter) is
+    // removed, never followed.
+    doomed.extend(CLEAN_BUILD_CACHES.iter().map(|c| lake.join(c)));
     for path in doomed {
         let removed = match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
@@ -333,6 +332,8 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
         assert_eq!(refused_classes(&report), ["mismatch"]);
     }
 
+    /// A clean build removes the builds and the caches it names, and keeps everything else in
+    /// .lake: a run's log, and a run's request staged there.
     #[test]
     fn clean_build_removes_builds() {
         let dir = tempfile::tempdir().unwrap();
@@ -341,12 +342,17 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
             ".lake/build/lib",
             ".lake/config",
             ".lake/certify-guard",
+            ".lake/certify-tool",
+            ".lake/certify-sysroot/bin",
+            ".lake/certify-toolchain",
+            ".lake/certify-runs/r.0",
             ".lake/packages/mathlib/.lake/build",
             "vendor/evm/.lake/build",
         ] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         std::fs::write(root.join(".lake/certify-x.log"), "").unwrap();
+        std::fs::write(root.join(".lake/certify-runs/r.0/certify_request.json"), "{}").unwrap();
         clean_build(root).unwrap();
         let mut left: Vec<String> = Vec::new();
         for d in [
@@ -354,7 +360,11 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
             ".lake/build/lib",
             ".lake/config",
             ".lake/certify-guard",
+            ".lake/certify-tool",
+            ".lake/certify-sysroot",
+            ".lake/certify-toolchain",
             ".lake/certify-x.log",
+            ".lake/certify-runs/r.0/certify_request.json",
             ".lake/packages/mathlib/.lake/build",
             "vendor/evm/.lake/build",
         ] {
@@ -366,8 +376,12 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
 .lake/build: true
 .lake/build/lib: false
 .lake/config: false
-.lake/certify-guard: false
-.lake/certify-x.log: false
+.lake/certify-guard: true
+.lake/certify-tool: false
+.lake/certify-sysroot: false
+.lake/certify-toolchain: false
+.lake/certify-x.log: true
+.lake/certify-runs/r.0/certify_request.json: true
 .lake/packages/mathlib/.lake/build: true
 vendor/evm/.lake/build: false
 "#]]
@@ -383,13 +397,13 @@ vendor/evm/.lake/build: false
         std::fs::write(cache.join("lib/lean/Cached.olean"), "cached").unwrap();
         std::fs::create_dir_all(root.join(".lake")).unwrap();
         std::os::unix::fs::symlink(&cache, root.join(".lake/build")).unwrap();
-        std::os::unix::fs::symlink(&cache, root.join(".lake/certify-link")).unwrap();
+        std::os::unix::fs::symlink(&cache, root.join(".lake/certify-tool")).unwrap();
         clean_build(&root).unwrap();
         let build = root.join(".lake/build");
         let meta = std::fs::symlink_metadata(&build).unwrap();
         assert!(meta.is_dir() && !meta.file_type().is_symlink());
         assert_eq!(std::fs::read_dir(&build).unwrap().count(), 0);
-        assert!(std::fs::symlink_metadata(root.join(".lake/certify-link")).is_err());
+        assert!(std::fs::symlink_metadata(root.join(".lake/certify-tool")).is_err());
         assert!(cache.join("lib/lean/Cached.olean").is_file());
     }
 

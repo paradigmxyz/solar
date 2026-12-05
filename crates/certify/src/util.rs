@@ -13,9 +13,9 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     hash::BuildHasher,
-    io::Write,
+    io::{Read, Write},
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsRawFd, OwnedFd, RawFd},
         unix::fs::PermissionsExt,
     },
     path::{Component, Path, PathBuf},
@@ -178,32 +178,71 @@ impl HeldDir {
         }
     }
 
-    /// Refuses unless [Self::check_named] holds and `rel`, a plain relative path, names one
-    /// regular file below the directory through both its handle and its shown name.
-    pub fn check_holds(&self, rel: &Path) -> Result<()> {
-        self.check_named()?;
+    /// Refuses unless `rel`, a plain relative path, is a regular file below the open directory
+    /// whose SHA-256 is `digest`: read through the directory's handle, each component opened
+    /// relative to the one before it without following a symbolic link, so a file put in its
+    /// place since the run wrote it, whether a link or another file renamed over it, is refused.
+    pub fn check_digest(&self, rel: &Path, digest: &Sha256Hex) -> Result<()> {
         let rel = plain(rel, &self.shown)?;
-        let missing = || {
+        let refuse = |why: &str| {
             Error::refused(format!(
-                "{} is not the file the run wrote",
+                "{} is not the file the run wrote: {why}",
                 self.shown.join(&rel).display()
             ))
         };
-        let held = stat(&self.path.join(&rel)).map_err(|_| missing())?;
-        let shown = stat(&self.shown.join(&rel)).map_err(|_| missing())?;
-        if held.st_mode & libc::S_IFMT != libc::S_IFREG || !same_file(&held, &shown) {
-            return Err(missing());
+        let bytes = self.read_below(&rel).map_err(|e| match e {
+            Errno::ELOOP => refuse("it is a symbolic link"),
+            Errno::ENOENT => refuse("it is missing"),
+            Errno::ENOTDIR => refuse("its path holds a symbolic link or a file"),
+            Errno::EINVAL => refuse("it is not a regular file"),
+            e => refuse(&format!("it cannot be read ({e})")),
+        })?;
+        if sha256(&bytes) != *digest {
+            return Err(refuse("its contents changed"));
         }
         Ok(())
     }
 
-    /// The shown name ([Self::shown]) of `path`, a path below [Self::path] of plain components:
-    /// what a process that cannot see the driver's gets for it.
-    pub fn shown_path(&self, path: &Path) -> Result<PathBuf> {
+    /// The bytes of the regular file `rel` (plain components) below the open directory, read
+    /// without following a symbolic link at any component.
+    fn read_below(&self, rel: &Path) -> std::result::Result<Vec<u8>, Errno> {
+        let dirs = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+        let file = OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+        let mut names: Vec<&OsStr> = rel.iter().collect();
+        let last = names.pop().ok_or(Errno::ENOENT)?;
+        let mut dir: Option<OwnedFd> = None;
+        for name in names {
+            let next = match &dir {
+                Some(d) => openat(d, name, dirs, Mode::empty())?,
+                None => openat(&self.fd, name, dirs, Mode::empty())?,
+            };
+            dir = Some(next);
+        }
+        let fd = match &dir {
+            Some(d) => openat(d, last, file, Mode::empty())?,
+            None => openat(&self.fd, last, file, Mode::empty())?,
+        };
+        if fstat(&fd)?.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(Errno::EINVAL);
+        }
+        let mut bytes = Vec::new();
+        File::from(fd)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Errno::from_raw(e.raw_os_error().unwrap_or(libc::EIO)))?;
+        Ok(bytes)
+    }
+
+    /// `path`, a path below [Self::path] of plain components, relative to it.
+    pub fn below(&self, path: &Path) -> Result<PathBuf> {
         let rel = path.strip_prefix(&self.path).map_err(|_| {
             Error::refused(format!("{} is not below {}", path.display(), self.shown.display()))
         })?;
-        Ok(self.shown.join(plain(rel, &self.shown)?))
+        plain(rel, &self.shown)
+    }
+
+    /// The open directory's descriptor, for a child that mounts it ([crate::sandbox::Mount::Held]).
+    pub fn fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
     }
 
     fn stat_held(&self) -> Result<FileStat> {
@@ -467,13 +506,9 @@ up/../linked is not a plain relative path under <tmp>/root
         let name = a.shown().file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("counter.") && name.len() == "counter.".len() + 16, "{name}");
         a.check_named().unwrap();
-        write(&a.path().join("certify_request.json"), "{}").unwrap();
-        a.check_holds(Path::new("certify_request.json")).unwrap();
-        assert!(a.check_holds(Path::new("missing.json")).is_err());
-        assert!(a.check_holds(Path::new("../x")).is_err());
         let held = a.path().join("stages/x.json");
-        assert_eq!(a.shown_path(&held).unwrap(), a.shown().join("stages/x.json"));
-        assert!(a.shown_path(Path::new("/etc/passwd")).is_err());
+        assert_eq!(a.below(&held).unwrap(), Path::new("stages/x.json"));
+        assert!(a.below(Path::new("/etc/passwd")).is_err());
         // A linked root is refused.
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -483,8 +518,8 @@ up/../linked is not a plain relative path under <tmp>/root
     }
 
     /// A run directory moved after it was opened, with a link put where it was, no longer has its
-    /// name: [HeldDir::check_named] and [HeldDir::check_holds] refuse, even when the link's target
-    /// holds a file of the same name.
+    /// name: [HeldDir::check_named] refuses, even when the link's target holds a file of the same
+    /// name.
     #[test]
     fn a_swapped_run_directory_is_no_longer_named() {
         let tmp = tempfile::tempdir().unwrap();
@@ -498,11 +533,57 @@ up/../linked is not a plain relative path under <tmp>/root
         std::fs::rename(&shown, root.join("moved")).unwrap();
         std::os::unix::fs::symlink(&outside, &shown).unwrap();
         assert!(held.check_named().is_err());
-        assert!(held.check_holds(Path::new("certify_request.json")).is_err());
         assert_eq!(
             std::fs::read_to_string(outside.join("certify_request.json")).unwrap(),
             "planted"
         );
         assert_eq!(std::fs::read_to_string(root.join("moved/certify_request.json")).unwrap(), "{}");
+    }
+
+    /// A request is the one the run wrote only while its bytes are: one renamed over it, a link
+    /// put in its place (even to a copy of the same bytes) or a link among its parents is refused.
+    #[test]
+    fn a_request_is_bound_to_its_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let held = private_run_dir(&root, Path::new("runs"), "counter").unwrap();
+        let shown = held.shown().to_path_buf();
+        let text = "{\"request\":1}";
+        write(&held.path().join("certify_request.json"), text).unwrap();
+        write(&held.path().join("sub/certify_request.json"), text).unwrap();
+        let digest = sha256(text.as_bytes());
+        let check = |rel: &str| {
+            held.check_digest(Path::new(rel), &digest)
+                .map_or_else(
+                    |e| e.to_string().replace(root.to_str().unwrap(), "<tmp>"),
+                    |()| "ok".into(),
+                )
+                .replace(shown.file_name().unwrap().to_str().unwrap(), "<run>")
+        };
+        let mut out = vec![check("certify_request.json"), check("sub/certify_request.json")];
+        // Renamed over it.
+        std::fs::write(root.join("other"), "{\"request\":2}").unwrap();
+        std::fs::rename(root.join("other"), shown.join("certify_request.json")).unwrap();
+        out.push(check("certify_request.json"));
+        // A link to a copy of the same bytes.
+        std::fs::write(root.join("copy"), text).unwrap();
+        std::fs::remove_file(shown.join("certify_request.json")).unwrap();
+        std::os::unix::fs::symlink(root.join("copy"), shown.join("certify_request.json")).unwrap();
+        out.push(check("certify_request.json"));
+        // A link among its parents.
+        std::fs::rename(shown.join("sub"), root.join("sub")).unwrap();
+        std::os::unix::fs::symlink(root.join("sub"), shown.join("sub")).unwrap();
+        out.push(check("sub/certify_request.json"));
+        out.extend([check("missing.json"), check("../x")]);
+        assert_eq!(
+            out.join("\n"),
+            "ok
+ok
+<tmp>/runs/<run>/certify_request.json is not the file the run wrote: its contents changed
+<tmp>/runs/<run>/certify_request.json is not the file the run wrote: it is a symbolic link
+<tmp>/runs/<run>/sub/certify_request.json is not the file the run wrote: its path holds a symbolic link or a file
+<tmp>/runs/<run>/missing.json is not the file the run wrote: it is missing
+../x is not a plain relative path under <tmp>/runs/<run>"
+        );
     }
 }

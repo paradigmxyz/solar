@@ -183,24 +183,27 @@ impl Scratch {
         (self.request_dir(&stdout), stdout, stderr)
     }
 
-    /// The directory of the request a run's `request:` line names, relative to the checkout;
-    /// the run's directory when it names none.
+    /// The directory of the request a run's `request:` line names; the run's directory when it
+    /// names none.
     fn request_dir(&self, stdout: &str) -> PathBuf {
-        let Some(rel) = stdout.lines().find_map(|l| l.strip_prefix("request: ")) else {
+        let Some(request) = stdout.lines().find_map(|l| l.strip_prefix("request: ")) else {
             return self.counter_dir();
         };
-        let request = self.tmp.path().join("lean").join(rel);
-        request.parent().unwrap().to_path_buf()
+        Path::new(request).parent().unwrap().to_path_buf()
     }
 
-    /// Whether any run of the checkout has a request.
-    fn any_request(&self) -> bool {
-        let runs = self.tmp.path().join("lean").join(solar_certify::run::RUNS_DIR);
-        let staged = std::fs::read_dir(runs)
-            .into_iter()
-            .flatten()
-            .any(|e| e.is_ok_and(|e| e.path().join("certify_request.json").exists()));
-        staged || self.counter_dir().join("certify_request.json").exists()
+    /// Whether a run named `name` has a request, in its private directory or the checkout's.
+    fn any_request(&self, name: &str) -> bool {
+        let runs = solar_certify::cli::workspace_root().join(solar_certify::run::RUNS_DIR);
+        let staged = std::fs::read_dir(runs).into_iter().flatten().flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with(&format!("{name}."))
+                && e.path().join("certify_request.json").exists()
+        });
+        let lean = self.tmp.path().join("lean");
+        staged
+            || ["Certified", "Examples"]
+                .iter()
+                .any(|d| lean.join(d).join(name).join("certify_request.json").exists())
     }
 }
 
@@ -561,16 +564,24 @@ fn no_run_reaches_the_request_without_the_pinned_solc() {
         ("bare", "sh".to_string()),
         ("another", other.display().to_string()),
     ];
+    // A name of this test's own, whose runs no other test makes.
+    let name = format!("no_solc_{}", std::process::id());
     for (case, solc) in cases {
         let mut envs = s.allow();
         envs.extend([("SOLC", solc), ("HOME", s.path("home"))]);
         // The compiled tier, as `prepare` uses: counter.sol has no spec, which a spec tier
         // refuses before it looks for solc.
-        let args =
-            [s.path("counter.sol"), "--prepare-only".into(), "--tier".into(), "compiled".into()];
+        let args = [
+            s.path("counter.sol"),
+            "--prepare-only".into(),
+            "--tier".into(),
+            "compiled".into(),
+            "--name".into(),
+            name.clone(),
+        ];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         lines.push(s.expect(case, &envs, &args));
-        assert!(!s.any_request(), "{case}: a request");
+        assert!(!s.any_request(&name), "{case}: a request");
     }
     assert_data_eq!(
         lines.join("\n"),

@@ -47,9 +47,12 @@ prints `certify: error: MESSAGE` and exits non-zero:
 4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
    `heartbeats` and `recdepth`. Everything the run writes past its inputs goes to a fresh
-   directory of its own, `.lake/certify-runs/NAME.<random>` in the checkout, made with mode 0700
-   and held open: the run refuses to go on once its name no longer names the directory it made,
-   before it reports the request and before and after each Lean step.
+   directory of its own, `target/certify/runs/NAME.<random>` in the driver's checkout (outside
+   the solidity-lean checkout, so no cache cleanup reaches it), made with mode 0700 and held
+   open. The source staged there is the bytes the stage manifest was checked against, read once.
+   The request's SHA-256 is kept: before the run reports it, before `PREPARED` and before each
+   Lean step, the request is read again through the open directory without following a link and
+   must match, and the directory's name must still name it.
 5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
    `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
@@ -70,8 +73,16 @@ prints `certify: error: MESSAGE` and exits non-zero:
 ## Around Lean
 
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
-  (not `.lake/packages`), lake's configuration cache and the driver's `.lake/certify*` files
-  first; without it the run records the trusted-build caveat.
+  (not `.lake/packages`) and, by name, the `.lake` caches `guard::CLEAN_BUILD_CACHES` lists
+  (`build`, `config`, `certify-tool`, `certify-sysroot`, `certify-toolchain`) first; without
+  it the run records the trusted-build caveat.
+- Each Lean step sees the run's directory at `/tmp/certify-run` (`sandbox::RUN_MOUNT`), in its
+  sandbox's own fresh `/tmp`, mounted from the descriptor the driver holds, never by its name:
+  the `modules`, `replay` and `check-final` steps run in a sandbox whose home is read-only but
+  the package's `.lake/build` and that mount; each build's step wrapper gets the descriptor
+  (`--run-fd`) and mounts it the same way, and the further sandbox of each Lean process mounts
+  it again over its own fresh `/tmp` (`CERTIFY_RUN_MOUNT`). A process outside that renames the
+  directory or links another in its place cannot redirect a step's writes.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
   mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
@@ -103,7 +114,7 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ## Files of a run
 
-Relative to the run's own directory under `.lake/certify-runs` (`run::Layout`), which the
+Relative to the run's own directory under `target/certify/runs` (`run::Layout`), which the
 `request:` line names:
 
 | file | kind | written by |
