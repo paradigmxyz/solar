@@ -970,11 +970,17 @@ fn wpgate_and_solar_arguments() {
         checker_sha256: sha(&"c".repeat(64)),
         unit: "bind-main-counter-counter-schedule-lean".into(),
     };
-    let wpgate = Wpgate { lake: "lake".into(), wp_dir: "/wp".into(), runner: runner.clone() };
+    let wpgate = Wpgate { wp_dir: "/wp".into(), toolchain: "/tc".into(), runner: runner.clone() };
     assert_data_eq!(
         wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
         str![
-            "lake exe wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
+            "/wp/.lake/build/bin/wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
+        ]
+    );
+    assert_data_eq!(
+        wpgate.env(&request).iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "),
+        str![
+            "PATH=/tc/bin:/usr/bin:/bin LEAN_SYSROOT=/tc LEAN_PATH=/wp/.lake/build/lib/lean:/tc/lib/lean WPGATE_BUILD_DIR=/w/build"
         ]
     );
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
@@ -1802,4 +1808,172 @@ dir/inv.json: dir
 /abs/inv.json: /abs
 "#]]
     );
+}
+
+/// A package whose wpgate is the shell script `wpgate`, a toolchain and a lake that names it and,
+/// asked for anything else, writes a forged report wherever `--report` points.
+struct FakePackage {
+    tmp: tempfile::TempDir,
+}
+
+impl FakePackage {
+    fn new(wpgate: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let script = |path: &Path, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let tc = tmp.path().join("tc");
+        script(&tc.join("bin/lean"), "exit 0\n");
+        script(
+            &tmp.path().join("lake"),
+            &format!(
+                r#"if [ "$1 $2 $3" = "env which lean" ]; then echo {}/bin/lean; exit 0; fi
+while [ $# -gt 0 ]; do [ "$1" = --report ] && echo forged > "$2"; shift; done
+exit 0
+"#,
+                tc.display()
+            ),
+        );
+        script(&tmp.path().join("wp/.lake/build/bin/wpgate"), wpgate);
+        std::fs::create_dir(tmp.path().join("run")).unwrap();
+        Self { tmp }
+    }
+
+    fn wpgate(&self) -> Wpgate {
+        let runner = StepRunner {
+            cgroup_parent: None,
+            memory_mb: 1000,
+            admission_dir: self.tmp.path().join("admission"),
+            sandbox: false,
+            roots: Roots::system(),
+        };
+        Wpgate::new(&self.tmp.path().join("lake"), self.tmp.path().join("wp"), runner).unwrap()
+    }
+
+    fn request(&self, wpgate: &Wpgate) -> LeanRequest {
+        let run = self.tmp.path().join("run");
+        LeanRequest {
+            pair: Scratch::new().inventory().pairs[0].clone(),
+            before: "/g/Stage0.lean".into(),
+            before_sha256: sha(&"a".repeat(64)),
+            after: "/g/Sched.lean".into(),
+            after_sha256: sha(&"b".repeat(64)),
+            report: run.join("lean_report.json"),
+            build_dir: run.join("build"),
+            before_definition: "N.stage0".into(),
+            after_definition: "N.sched".into(),
+            checker_sha256: util::sha256_file(&wpgate.executable()).unwrap(),
+            unit: "bind-main-counter-counter-schedule-lean".into(),
+        }
+    }
+}
+
+#[test]
+fn runs_the_pinned_wpgate_itself() {
+    let package = FakePackage::new(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --report ] && r="$2"; shift; done
+printf 'wpgate %s %s %s\n' "$PATH" "$LEAN_SYSROOT" "$WPGATE_BUILD_DIR" > "$r"
+exit 3
+"#,
+    );
+    let wpgate = package.wpgate();
+    let tc = package.tmp.path().join("tc").canonicalize().unwrap();
+    assert_eq!(wpgate.toolchain, tc);
+    let request = package.request(&wpgate);
+    assert_eq!(wpgate.check(&request).unwrap(), 3);
+    assert_eq!(
+        std::fs::read_to_string(&request.report).unwrap(),
+        format!(
+            "wpgate {}/bin:/usr/bin:/bin {} {}\n",
+            tc.display(),
+            tc.display(),
+            request.build_dir.display()
+        )
+    );
+}
+
+#[test]
+fn refuses_a_checker_replaced_with_the_same_bytes() {
+    let package = FakePackage::new("cp \"$0\" \"$0.new\" && mv \"$0.new\" \"$0\"\nexit 0\n");
+    let wpgate = package.wpgate();
+    let request = package.request(&wpgate);
+    let e = wpgate.check(&request).unwrap_err().to_string();
+    assert!(e.contains("was replaced or rewritten during the run"), "{e}");
+}
+
+/// A fake checker that writes its report as `lean` does and exits `exit`.
+struct ExitingLean {
+    lean: FakeLean,
+    exit: i32,
+}
+
+impl PairLean for ExitingLean {
+    fn check(&self, request: &LeanRequest) -> Result<i32> {
+        self.lean.check(request)?;
+        Ok(self.exit)
+    }
+
+    fn executable_sha256(&self) -> Result<Sha256> {
+        Ok(fake_executable_sha256())
+    }
+}
+
+/// Writes, before Lean runs, the report `lean` would write.
+struct PlantReport {
+    lean: FakeLean,
+}
+
+impl Hooks for PlantReport {
+    fn before_lean(&self, _export: &Export, request: &mut LeanRequest) -> Result<()> {
+        self.lean.check(request).map(drop)
+    }
+}
+
+/// A report that a pinned-statement check and a pinned-imports check each refuse.
+fn misstated_report() -> FakeLean {
+    FakeLean {
+        edit: Box::new(|_, r| {
+            r.theorems[0].statement = Some(instantiate(FAKE_STATEMENT, "N.a", "N.b"));
+            r.probes.insert("package_imports".into(), serde_json::json!([]));
+            Some(())
+        }),
+        units: Mutex::default(),
+    }
+}
+
+#[test]
+fn credits_controls_only_from_a_fresh_report_of_a_passing_check() {
+    let failing = ExitingLean { lean: misstated_report(), exit: 1 };
+    let silent = ExitingLean {
+        lean: FakeLean { edit: Box::new(|_, _| None), units: Mutex::default() },
+        exit: 0,
+    };
+    let plant = PlantReport { lean: misstated_report() };
+    let cases: [(&str, &dyn PairLean, &dyn Hooks, &str); 2] = [
+        ("a failed check's report", &failing, &NoHooks, "Lean exited 1"),
+        ("a report there before the check", &silent, &plant, "lean_report exists before the check"),
+    ];
+    for (what, lean, hooks, reason) in cases {
+        let s = Scratch::new();
+        let compile = compiler(|_, _| {});
+        let gate = Gate {
+            compile: &compile,
+            lean: Some(lean),
+            hooks,
+            control: "main",
+            runs: 1,
+            jobs: 1,
+            caught: Mutex::default(),
+        };
+        let inventory = s.inventory();
+        let checked =
+            gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
+        assert!(checked.caught.is_empty(), "{what}: {:?}", checked.caught);
+        let pair = checked.pairs.iter().find(|p| p.pair == "counter-schedule").unwrap();
+        assert!(pair.why.iter().any(|w| w == reason), "{what}: {:?}", pair.why);
+        assert!(!pair.why.iter().any(|w| w.contains("pinned")), "{what}: {:?}", pair.why);
+    }
 }

@@ -621,11 +621,11 @@ pub fn bind_command(
     snapshot.push(".solar");
     let compile = bind::Solar::snapshot(&solar, Path::new(&snapshot), runner.clone())?;
     let wpgate = match &args.wp_dir {
-        Some(wp_dir) => Some(bind::Wpgate {
-            lake: absolute_path(&args.lake)?,
-            wp_dir: absolute_path(wp_dir)?,
-            runner: runner.clone(),
-        }),
+        Some(wp_dir) => Some(bind::Wpgate::new(
+            &absolute_path(&args.lake)?,
+            absolute_path(wp_dir)?,
+            runner.clone(),
+        )?),
         None => None,
     };
     let opts = bind::Options {
@@ -694,11 +694,8 @@ pub fn discover_command(
         roots: crate::resources::Roots::system(),
     };
     let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
-    let wpgate = bind::Wpgate {
-        lake: absolute_path(&args.lake)?,
-        wp_dir: absolute_path(&args.wp_dir)?,
-        runner,
-    };
+    let wpgate =
+        bind::Wpgate::new(&absolute_path(&args.lake)?, absolute_path(&args.wp_dir)?, runner)?;
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),

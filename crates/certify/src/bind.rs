@@ -783,20 +783,32 @@ pub trait PairLean: Sync {
     }
 }
 
-/// `lake exe wpgate pair --before F --before-sha256 H --after F --after-sha256 H --report PATH` in
-/// the binding package, with the run's own build directory in `WPGATE_BUILD_DIR`.
+/// The binding package's own build of wpgate, run in place as
+/// `<wp_dir>/.lake/build/bin/wpgate pair --before F --before-sha256 H --after F --after-sha256 H
+/// --report PATH`, with the run's own build directory in `WPGATE_BUILD_DIR` and the toolchain's
+/// `bin` first on `PATH`.
 #[derive(Debug)]
 pub struct Wpgate {
-    /// The lake program.
-    pub lake: PathBuf,
     /// The binding package.
     pub wp_dir: PathBuf,
+    /// The Lean toolchain's root, a realpath: wpgate reads its library through `bin/lean` there.
+    pub toolchain: PathBuf,
     /// How it runs.
     pub runner: StepRunner,
 }
 
 impl Wpgate {
-    /// The checker executable lake runs: the package's own build of wpgate.
+    /// The checker of the package at `wp_dir`, with the toolchain `lake env which lean` names
+    /// there.
+    ///
+    /// NOTE: lake only names the toolchain and never runs a check; the check runs the pinned
+    /// executable itself ([`Self::check`]).
+    pub fn new(lake: &Path, wp_dir: PathBuf, runner: StepRunner) -> Result<Self> {
+        let toolchain = lean_toolchain(lake, &wp_dir)?;
+        Ok(Self { wp_dir, toolchain, runner })
+    }
+
+    /// The checker executable: the package's own build of wpgate.
     pub fn executable(&self) -> PathBuf {
         self.wp_dir.join(".lake/build/bin/wpgate")
     }
@@ -804,9 +816,7 @@ impl Wpgate {
     /// The argument words of a request.
     pub fn argv(&self, request: &LeanRequest) -> Vec<String> {
         vec![
-            self.lake.display().to_string(),
-            "exe".into(),
-            "wpgate".into(),
+            self.executable().display().to_string(),
             "pair".into(),
             "--before".into(),
             request.before.display().to_string(),
@@ -818,6 +828,21 @@ impl Wpgate {
             request.after_sha256.to_string(),
             "--report".into(),
             request.report.display().to_string(),
+        ]
+    }
+
+    /// The variables a check runs with: the toolchain first on `PATH` and as `LEAN_SYSROOT`, the
+    /// package's and the toolchain's libraries as `LEAN_PATH`, and the run's build directory.
+    pub fn env(&self, request: &LeanRequest) -> Vec<(&'static str, String)> {
+        let tc = self.toolchain.display();
+        vec![
+            ("PATH", format!("{tc}/bin:/usr/bin:/bin")),
+            ("LEAN_SYSROOT", tc.to_string()),
+            (
+                "LEAN_PATH",
+                format!("{}:{tc}/lib/lean", self.wp_dir.join(".lake/build/lib/lean").display()),
+            ),
+            ("WPGATE_BUILD_DIR", request.build_dir.display().to_string()),
         ]
     }
 }
@@ -833,9 +858,11 @@ impl PairLean for Wpgate {
 
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
-        // NOTE: `lake exe` runs the package's own build of wpgate, which cannot be run from a
-        // copy; its digest must be the pinned one before the run and unchanged after it.
+        // NOTE: wpgate finds its package from its own path, so it runs where lake built it, not
+        // from a copy: the file there must be the pinned one before the run, by digest, and the
+        // same file, unchanged, after it.
         let executable = self.executable();
+        let identity = file_identity(&executable)?;
         let before = util::sha256_file(&executable).ok();
         if before != Some(request.checker_sha256) {
             return Err(Error::refused(format!(
@@ -849,13 +876,73 @@ impl PairLean for Wpgate {
             &request.unit,
             run_dir,
             Some(&self.wp_dir),
-            &[("WPGATE_BUILD_DIR", request.build_dir.display().to_string())],
+            &self.env(request),
             &self.argv(request),
         )?;
         let after = util::sha256_file(&executable).ok();
         executable_unchanged(&executable, before, after)?;
+        if file_identity(&executable)? != identity {
+            return Err(Error::refused(format!(
+                "{} was replaced or rewritten during the run",
+                executable.display()
+            )));
+        }
         Ok(exit)
     }
+}
+
+/// The root of the toolchain `lake env which lean` names in `dir`: the realpath of that `lean`
+/// is `<root>/bin/lean`, an executable file.
+fn lean_toolchain(lake: &Path, dir: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let out = Command::new(lake)
+        .args(["env", "which", "lean"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Error::io(format!("running {} env which lean", lake.display()), e))?;
+    let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || named.is_empty() {
+        return Err(Error::refused(format!(
+            "`lake env which lean` in {} names no lean",
+            dir.display()
+        )));
+    }
+    let lean = std::fs::canonicalize(&named)
+        .map_err(|e| Error::io(format!("resolving the toolchain's lean {named}"), e))?;
+    let root = lean
+        .parent()
+        .filter(|bin| bin.file_name().is_some_and(|n| n == "bin"))
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            Error::refused(format!("{} is not a toolchain's bin/lean", lean.display()))
+        })?;
+    let executable =
+        std::fs::metadata(&lean).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if !executable {
+        return Err(Error::refused(format!("{} is not an executable file", lean.display())));
+    }
+    Ok(root.to_path_buf())
+}
+
+/// What identifies a file and its contents' last change: its device, inode, size, and
+/// modification and status change times. The file must be a regular file, not a symbolic link.
+fn file_identity(path: &Path) -> Result<[i64; 7]> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path)
+        .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+    if !m.file_type().is_file() {
+        return Err(Error::refused(format!("{} is not a regular file", path.display())));
+    }
+    Ok([
+        m.dev() as i64,
+        m.ino() as i64,
+        m.size() as i64,
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ])
 }
 
 /// Points where a refusing control edits a run; every hook is a no-op by default.
@@ -1839,9 +1926,21 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, reason.clone());
             return Ok((r, None));
         }
+        // NOTE: only a report this check wrote, after it exited 0, is read: a report that was
+        // there before it, or one a failed check left, is no answer of the pinned checker.
+        if std::fs::symlink_metadata(&report_path).is_ok() {
+            fail(&mut r.outcome, &mut r.why, "lean_report exists before the check");
+            return Ok((r, None));
+        }
         let exit = lean.check(&request)?;
         if exit != 0 {
             fail(&mut r.outcome, &mut r.why, format!("Lean exited {exit}"));
+            stale(&mut r);
+            return Ok((r, None));
+        }
+        if !std::fs::symlink_metadata(&report_path).is_ok_and(|m| m.file_type().is_file()) {
+            fail(&mut r.outcome, &mut r.why, "Lean wrote no lean_report");
+            return Ok((r, None));
         }
         let Ok(bytes) = util::read(&report_path) else {
             fail(&mut r.outcome, &mut r.why, "Lean wrote no lean_report");

@@ -95,10 +95,12 @@ and parse come from the same bytes. solar is copied once into the new directory 
 (file and directory mode 0555); the copy is hashed, checked against the pin and is the only binary
 any compile runs. Each job copies its closure into its own `jobs/<job>/input`, hashes the
 copies against the inventory and compiles from them, in that directory with the relative source,
-so a file changed after it was hashed is never compiled. wpgate runs through `lake exe`, which
-cannot run a copy: the digest of `.lake/build/bin/wpgate` must be the pinned
-`checker.executable_sha256` before the first pair, before and after each pair and after the last,
-and any other digest fails the run. A job's input kind comes from its source's extension, and a declared
+so a file changed after it was hashed is never compiled. The gate runs `.lake/build/bin/wpgate`
+itself, in place, since wpgate finds its package from its own path and cannot run from a copy;
+lake only names the toolchain (`lake env which lean`) and never runs a check. The executable's
+digest must be the pinned `checker.executable_sha256` before the first pair, before and after
+each pair and after the last, and its device, inode, size and change times must be the same
+before and after each pair; anything else fails the run. A job's input kind comes from its source's extension, and a declared
 input that disagrees is refused; the digest chain records the closure the export observed, which
 the job's declared closure must equal.
 
@@ -136,9 +138,11 @@ the job's declared closure must equal.
    run's own directory path is replaced by `<run>`; any difference fails the job.
 4. Each pair's stages must be adjacent stages of its job with the pair's pass and invocation.
    Lean must be handed the export's own two Lean files with their checked digests. Lean runs
-   `lake exe wpgate pair --before F --before-sha256 H --after F --after-sha256 H --report PATH` in
-   `--wp-dir`, with a new build directory of its own in `WPGATE_BUILD_DIR` (`fresh_imports`);
-   only the `lean_report` it writes is read: the theorem checked, its axioms among `propext`,
+   `<wp-dir>/.lake/build/bin/wpgate pair --before F --before-sha256 H --after F --after-sha256 H
+   --report PATH` in `--wp-dir`, with the toolchain's `bin` first on `PATH` and as `LEAN_SYSROOT`
+   and a new build directory of its own in `WPGATE_BUILD_DIR` (`fresh_imports`). Only a
+   `lean_report` that did not exist before the check and that a check exiting 0 wrote is read, and
+   nothing else counts towards a control: the theorem checked, its axioms among `propext`,
    `Classical.choice` and `Quot.sound`, and `probes.imports` (`[{path, sha256}]`) the export's
    Lean files with the digests their check recorded, besides `.olean` files under the package's
    `.lake/build`. The report's `probes.package_imports` (`[{path, sha256}]`), folded with
