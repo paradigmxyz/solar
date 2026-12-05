@@ -4475,9 +4475,9 @@ dependencies = [
 
 [[package]]
 name = "solang-parser"
-version = "0.3.5"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35faca4f360b90b96d197fbddccbe46eee057b23efba741dfa7261aab693b35d"
+checksum = "bf88b1d7a0af83c8dce5973f0b25ece14e0c251c3a6439652b803c20d4d08ace"
 dependencies = [
  "itertools 0.12.1",
  "lalrpop",
