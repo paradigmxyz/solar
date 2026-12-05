@@ -230,6 +230,10 @@ jobs:
         with:
           cache-on-failure: true
           cache-targets: false
+      # The solar-certify tests prepare runs, which need the solc the pins name.
+      - name: Install pinned solc
+        if: matrix.os == 'ubuntu-latest'
+        run: .github/scripts/install_pinned_solc.sh
       - name: test
         run: cargo nextest run --profile ci --workspace --features "${{ matrix.features || '' }}"
         env:

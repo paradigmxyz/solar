@@ -85,13 +85,14 @@ impl Scratch {
     }
 
     /// Whether the run can reach its request, which needs the pinned solc: without it a test that
-    /// prepares a run is skipped outside CI, and fails in CI.
+    /// prepares a run is skipped, but fails in CI on Linux, where CI installs it (the pin is a
+    /// Linux build).
     fn can_prepare(&self) -> bool {
         if self.solc.is_some() {
             return true;
         }
         assert!(
-            std::env::var_os("CI").is_none(),
+            !cfg!(target_os = "linux") || std::env::var_os("CI").is_none(),
             "no pinned solc: set SOLC (tools/certify/pins.json)"
         );
         eprintln!("skipped: no pinned solc (set SOLC to the solc tools/certify/pins.json pins)");
