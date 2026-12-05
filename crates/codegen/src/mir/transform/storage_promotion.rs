@@ -535,9 +535,9 @@ fn insert_conditional_final_store(
 }
 
 /// Turns the loads of `slot` that follow a dirty-guarded flush into loads of its temporary, along
-/// the chain of single-predecessor blocks from `block` and up to the first call or storage write.
-/// The temporary holds the slot's value on both paths into `block`, which storage load CSE cannot
-/// prove across the join.
+/// the chain of single-predecessor blocks from `block` and up to the first call or write to storage
+/// or memory, which may overwrite the temporary. The temporary holds the slot's value on both
+/// paths into `block`, which storage load CSE cannot prove across the join.
 fn forward_exit_loads(
     func: &mut Function,
     mut block: BlockId,
@@ -554,15 +554,15 @@ fn forward_exit_loads(
                         loads.push(inst_id);
                     }
                 }
-                InstKind::Store(_, _, PtrLocation::Storage) => break 'chain,
-                kind if is_call(kind)
-                    || alias
-                        .instruction_mod_ref(func, inst_id)
-                        .writes_space(AddressSpace::Storage) =>
-                {
-                    break 'chain;
+                kind => {
+                    let effects = alias.instruction_mod_ref(func, inst_id);
+                    if is_call(kind)
+                        || effects.writes_space(AddressSpace::Storage)
+                        || effects.writes_space(AddressSpace::Memory)
+                    {
+                        break 'chain;
+                    }
                 }
-                _ => {}
             }
         }
         match func.blocks[block].terminator {

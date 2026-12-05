@@ -6,6 +6,8 @@
 //@ run-call: counter 3 => 8
 //@ run-call: afterCall 0 => 5
 //@ run-call: afterCall 3 => 8
+//@ run-call: asmTail 0 => 5
+//@ run-call: asmTail 3 => 8
 contract ReloadAfterLoop {
     uint256 count = 5;
 
@@ -32,6 +34,20 @@ contract ReloadAfterLoop {
         }
         (bool ok,) = address(this).call("");
         ok;
+        return count;
+    }
+
+    // The assembly writes the word the temporary lives in, so the read after it stays a load.
+    // CHECK-LABEL: fn @asmTail
+    // CHECK: sload 0
+    // CHECK: sload 0
+    function asmTail(uint256 n) external returns (uint256) {
+        for (uint256 i; i < n; ++i) {
+            count++;
+        }
+        assembly {
+            mstore(0x80, 0xdead)
+        }
         return count;
     }
 
