@@ -339,8 +339,8 @@ pub struct LakeLean {
     pub current: Option<PathBuf>,
     /// The bytes of each answer a step wrote, by path, as the driver read and checked them.
     pub outputs: BTreeMap<PathBuf, Vec<u8>>,
-    /// The run's [RUN_OUTPUTS] as the steps of one request hold them, with that request
-    /// ([LakeLean::hold_outputs]).
+    /// The run's [RUN_OUTPUTS] as the steps of one request hold them, with that request, opened
+    /// by its modules step.
     pub held_outputs: Option<(PathBuf, HeldOutputs)>,
 }
 
@@ -524,23 +524,40 @@ impl LakeLean {
     /// ([Self::held_outputs]), the one its builds wrote through, without following a link
     /// ([HeldDir::read]), never through a directory opened again; else by its path.
     pub fn read_report(&self, path: &Path) -> Result<String> {
-        let Some(staging) = &self.staging else { return util::read_to_string(path) };
-        let rel = staging.below(path)?;
-        let (outputs, (i, file)) = match (&self.held_outputs, output_place(&rel)) {
-            (Some((request, outputs)), Some(place)) if self.current.as_ref() == Some(request) => {
-                (outputs, place)
-            }
-            _ => {
-                return Err(Error::refused(format!(
-                    "{} is not a report of the run's {} that the current request's steps hold",
-                    path.display(),
-                    RUN_OUTPUTS.join(" or ")
-                )));
-            }
+        let Some((dir, file)) = self.held_report(path)? else {
+            return util::read_to_string(path);
         };
-        let bytes = outputs[i].1.read(Path::new(&file))?;
+        let bytes = dir.read(Path::new(&file))?;
         String::from_utf8(bytes)
             .map_err(|_| Error::refused(format!("{} is not UTF-8", path.display())))
+    }
+
+    /// Removes the report at `path` through the same handle [Self::read_report] reads it, so
+    /// that only a build that runs next can have written one there; else by its path.
+    pub fn clear_report(&self, path: &Path) -> Result<()> {
+        match self.held_report(path)? {
+            Some((dir, file)) => dir.remove(&file),
+            None => remove_stale(path),
+        }
+    }
+
+    /// The output directory the current request's steps hold that `path` is a report in, and
+    /// its name there; none without a run directory. Refused for any other path.
+    fn held_report(&self, path: &Path) -> Result<Option<(&HeldDir, String)>> {
+        let Some(staging) = &self.staging else { return Ok(None) };
+        let rel = staging.below(path)?;
+        match (&self.held_outputs, output_place(&rel)) {
+            (Some((request, outputs)), Some((i, file)))
+                if self.current.as_ref() == Some(request) =>
+            {
+                Ok(Some((&outputs[i].1, file)))
+            }
+            _ => Err(Error::refused(format!(
+                "{} is not a report of the run's {} that the current request's steps hold",
+                path.display(),
+                RUN_OUTPUTS.join(" or ")
+            ))),
+        }
     }
 
     /// The run's [RUN_OUTPUTS] for the steps of `request` ([Self::held_outputs]), each opened once
@@ -1878,12 +1895,23 @@ canary: canary
         util::write(&shown.join("out/lean_report.json"), "swapped\n").unwrap();
         out.push(lean.read_report(&report).unwrap());
         out.push(held(refusal(lean.read_report(&staging.path().join("lean_report.json")))));
+        // Clearing goes through the same handle: the held report goes, the swapped one stays.
+        lean.clear_report(&report).unwrap();
+        lean.clear_report(&report).unwrap();
+        out.push(format!(
+            "cleared: held {}, swapped {}",
+            root.join("old-out/lean_report.json").exists(),
+            shown.join("out/lean_report.json").exists()
+        ));
+        out.push(held(refusal(lean.clear_report(&staging.path().join("lean_report.json")))));
         assert_data_eq!(
             out.join("\n"),
             str![[r#"
 <held>/out/lean_report.json is not a report of the run's out or replay that the current request's steps hold
 held
 
+<held>/lean_report.json is not a report of the run's out or replay that the current request's steps hold
+cleared: held false, swapped true
 <held>/lean_report.json is not a report of the run's out or replay that the current request's steps hold
 "#]]
         );

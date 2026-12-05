@@ -13,7 +13,7 @@ use crate::{
     util,
 };
 use solar_certify_schema::{
-    Body,
+    Body, Sha256,
     lean::{LeanReport, TheoremStatus},
     manifest::StageKind,
     request::CertifyRequest,
@@ -158,6 +158,16 @@ pub trait StepLean: Lean {
     fn read_report(&self, path: &Path) -> Result<String> {
         util::read_to_string(path)
     }
+
+    /// Removes the report at `path`, so that only a step that runs next can have written one
+    /// there; one already missing is left so.
+    fn clear_report(&mut self, path: &Path) -> Result<()> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::io(format!("removing {}", path.display()), e)),
+        }
+    }
 }
 
 impl StepLean for lake::LakeLean {
@@ -171,6 +181,10 @@ impl StepLean for lake::LakeLean {
 
     fn read_report(&self, path: &Path) -> Result<String> {
         Self::read_report(self, path)
+    }
+
+    fn clear_report(&mut self, path: &Path) -> Result<()> {
+        Self::clear_report(self, path)
     }
 }
 
@@ -217,6 +231,56 @@ pub fn prove_guarded(
     Ok(Proved { modules, built, replay, check_final })
 }
 
+/// The probe of the report a negative control's build writes that binds it to the mutant's
+/// request: the SHA-256 of the request the part read, in hexadecimal.
+pub const REQUEST_PROBE: &str = "request_sha256";
+
+/// What a negative control's mutant got from its proof check: the module whose build ran and
+/// failed to check, and each theorem the report that build wrote refuses, with its class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The module whose build failed to check.
+    pub module: String,
+    /// Each theorem the module's report refuses with a class: its name and the class.
+    pub theorems: Vec<(String, String)>,
+}
+
+impl Refusal {
+    /// The refusal in `report`, the report the build of `module` wrote for the request
+    /// whose SHA-256 is `request`. Refused unless the report is of `module`, its
+    /// [REQUEST_PROBE] is `request`, and it refuses at least one named theorem with a
+    /// class; a failure with no class, such as an exception the part did not catch, refuses
+    /// nothing.
+    pub fn of(
+        report: &LeanReport,
+        module: &str,
+        request: &Sha256,
+    ) -> std::result::Result<Self, String> {
+        if report.module != module {
+            return Err(format!("the report {module}'s build wrote is of {}", report.module));
+        }
+        let want = request.to_string();
+        if report.probes.get(REQUEST_PROBE).and_then(|p| p.as_str()) != Some(want.as_str()) {
+            return Err(format!(
+                "{module}'s report is not of the mutant's request: its {REQUEST_PROBE} probe is not {want}"
+            ));
+        }
+        let theorems: Vec<(String, String)> = report
+            .theorems
+            .iter()
+            .filter(|t| t.status != TheoremStatus::Checked && !t.name.is_empty())
+            .filter_map(|t| {
+                let class = t.class.as_ref().filter(|c| !c.trim().is_empty())?;
+                Some((t.name.clone(), class.clone()))
+            })
+            .collect();
+        if theorems.is_empty() {
+            return Err(format!("{module}'s report refuses no theorem with a class"));
+        }
+        Ok(Self { module: module.to_string(), theorems })
+    }
+}
+
 /// What one negative control showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Control {
@@ -224,55 +288,41 @@ pub struct Control {
     pub id: String,
     /// The class expected.
     pub expected: String,
-    /// The classes Lean's report gave the refused theorems, or none when it wrote no report.
-    pub got: Option<Vec<String>>,
-    /// Why the mutant's evidence was not taken: a build stopped by anything but its proof
-    /// failing to check, such as a request that changed or a step that refused to start. A
-    /// control with one fails, whatever a report says.
-    pub error: Option<String>,
+    /// The refusal the run credits the mutant with ([run_controls]), or why it credits none. A
+    /// control without one fails.
+    pub refusal: std::result::Result<Refusal, String>,
 }
 
 impl Control {
-    /// Whether Lean refused the mutant with the expected class.
+    /// Whether the proof check refused the mutant with the expected class.
     pub fn passed(&self) -> bool {
-        self.error.is_none() && self.got.as_ref().is_some_and(|g| g.contains(&self.expected))
+        self.matched().is_some()
+    }
+
+    /// The first theorem refused with the expected class.
+    fn matched(&self) -> Option<&(String, String)> {
+        self.refusal.as_ref().ok()?.theorems.iter().find(|(_, c)| *c == self.expected)
     }
 
     /// The line the run records.
     pub fn line(&self) -> String {
-        if let Some(e) = &self.error {
-            return format!("negative {}: not credited (expected {}): {e}", self.id, self.expected);
-        }
-        match &self.got {
-            Some(_) if self.passed() => {
-                format!("negative {}: refused as {}", self.id, self.expected)
+        let (id, expected) = (&self.id, &self.expected);
+        match (&self.refusal, self.matched()) {
+            (Err(e), _) => format!("negative {id}: not credited (expected {expected}): {e}"),
+            (Ok(r), Some((theorem, _))) => {
+                format!("negative {id}: refused as {expected}: {theorem} in {}", r.module)
             }
-            Some(g) if g.is_empty() => {
-                format!("negative {}: NOT refused (expected {})", self.id, self.expected)
-            }
-            Some(g) => format!(
-                "negative {}: refused as {} (expected {})",
-                self.id,
-                g.join(", "),
-                self.expected
-            ),
-            None => {
-                format!("negative {}: Lean wrote no report (expected {})", self.id, self.expected)
+            (Ok(r), None) => {
+                let mut classes: Vec<&str> = r.theorems.iter().map(|(_, c)| c.as_str()).collect();
+                classes.dedup();
+                format!(
+                    "negative {id}: refused as {} (expected {expected}) in {}",
+                    classes.join(", "),
+                    r.module
+                )
             }
         }
     }
-}
-
-/// The classes of the theorems a report did not accept.
-pub fn refused_classes(report: &LeanReport) -> Vec<String> {
-    let mut classes: Vec<String> = report
-        .theorems
-        .iter()
-        .filter(|t| t.status != TheoremStatus::Checked)
-        .map(|t| t.class.clone().unwrap_or_else(|| "unclassified".into()))
-        .collect();
-    classes.dedup();
-    classes
 }
 
 /// The mutants of a run: for each mutation, the first stage (in the manifest's order) it has a
@@ -325,10 +375,15 @@ pub fn write_mutants(
     Ok(mutants)
 }
 
-/// Runs each mutant through Lean (its modules, then their builds, whose failure to check is
-/// expected) and reads the classes from the report it names, through the output directory its
-/// steps hold ([StepLean::read_report]). A build stopped by anything but its proof failing to
-/// check ([Error::NotChecked]) fails the control without reading a report.
+/// Runs each mutant through Lean, its modules and then their builds in order, and credits it only
+/// with a refusal from its proof check ([Refusal::of]): the report of the first module whose
+/// build ran and failed to check ([Error::NotChecked]), at the place Lean's `#certify` writes
+/// it ([module_report]), removed before that build ([StepLean::clear_report]) so that only the
+/// build itself can have written it, read through the output directory its steps hold
+/// ([StepLean::read_report]) and bound to the mutant's request by its SHA-256. A module list that
+/// does not hold up ([lake::module_list]), a build stopped by anything else (a request that
+/// changed, a step that refused to start), a failed build that wrote no report of its own (a Lean
+/// that never started) and builds that all check fail the control; no other report is read.
 pub fn run_controls(
     lean: &mut dyn StepLean,
     mutants: &[(PathBuf, CertifyRequest)],
@@ -338,36 +393,53 @@ pub fn run_controls(
         .iter()
         .map(|(path, request)| {
             let negative = request.negative.clone().expect("a mutant carries its control");
-            let report_path = path.parent().unwrap_or(Path::new("")).join(&request.report);
-            let mut error = None;
-            let got = (|| -> Option<Vec<String>> {
-                let modules = lean.modules(path).ok()?;
-                if let Ok(list) = lake::module_list(&modules) {
-                    for module in &list {
-                        lean.set_build_prefix(prefix(&format!(
-                            "negative-{}-{module}",
-                            negative.id
-                        )));
-                        match lean.build(std::slice::from_ref(module)) {
-                            Ok(()) => {}
-                            Err(Error::NotChecked(_)) => break,
-                            Err(e) => {
-                                error = Some(e.to_string());
-                                break;
-                            }
-                        }
-                    }
-                    lean.set_build_prefix(Vec::new());
-                }
-                if error.is_some() {
-                    return None;
-                }
-                let text = lean.read_report(&report_path).ok()?;
-                LeanReport::read(&text).ok().map(|r| refused_classes(&r))
-            })();
-            Control { id: negative.id, expected: negative.expected_class, got, error }
+            let sha256 = util::sha256(request.clone().write().as_bytes());
+            let unit = |module: &str| prefix(&format!("negative-{}-{module}", negative.id));
+            let refusal = control(lean, path, request, &sha256, &unit);
+            lean.set_build_prefix(Vec::new());
+            Control { id: negative.id, expected: negative.expected_class, refusal }
         })
         .collect()
+}
+
+/// The refusal one mutant, the request `request` at `path` whose SHA-256 is
+/// `sha256`, gets ([run_controls]), each module built under `prefix(module)`.
+fn control(
+    lean: &mut dyn StepLean,
+    path: &Path,
+    request: &CertifyRequest,
+    sha256: &Sha256,
+    prefix: &dyn Fn(&str) -> Vec<String>,
+) -> std::result::Result<Refusal, String> {
+    let modules = lean.modules(path).map_err(|e| e.to_string())?;
+    let list = lake::module_list(&modules).map_err(|e| e.to_string())?;
+    for module in &list {
+        let at = module_report(path, request, module);
+        lean.clear_report(&at).map_err(|e| e.to_string())?;
+        lean.set_build_prefix(prefix(module));
+        match lean.build(std::slice::from_ref(module)) {
+            Ok(()) => {}
+            Err(Error::NotChecked(why)) => {
+                let text = lean
+                    .read_report(&at)
+                    .map_err(|e| format!("{why}, and its build wrote no report: {e}"))?;
+                let report = LeanReport::read(&text).map_err(|e| {
+                    format!("{why}, and its build wrote no report: {}: {e}", at.display())
+                })?;
+                return Refusal::of(&report, module, sha256);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("every module of the mutant checks ({}): nothing refused it", list.join(", ")))
+}
+
+/// Where the build of `module` for the request `request` at `path` writes its
+/// report, as Lean's `#certify` names it: `<module>.report.json` in the directory of
+/// the request's report.
+pub fn module_report(path: &Path, request: &CertifyRequest, module: &str) -> PathBuf {
+    let report = path.parent().unwrap_or(Path::new("")).join(&request.report);
+    report.parent().unwrap_or(Path::new("")).join(format!("{module}.report.json"))
 }
 
 #[cfg(test)]
@@ -384,47 +456,56 @@ mod tests {
 
     #[test]
     fn control_lines() {
-        let c = |got: Option<&[&str]>| Control {
+        let c = |refusal: std::result::Result<&[&str], &str>| Control {
             id: "evm-add-sub".into(),
             expected: "mismatch".into(),
-            got: got.map(|g| g.iter().map(|s| s.to_string()).collect()),
-            error: None,
+            refusal: refusal
+                .map(|classes| Refusal {
+                    module: "Certified.m.A".into(),
+                    theorems: classes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| (format!("Certified.m.A.t{i}"), c.to_string()))
+                        .collect(),
+                })
+                .map_err(str::to_string),
         };
-        let stopped =
-            Control { error: Some("the request changed".into()), ..c(Some(&["mismatch"])) };
-        let lines = [
-            c(Some(&["mismatch"])).line(),
-            c(Some(&[])).line(),
-            c(Some(&["timeout"])).line(),
-            c(None).line(),
-            stopped.line(),
+        let controls = [
+            c(Ok(&["timeout", "mismatch"])),
+            c(Ok(&["timeout"])),
+            c(Err("every module of the mutant checks (Certified.m.A): nothing refused it")),
         ];
-        assert!(c(Some(&["mismatch"])).passed() && !c(Some(&["timeout"])).passed());
-        assert!(!stopped.passed());
+        let lines: Vec<String> =
+            controls.iter().map(|c| format!("{} {}", c.passed(), c.line())).collect();
         assert_data_eq!(
             lines.join("\n"),
             str![[r#"
-negative evm-add-sub: refused as mismatch
-negative evm-add-sub: NOT refused (expected mismatch)
-negative evm-add-sub: refused as timeout (expected mismatch)
-negative evm-add-sub: Lean wrote no report (expected mismatch)
-negative evm-add-sub: not credited (expected mismatch): the request changed
+true negative evm-add-sub: refused as mismatch: Certified.m.A.t1 in Certified.m.A
+false negative evm-add-sub: refused as timeout (expected mismatch) in Certified.m.A
+false negative evm-add-sub: not credited (expected mismatch): every module of the mutant checks (Certified.m.A): nothing refused it
 "#]]
         );
-        let mut report: LeanReport = fixture("lean_report.json");
-        report.theorems[0].status = TheoremStatus::Failed;
-        report.theorems[0].class = Some("mismatch".into());
-        assert_eq!(refused_classes(&report), ["mismatch"]);
     }
 
-    /// A control is credited from its report only after builds that ran and failed to check: a
-    /// build stopped by anything else, a request that changed or a step that refused to start,
-    /// fails it, whatever report there is to read.
+    /// A control is credited only with a refusal its own proof check wrote: the report of the
+    /// module whose build ran and failed to check, written by that build for the mutant's request
+    /// and refusing a theorem with the expected class. A module list that does not hold up, builds
+    /// that all check, a stale report, a report of another request or module, a failure without a
+    /// class and a build stopped by anything else (a request that changed, a step that refused to
+    /// start) all fail it, whatever report there is to read.
     #[test]
-    fn a_control_is_credited_only_after_its_builds_check() {
+    fn a_control_is_credited_only_on_its_proof_refusal() {
         use crate::lake::ScriptedLean;
         use solar_certify_schema::{lean::ReplayReceipt, request::Negative};
-        struct Stand(fn(&str) -> Result<()>);
+        use std::collections::BTreeMap;
+
+        /// A build: given the module and the mutant's digest, the report it writes and its end.
+        type Build = fn(&str, &str) -> (Option<String>, Result<()>);
+        struct Stand {
+            list: serde_json::Value,
+            build: Build,
+            reports: BTreeMap<PathBuf, String>,
+        }
         impl Lean for Stand {
             fn modules(&mut self, request: &Path) -> Result<LeanReport> {
                 let mut s = ScriptedLean {
@@ -432,11 +513,17 @@ negative evm-add-sub: not credited (expected mismatch): the request changed
                     ..Default::default()
                 };
                 let mut r = s.modules(request)?;
-                r.probes.insert("modules".into(), serde_json::json!(["Certified.m.A"]));
+                r.probes.insert("modules".into(), self.list.clone());
                 Ok(r)
             }
             fn build(&mut self, modules: &[String]) -> Result<()> {
-                (self.0)(&modules[0])
+                let digest = util::sha256(mutant().write().as_bytes()).to_string();
+                let (report, end) = (self.build)(&modules[0], &digest);
+                if let Some(report) = report {
+                    let at = module_report(Path::new(PATH), &mutant(), &modules[0]);
+                    self.reports.insert(at, report);
+                }
+                end
             }
             fn replay(&mut self, _: &Path) -> Result<ReplayReceipt> {
                 unreachable!("a control never replays")
@@ -447,40 +534,151 @@ negative evm-add-sub: not credited (expected mismatch): the request changed
         }
         impl StepLean for Stand {
             fn set_build_prefix(&mut self, _: Vec<String>) {}
-            fn read_report(&self, _: &Path) -> Result<String> {
-                let mut r: LeanReport = fixture("lean_report.json");
-                r.theorems[0].status = TheoremStatus::Failed;
-                r.theorems[0].class = Some("mismatch".into());
-                Ok(r.write())
+            fn read_report(&self, path: &Path) -> Result<String> {
+                self.reports
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| Error::refused(format!("{} is missing", path.display())))
+            }
+            fn clear_report(&mut self, path: &Path) -> Result<()> {
+                self.reports.remove(path);
+                Ok(())
             }
         }
-        let mut request: CertifyRequest = fixture("certify_request.json");
-        request.negative =
-            Some(Negative { id: "evm-add-sub".into(), expected_class: "mismatch".into() });
-        let mutants = [(PathBuf::from("/run/certify_request.evm-add-sub.json"), request)];
-        let builds: [fn(&str) -> Result<()>; 3] = [
-            |m: &str| Err(Error::NotChecked(format!("{m} does not check (exit status 1)"))),
-            |_: &str| {
-                Err(Error::refused(
-                    "/run/certify_request.evm-add-sub.json is not the file the run wrote: its contents changed",
-                ))
-            },
-            |m: &str| {
-                Err(Error::refused(format!(
-                    "{m} was not built: its step refused to start it (exit status 125)"
-                )))
-            },
+        const PATH: &str = "/run/certify_request.evm-add-sub.json";
+        fn mutant() -> CertifyRequest {
+            let mut request: CertifyRequest = fixture("certify_request.json");
+            request.negative =
+                Some(Negative { id: "evm-add-sub".into(), expected_class: "mismatch".into() });
+            request
+        }
+        fn report(module: &str, digest: &str, class: Option<&str>) -> Option<String> {
+            let mut r: LeanReport = fixture("lean_report.json");
+            r.module = module.into();
+            r.theorems[0].name = format!("{module}.t");
+            r.theorems[0].status = TheoremStatus::Failed;
+            r.theorems[0].class = class.map(Into::into);
+            r.probes.insert(REQUEST_PROBE.into(), serde_json::json!(digest));
+            Some(r.write())
+        }
+        fn not_checked(m: &str) -> Result<()> {
+            Err(Error::NotChecked(format!("{m} does not check (exit status 1)")))
+        }
+        let ab = serde_json::json!(["Certified.m.A", "Certified.m.B"]);
+        let stale = |module: &str, class: &str| {
+            let digest = util::sha256(mutant().write().as_bytes()).to_string();
+            let at = module_report(Path::new(PATH), &mutant(), module);
+            BTreeMap::from([
+                (at, report(module, &digest, Some(class)).unwrap()),
+                (PathBuf::from("/run/report.json"), report(module, &digest, Some(class)).unwrap()),
+            ])
+        };
+        let cases: Vec<(&str, serde_json::Value, Build, BTreeMap<PathBuf, String>)> = vec![
+            (
+                "credited",
+                ab.clone(),
+                |m, d| match m {
+                    "Certified.m.A" => (None, Ok(())),
+                    _ => (report(m, d, Some("mismatch")), not_checked(m)),
+                },
+                BTreeMap::new(),
+            ),
+            (
+                "wrong class",
+                ab.clone(),
+                |m, d| (report(m, d, Some("timeout")), not_checked(m)),
+                BTreeMap::new(),
+            ),
+            (
+                "invalid list",
+                serde_json::json!(["Certified.m.A", "../B"]),
+                |m, d| (report(m, d, Some("mismatch")), not_checked(m)),
+                stale("Certified.m.A", "mismatch"),
+            ),
+            (
+                "no modules",
+                serde_json::json!([]),
+                |_, _| (None, Ok(())),
+                stale("Certified.m.A", "mismatch"),
+            ),
+            (
+                "all check",
+                ab.clone(),
+                |m, d| (report(m, d, Some("mismatch")), Ok(())),
+                stale("Certified.m.A", "mismatch"),
+            ),
+            (
+                "no fresh report",
+                ab.clone(),
+                |m, _| (None, not_checked(m)),
+                stale("Certified.m.A", "mismatch"),
+            ),
+            (
+                "another request",
+                ab.clone(),
+                |m, _| (report(m, &"0".repeat(64), Some("mismatch")), not_checked(m)),
+                BTreeMap::new(),
+            ),
+            (
+                "another module",
+                ab.clone(),
+                |m, d| {
+                    let r = report("Certified.m.Z", d, Some("mismatch"));
+                    (r, not_checked(m))
+                },
+                BTreeMap::new(),
+            ),
+            ("no class", ab.clone(), |m, d| (report(m, d, None), not_checked(m)), BTreeMap::new()),
+            (
+                "request changed",
+                ab.clone(),
+                |m, d| {
+                    let r = report(m, d, Some("mismatch"));
+                    (
+                        r,
+                        Err(Error::refused(format!(
+                            "{PATH} is not the file the run wrote: its contents changed"
+                        ))),
+                    )
+                },
+                BTreeMap::new(),
+            ),
+            (
+                "step refused",
+                ab,
+                |m, d| {
+                    let why = format!(
+                        "{m} was not built: its step refused to start it (exit status 125)"
+                    );
+                    (report(m, d, Some("mismatch")), Err(Error::refused(why)))
+                },
+                BTreeMap::new(),
+            ),
         ];
-        let lines = builds.map(|build| {
-            let c = run_controls(&mut Stand(build), &mutants, &|_| Vec::new());
-            format!("{} {}", c[0].passed(), c[0].line())
-        });
+        let lines: Vec<String> = cases
+            .into_iter()
+            .map(|(name, list, build, reports)| {
+                let mut stand = Stand { list, build, reports };
+                let c =
+                    run_controls(&mut stand, &[(PathBuf::from(PATH), mutant())], &|_| Vec::new());
+                format!("{name}: {} {}", c[0].passed(), c[0].line())
+            })
+            .collect();
+        let digest = util::sha256(mutant().write().as_bytes()).to_string();
         assert_data_eq!(
-            lines.join("\n"),
+            lines.join("\n").replace(&digest, "<digest>"),
             str![[r#"
-true negative evm-add-sub: refused as mismatch
-false negative evm-add-sub: not credited (expected mismatch): /run/certify_request.evm-add-sub.json is not the file the run wrote: its contents changed
-false negative evm-add-sub: not credited (expected mismatch): Certified.m.A was not built: its step refused to start it (exit status 125)
+credited: true negative evm-add-sub: refused as mismatch: Certified.m.B.t in Certified.m.B
+wrong class: false negative evm-add-sub: refused as timeout (expected mismatch) in Certified.m.A
+invalid list: false negative evm-add-sub: not credited (expected mismatch): the module list of entry_f4f02513.Final holds '../B', not a module name
+no modules: false negative evm-add-sub: not credited (expected mismatch): the module list of entry_f4f02513.Final is empty: nothing to build
+all check: false negative evm-add-sub: not credited (expected mismatch): every module of the mutant checks (Certified.m.A, Certified.m.B): nothing refused it
+no fresh report: false negative evm-add-sub: not credited (expected mismatch): Certified.m.A does not check (exit status 1), and its build wrote no report: /run/Certified.m.A.report.json is missing
+another request: false negative evm-add-sub: not credited (expected mismatch): Certified.m.A's report is not of the mutant's request: its request_sha256 probe is not <digest>
+another module: false negative evm-add-sub: not credited (expected mismatch): the report Certified.m.A's build wrote is of Certified.m.Z
+no class: false negative evm-add-sub: not credited (expected mismatch): Certified.m.A's report refuses no theorem with a class
+request changed: false negative evm-add-sub: not credited (expected mismatch): /run/certify_request.evm-add-sub.json is not the file the run wrote: its contents changed
+step refused: false negative evm-add-sub: not credited (expected mismatch): Certified.m.A was not built: its step refused to start it (exit status 125)
 "#]]
         );
     }
