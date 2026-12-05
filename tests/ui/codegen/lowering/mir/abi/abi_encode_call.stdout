@@ -75,8 +75,6 @@ fn @viaCall() {
     v33 = calldataload 4
     v14 = calldataload 68
     v28 = heap_floor !metadata(alloc_ptr)
-    v29 = add v28, 128 !metadata(alloc_ptr)
-    mstore 64, v29 !metadata(memory=scratch)
     v25 = add v28, 32
     mstore v25, 0xa9059cbb00000000000000000000000000000000000000000000000000000000
     v27 = add v28, 36
