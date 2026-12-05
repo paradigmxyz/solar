@@ -14,8 +14,11 @@ and `replay_receipt` documents, never from Lean's output.
 
 ```bash
 cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops N] \
-    [--tier compiled|functional|open-functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
+    [--tier compiled|functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
 ```
+
+`run --tier open-functional` is refused before any step: the driver has no route for a contract
+that calls out yet.
 
 `solar-certify pins` checks `tools/certify/pins.json` against `solidity-lean.rev`,
 `solar-verify.pin` and `toolchain.sha256`; `solar-certify pins --write DIR` regenerates it from a

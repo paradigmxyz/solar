@@ -132,6 +132,9 @@ impl Env {
     }
 }
 
+/// The refusal of `--tier open-functional`.
+pub const OPEN_TIER_REFUSED: &str = "--tier open-functional is not supported yet: the driver has no route for a contract that calls out";
+
 /// The tier a run asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum TierArg {
@@ -139,7 +142,8 @@ pub enum TierArg {
     Compiled,
     /// Equivalence, termination and the specification.
     Functional,
-    /// Equivalence and termination of a contract that calls out.
+    /// Equivalence and termination of a contract that calls out; refused, as the driver has no
+    /// route for one yet.
     OpenFunctional,
     /// The strongest tier.
     Certified,
@@ -454,6 +458,11 @@ pub fn run_prepare(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> Result<i32> {
+    // NOTE: the open tier states a contract that calls out, and the fragment check below refuses
+    // every call, so the driver has no route for it yet: the tier is refused, never run as another.
+    if args.tier == TierArg::OpenFunctional {
+        return Err(Error::refused(OPEN_TIER_REFUSED));
+    }
     let mut caveats = check_env(env)?;
     if !args.file.is_file() {
         return Err(Error::refused(format!("no such file {}", args.file.display())));
@@ -1018,6 +1027,23 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         // NOTE: the refusal names itself since the solar checks moved to the provenance module.
         let e = e.to_string();
         if e.ends_with("no solar binary at /nonexistent-solar") { Ok(printed) } else { Err(e) }
+    }
+
+    #[test]
+    fn the_open_tier_is_refused_before_any_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("foo.sol");
+        std::fs::write(&file, "contract Foo {}\n").unwrap();
+        let file = file.to_str().unwrap();
+        for extra in [&[][..], &["--prepare-only"][..]] {
+            let mut argv = vec!["solar-certify", "run", file, "--tier", "open-functional"];
+            argv.extend_from_slice(extra);
+            let Cmd::Run(args) = Cli::parse_from(argv).command else { unreachable!("a run") };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let e = run_prepare(tmp.path(), &env(&[]), &args, &[], &mut out, &mut err).unwrap_err();
+            assert_eq!(e.to_string(), OPEN_TIER_REFUSED);
+            assert!(out.is_empty() && err.is_empty(), "printed before the refusal");
+        }
     }
 
     #[test]
