@@ -4,22 +4,14 @@
 #
 #   confine.py ... --out DIR -- bash -c '"$RUNNER/erc20_any/session.sh" run|replay|neg'
 #
-# and run.sh's confine.py --gen runs its gen mode first, as a step of its own.
-#
-# so this script, plan.py, gen.py and neg_check.py are read from the session's read-only copy of
-# the runner (RUNNER), lean and certify from its copies (LEAN, CERTIFY) and every import from its
+# (run.sh's confine.py --gen runs the generation itself first, solar and gen.py --check, without a
+# shell), so this script, plan.py, gen.py and neg_check.py are read from the session's read-only
+# copy of the runner (RUNNER), lean and certify from its copies (LEAN, CERTIFY) and every import from its
 # copy of the sealed snapshot (LEAN_PATH, LEAN_SYSROOT). Each mode writes only to WORK, which
 # confine.py publishes to DIR when this script exits 0 and the copies held.
 #
-# gen (confine.py --gen; ERC20_ANY_LEAN, ERC20_ANY_FLAT_SHA; SOLAR and SRC, the session's sealed
-#   copies of solar and the flattened port): the emit, SOLAR run with an empty environment but
-#   PATH on SRC/UniswapV2ERC20.sol alone, from SRC, with gen.py --options, to WORK/fresh.json; then
-#   gen.py --check --flat on that same copy, which writes the statement module it generated to
-#   WORK/Statement.lean; in a PID namespace of its own whose only writable place is a fresh tmpfs.
-#   confine.py copies its outputs (fresh.json, Statement.lean, gen_check.log and .time, steps)
-#   into run's WORK.
-# run (run.sh; ERC20_ANY_LEAN, _SEAL_SHA, _PINS, _PINS_SHA, _CERTIFY_SHA, _SOLAR): on gen's
-#   outputs, the sources of the binding (plan.py bind), the claim's environment
+# run (run.sh; ERC20_ANY_LEAN, _SEAL_SHA, _PINS, _PINS_SHA, _CERTIFY_SHA, _SOLAR): on the
+#   generation's outputs, the sources of the binding (plan.py bind), the claim's environment
 #   (plan.py claim-env) and the claim (plan.py claim) of that text; plan.py preflight; then the
 #   steps that run Lean, in this order:
 #   - check-final (certify, which reads the snapshot's modules as data);
@@ -35,7 +27,7 @@
 #   manifest's closure (certify replay) between two plan.py verify, checked by plan.py closure and
 #   receipt; WORK/summary.
 # neg (neg.sh; ERC20_ANY_RUN, RUN_SHA256): the negatives, judged by neg_check.py.
-# shellcheck disable=SC2153 # RUNNER, LEAN, CERTIFY, TC, WORK, SEALED_ROOT, SOLAR and SRC are confine.py's.
+# shellcheck disable=SC2153 # RUNNER, LEAN, CERTIFY, TC, WORK and SEALED_ROOT are confine.py's.
 set -uo pipefail
 [[ ${ERC20_ANY_CONFINED:-} == 1 && -n ${WORK:-} && -n ${RUNNER:-} ]] || {
   echo "refused: session.sh runs only inside confine.py's session" >&2; exit 1; }
@@ -49,21 +41,6 @@ step() { local n=$1; shift
   local rc=$?
   echo "$n exit=$rc peak_rss_kb=$(awk '/Maximum resident/{print $NF}' "$w/$n.time") $(date -u +%FT%TZ)" >> "$w/steps"
   return $rc; }
-
-gen() {
-  local lean=$ERC20_ANY_LEAN src=$SRC/UniswapV2ERC20.sol opts
-  [[ $(sha256sum < "$src" | cut -c1-64) == "$ERC20_ANY_FLAT_SHA" ]] || { echo "refused: the sealed flattened port is not the run's" >&2; exit 1; }
-  mapfile -t opts < <(python3 -I "$here/gen.py" --options) && (( ${#opts[@]} )) || exit 1
-  # The emit: the sealed solar on the sealed copy alone, from its directory, with no variable of
-  # the caller's environment.
-  (cd "$SRC" && env -i PATH=/usr/bin:/bin "$SOLAR" "${opts[@]}" --emit bin-runtime UniswapV2ERC20.sol) > "$w/fresh.json" || {
-    echo "refused: solar did not compile the sealed flattened port" >&2; exit 1; }
-  [[ $(sha256sum < "$src" | cut -c1-64) == "$ERC20_ANY_FLAT_SHA" ]] || { echo "refused: the sealed flattened port changed" >&2; exit 1; }
-  cd "$lean" || exit 1
-  step gen_check env "FLAT_SHA256=$ERC20_ANY_FLAT_SHA" python3 -I "$here/gen.py" "$lean" "$w/fresh.json" "$name" \
-    --flat "$src" --check --statement-out "$w/Statement.lean" || {
-    cat "$w/gen_check.log" >&2; echo "refused: the generated modules are not this run's" >&2; exit 1; }
-}
 
 run() {
   local lean=$ERC20_ANY_LEAN
@@ -188,6 +165,6 @@ EOF
 }
 
 case ${1:-} in
-  gen | run | replay | neg) "$1" ;;
-  *) echo "usage: session.sh gen|run|replay|neg (inside confine.py's session)" >&2; exit 2 ;;
+  run | replay | neg) "$1" ;;
+  *) echo "usage: session.sh run|replay|neg (inside confine.py's session)" >&2; exit 2 ;;
 esac

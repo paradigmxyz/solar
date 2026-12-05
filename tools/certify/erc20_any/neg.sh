@@ -38,7 +38,7 @@ field() { python3 "$here/plan.py" field "$run" "$RUN_SHA256" "$1"; }
 certify_bin=$(field tools.certify.path) && certify_sha=$(field tools.certify.sha256) && tc=$(field toolchain) \
   && seal=$(field seal.path) && seal_sha=$(field seal.sha256) || exit 1
 # shellcheck disable=SC2016 # RUNNER is the session's, expanded there.
-ERC20_ANY_RUN=$run python3 "$here/confine.py" --seal "$seal" --seal-sha "$seal_sha" --toolchain "$tc" \
+ERC20_ANY_RUN=$run python3 -I "$here/confine.py" --seal "$seal" --seal-sha "$seal_sha" --toolchain "$tc" \
   --certify "$certify_bin" --certify-sha "$certify_sha" --out "$d" -- bash -c '"$RUNNER/erc20_any/session.sh" neg'
 rc=$?
 [[ -s $d/results ]] && cat "$d/results"

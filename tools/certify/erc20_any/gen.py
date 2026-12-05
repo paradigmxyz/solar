@@ -9,7 +9,8 @@ LEAN_DIR is a solidity-lean checkout at tools/certify/solidity-lean.rev after
 scripts/verify/uniswap_v2_gen.sh, uniswap_v2_transfer_slice.sh and prep.sh ran;
 FRESH_JSON is solar's --emit bin-runtime output for the flattened port with OPTIONS, which
 Certified/uv2_erc20/options must hold exactly (gen.py --options prints them, one per line), run
-on the file UniswapV2ERC20.sol alone: every contract it names must be of that file. FLAT_SHA256
+on the flattened port alone, given on solar's standard input (solar ... -): every contract it
+names must be of EMIT_FILE, <stdin>. FLAT_SHA256
 (required) is the SHA-256 of the flattened port solar compiled for FRESH_JSON: the bytes of
 --flat FILE, the frozen copy solar read, by default the checkout's
 scripts/verify/uniswap-v2/UniswapV2ERC20.sol. The flattened port must hold no import directive,
@@ -67,6 +68,8 @@ FLAT = "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
 # The options solar compiles the flattened port with, which Certified/uv2_erc20/options must hold
 # and the stage export must have run with.
 OPTIONS = ["-Ogas", "--evm-version", "osaka"]
+# The file name solar gives the source it read on its standard input.
+EMIT_FILE = "<stdin>"
 # What the frontend's environment keeps of python3 -I: the user's site directory, PYTHON variables
 # and the script's directory on the path are off, and so is its solc AST cache (on disk with
 # CONTEST_CACHE_DIR).
@@ -241,12 +244,12 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{64}", flat_sha):
         fail("FLAT_SHA256 must be the SHA-256 of the flattened port solar compiled")
     keys = list(fresh["contracts"])
-    if not keys or any(not k.startswith("UniswapV2ERC20.sol:") for k in keys):
-        fail("the emit is not of UniswapV2ERC20.sol alone: " + ", ".join(keys))
+    if not keys or any(not k.startswith(EMIT_FILE + ":") for k in keys):
+        fail(f"the emit is not of {EMIT_FILE} alone: " + ", ".join(keys))
     hexs = [
         v["bin-runtime"]
         for k, v in fresh["contracts"].items()
-        if k == "UniswapV2ERC20.sol:UniswapV2ERC20"
+        if k == f"{EMIT_FILE}:UniswapV2ERC20"
     ]
     if len(hexs) != 1:
         fail("expected exactly one UniswapV2ERC20 in the emit")

@@ -37,17 +37,30 @@ def namespaces():
 
 # Waits for SYNC/go after writing its pid to SYNC/pid, then records what it reads.
 WAIT = (
-    'echo $$ > "$SYNC/pid"; while [ ! -e "$SYNC/go" ]; do sleep 0.02; done; '
+    'echo $$ > "$ERC20_ANY_SYNC/pid"; while [ ! -e "$ERC20_ANY_SYNC/go" ]; do sleep 0.02; done; '
     'cat "$SEALED_ROOT/lib/A.olean" > "$WORK/seen"'
 )
-# session.sh in the runner copy for the --gen tests: gen writes each of confine.GEN_OUT (its name
-# as its content), then runs $GEN_EXTRA.
-FAKE_GEN = """#!/usr/bin/env bash
-[[ $1 == gen ]] || exit 9
-for n in fresh.json Statement.lean gen_check.log gen_check.time steps; do
-  echo "$n" > "$WORK/$n"
-done
-eval "$GEN_EXTRA"
+# The solar of the --gen tests, a bash script: its bin-runtime is the SHA-256 of what it read on its
+# standard input, and it records its arguments, its directory and the files there, and the
+# variables and functions it has.
+FAKE_SOLAR = r"""#!/usr/bin/bash
+h=$(sha256sum | cut -c1-64)
+printf '{"contracts": {"<stdin>:UniswapV2ERC20": {"bin-runtime": "%s"}}, "argv": "%s", "cwd": "%s", "files": "%s", "vars": "%s", "funcs": "%s"}\n' \
+  "$h" "$0 $*" "$PWD" "$(ls -A)" "$(compgen -e | tr '\n' ' ')" "$(declare -F | tr '\n' ' ')"
+"""
+# gen.py in the runner copy for the --gen tests: --options prints the options; the check writes
+# the statement, prints its variables and the flattened port it read, then runs EXTRA.
+FAKE_GEN_PY = r"""import os, pathlib, sys
+a = sys.argv[1:]
+if a == ["--options"]:
+    print("-Ogas\n--evm-version\nosaka")
+    sys.exit(0)
+out = pathlib.Path(a[a.index("--statement-out") + 1]).parent
+flat = a[a.index("--flat") + 1]
+pathlib.Path(out, "Statement.lean").write_text("Statement.lean\n")
+print("vars", " ".join(sorted(os.environ)))
+print("flat", pathlib.Path(flat).read_text().strip())
+EXTRA
 """
 
 
@@ -66,11 +79,13 @@ class ConfineTest(unittest.TestCase):
         self.certify = self.tmp / "certify"
         self.certify.write_bytes(b"certify")
         self.solar = self.tmp / "solar"
-        self.solar.write_text("#!/bin/sh\necho solar\n")
+        self.solar.write_text(FAKE_SOLAR)
         os.chmod(self.solar, 0o755)
         self.flat = self.tmp / "port" / "UniswapV2ERC20.sol"
         self.flat.parent.mkdir()
         self.flat.write_bytes(b"contract A {}\n")
+        self.lean = self.tmp / "lean"
+        self.lean.mkdir()
         self.p = self.tmp / "p"
         self.a = self.p / "a"
         self.seal(self.a, b"A")
@@ -113,14 +128,14 @@ class ConfineTest(unittest.TestCase):
         }
         a.update({k.replace("_", "-"): v for k, v in over.items()})
         return (
-            [sys.executable, str(self.runner / "erc20_any" / "confine.py")]
+            [sys.executable, "-I", str(self.runner / "erc20_any" / "confine.py")]
             + [str(x) for k, v in a.items() for x in (f"--{k}", v)]
             + (["--gen"] if gen else [])
             + ["--", "bash", "-c", cmd]
         )
 
     def confine(self, out, cmd, env=None, gen=False, **over):
-        e = dict(os.environ, SYNC=str(self.sync), **(env or {}))
+        e = dict(os.environ, ERC20_ANY_SYNC=str(self.sync), **(env or {}))
         return subprocess.run(
             self.args(out, cmd, gen, **over),
             capture_output=True,
@@ -130,7 +145,7 @@ class ConfineTest(unittest.TestCase):
         )
 
     def start(self, out, cmd=WAIT):
-        e = dict(os.environ, SYNC=str(self.sync))
+        e = dict(os.environ, ERC20_ANY_SYNC=str(self.sync))
         p = subprocess.Popen(
             self.args(out, cmd),
             stdout=subprocess.PIPE,
@@ -227,7 +242,7 @@ class ConfineTest(unittest.TestCase):
         try:
             m[0:1] = b"B"
             m.flush()
-            r = self.confine(self.a / "session", 'touch "$SYNC/ran"')
+            r = self.confine(self.a / "session", 'touch "$ERC20_ANY_SYNC/ran"')
             m[0:1] = b"A"
             m.flush()
         finally:
@@ -295,7 +310,7 @@ class ConfineTest(unittest.TestCase):
         self.assertEqual((self.a / "session.failed" / "x").read_text(), "x\n")
 
     def test_wrong_inputs_are_refused_before_the_command(self):
-        marker = 'touch "$SYNC/ran"'
+        marker = 'touch "$ERC20_ANY_SYNC/ran"'
         (self.tmp / "other").write_bytes(b"other")
         for why, over, msg in [
             (
@@ -334,8 +349,10 @@ class ConfineTest(unittest.TestCase):
         r = self.confine(self.a / "s2", "true", env={"ERC20_ANY_CONFINED": "1"})
         self.assertIn("already in a session", r.stderr)
 
-    def gen(self, out, extra="", cmd='touch "$SYNC/ran"', **over):
-        (self.runner / "erc20_any" / "session.sh").write_text(FAKE_GEN)
+    def gen(self, out, extra="", cmd='touch "$ERC20_ANY_SYNC/ran"', env=None, **over):
+        (self.runner / "erc20_any" / "gen.py").write_text(
+            FAKE_GEN_PY.replace("EXTRA", extra)
+        )
         a = {
             "solar": self.solar,
             "solar_sha": sha_of(self.solar),
@@ -343,30 +360,110 @@ class ConfineTest(unittest.TestCase):
             "flat_sha": sha_of(self.flat),
         }
         a.update(over)
-        env = {"GEN_EXTRA": extra, "OUTSIDE_FLAT": str(self.flat)}
-        return self.confine(out, cmd, env=env, gen=True, **a)
+        e = {"ERC20_ANY_LEAN": str(self.lean), **(env or {})}
+        return self.confine(out, cmd, env=e, gen=True, **a)
 
     def test_the_generation_step_compiles_sealed_copies_of_solar_and_the_port(self):
-        # The step sees SOLAR and SRC, the session's read-only copies: a write to the port outside
-        # during the step does not reach the copy, and neither copy can be written.
+        # Solar reads the session's copy of the port on its standard input, from an empty
+        # directory, with PATH and LANG alone: its runtime is the SHA-256 of the bytes the session
+        # recorded. A write to the port outside during the step does not reach the copy gen.py
+        # reads, and neither copy can be written.
+        solar = f"{plan.ROOT}/bin/solar"
         extra = (
-            'echo "contract B {}" > "$OUTSIDE_FLAT"; '
-            '{ cat "$SRC/UniswapV2ERC20.sol"; "$SOLAR"; echo "$SOLAR $SRC"; } > "$WORK/fresh.json"; '
-            'chmod u+w "$SRC/UniswapV2ERC20.sol" "$SOLAR" 2>> "$WORK/gen_check.log"; true'
+            f"pathlib.Path({str(self.flat)!r}).write_text('contract B {{}}')\n"
+            f"for x in (flat, {solar!r}):\n"
+            "    try:\n"
+            "        os.chmod(x, 0o755)\n"
+            "    except OSError as e:\n"
+            "        print(e.strerror)\n"
         )
         r = self.gen(self.a / "session", extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = self.a / "session"
-        seen = (out / "fresh.json").read_text().splitlines()
-        self.assertEqual(seen[:2], ["contract A {}", "solar"])
-        self.assertEqual(seen[2], f"{plan.ROOT}/bin/solar {plan.ROOT}/src")
-        log = (out / "gen_check.log").read_text()
+        emit = json.loads((out / "fresh.json").read_text())
+        a = hashlib.sha256(b"contract A {}\n").hexdigest()
+        self.assertEqual(
+            emit["contracts"], {"<stdin>:UniswapV2ERC20": {"bin-runtime": a}}
+        )
+        self.assertEqual(
+            emit["argv"], f"{solar} -Ogas --evm-version osaka --emit bin-runtime -"
+        )
+        self.assertEqual(
+            (emit["cwd"], emit["files"], emit["funcs"]),
+            (f"{plan.ROOT}/gen/tmp", "", ""),
+        )
+        self.assertEqual(
+            set(emit["vars"].split()) - {"PWD", "SHLVL", "_", "OLDPWD"},
+            {"PATH", "LANG"},
+        )
+        log = (out / "gen_check.log").read_text().splitlines()
+        self.assertEqual(log[0], "vars FLAT_SHA256 HOME LANG PATH TMPDIR")
+        self.assertEqual(log[1], "flat contract A {}")
         self.assertEqual(log.count("Read-only file system"), 2, log)
+        self.assertRegex(
+            (out / "steps").read_text(), r"^gen_check exit=0 peak_rss_kb=[0-9]+ "
+        )
         s = json.loads((out / "confine.json").read_text())
         self.assertEqual(s["solar_sha256"], sha_of(self.solar))
+        self.assertEqual(s["flat_sha256"], a)
         self.assertEqual(
-            s["flat_sha256"], hashlib.sha256(b"contract A {}\n").hexdigest()
+            {n: v["path"] for n, v in s["system"].items()}, confine_module().SYSTEM
         )
+
+    def test_no_hook_of_the_callers_environment_reaches_the_session(self):
+        # Shell, loader and python hooks and a PATH of the caller's, each of which would run code
+        # in a bash or python process of the session or replace a program it runs: none of them
+        # runs, solar still reads the port's bytes, and CMD has no function or hook variable.
+        sync = self.sync
+        hook = self.tmp / "hook.sh"
+        hook.write_text(
+            f"touch {sync}/hooked-$$; sha256sum() {{ echo 0; }}; cd() {{ builtin cd /; }}\n"
+        )
+        fake = self.tmp / "fakebin"
+        fake.mkdir()
+        for n in (
+            "bash",
+            "python3",
+            "sha256sum",
+            "unshare",
+            "setpriv",
+            "time",
+            "mount",
+            "umount",
+        ):
+            (fake / n).write_text(f"#!/bin/sh\ntouch {sync}/fakebin-{n}\nexit 1\n")
+            os.chmod(fake / n, 0o755)
+        site = self.tmp / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(f"open({str(sync)!r} + '/site', 'w')\n")
+        env = {
+            "BASH_ENV": str(hook),
+            "ENV": str(hook),
+            "BASH_FUNC_sha256sum%%": "() { echo 0; }",
+            "BASH_FUNC_cd%%": "() { builtin cd /; }",
+            "PROMPT_COMMAND": f"touch {sync}/prompt",
+            "CDPATH": str(self.tmp),
+            "SHELLOPTS": "xtrace",
+            "BASHOPTS": "xpg_echo",
+            "PATH": f"{fake}:{os.environ['PATH']}",
+            "PYTHONPATH": str(site),
+            "PYTHONSTARTUP": str(site / "sitecustomize.py"),
+            "LD_LIBRARY_PATH": str(fake),
+        }
+        cmd = 'declare -F > "$WORK/funcs"; compgen -e | sort > "$WORK/vars"; touch "$ERC20_ANY_SYNC/ran"'
+        r = self.gen(self.a / "session", cmd=cmd, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(sync)), ["ran"])
+        self.assertNotIn("\n+ ", "\n" + r.stderr)
+        out = self.a / "session"
+        emit = json.loads((out / "fresh.json").read_text())
+        a = hashlib.sha256(b"contract A {}\n").hexdigest()
+        self.assertEqual(emit["contracts"]["<stdin>:UniswapV2ERC20"]["bin-runtime"], a)
+        self.assertEqual(emit["funcs"], "")
+        self.assertEqual((out / "funcs").read_text(), "")
+        got = set((out / "vars").read_text().split())
+        self.assertFalse(got & set(env) - {"PATH"}, got)
+        self.assertEqual(os.environ.get("ERC20_ANY_SYNC"), None)
 
     def test_a_generation_step_without_or_with_other_solar_or_port_is_refused(self):
         for why, over, msg in [
@@ -398,9 +495,14 @@ class ConfineTest(unittest.TestCase):
         # the command, is read-only to it.
         root = plan.ROOT
         extra = (
-            f'mkdir {root}/work 2>> "$WORK/gen_check.log"; '
-            f'{{ echo x > {root}/planted; }} 2>> "$WORK/gen_check.log"; '
-            f'mount -o remount,rw {os.path.dirname(root)} 2>> "$WORK/gen_check.log"; true'
+            "import subprocess\n"
+            f"for f in (lambda: os.mkdir({root + '/work'!r}), lambda: open({root + '/planted'!r}, 'w')):\n"
+            "    try:\n"
+            "        f()\n"
+            "    except OSError as e:\n"
+            "        print(e.strerror)\n"
+            "r = subprocess.run(['mount', '-o', 'remount,rw', '/var/tmp'], capture_output=True, text=True)\n"
+            "print(r.stderr.strip())\n"
         )
         cmd = 'ls "$WORK" > "$WORK/listing"; cp "$WORK/gen_check.log" "$WORK/log"'
         r = self.gen(self.a / "session", extra, cmd)
@@ -413,20 +515,41 @@ class ConfineTest(unittest.TestCase):
 
     def test_a_generation_step_with_other_outputs_or_a_failure_is_refused(self):
         for why, extra, msg in [
-            ("extra", 'echo y > "$WORK/extra"', "the generation step wrote"),
-            ("missing", 'rm "$WORK/steps"', "the generation step wrote"),
-            ("exit", "exit 4", "the generation step exited 4"),
+            (
+                "extra",
+                'pathlib.Path(out, "extra").write_text("y")',
+                "the generation step wrote",
+            ),
+            (
+                "missing",
+                'os.remove(pathlib.Path(out, "Statement.lean"))',
+                "the generation step wrote",
+            ),
+            ("exit", "sys.exit(4)", "the generation step exited 4"),
         ]:
             with self.subTest(why):
                 r = self.gen(self.a / f"s-{why}", extra)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(msg, r.stderr)
                 self.assertFalse((self.sync / "ran").exists())
+        bad = self.tmp / "bad-solar"
+        bad.write_text("#!/bin/sh\nexit 3\n")
+        os.chmod(bad, 0o755)
+        r = self.gen(self.a / "s-solar", solar=bad, solar_sha=sha_of(bad))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("solar exited 3", r.stderr)
+        self.assertFalse((self.sync / "ran").exists())
 
     def test_a_process_the_generation_step_leaves_behind_is_killed(self):
         # A background process outlives the step only until its PID namespace ends with it.
-        extra = '(sleep 1; touch "$SYNC/late") > /dev/null 2>&1 &'
-        r = self.gen(self.a / "session", extra, cmd='sleep 2; ls "$SYNC" > "$WORK/s"')
+        extra = (
+            "import subprocess\n"
+            f"subprocess.Popen(['bash', '-c', 'sleep 1; touch {self.sync}/late'], start_new_session=True,"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        )
+        r = self.gen(
+            self.a / "session", extra, cmd='sleep 2; ls "$ERC20_ANY_SYNC" > "$WORK/s"'
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         time.sleep(1)
         self.assertFalse((self.sync / "late").exists())
@@ -452,11 +575,15 @@ class ConfineTest(unittest.TestCase):
         self.assertGreater(len(steps), 1)
 
 
-def confine_gen_out():
+def confine_module():
     sys.dont_write_bytecode = True
     import confine
 
-    return confine.GEN_OUT
+    return confine
+
+
+def confine_gen_out():
+    return confine_module().GEN_OUT
 
 
 if __name__ == "__main__":

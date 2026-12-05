@@ -338,9 +338,9 @@ class NegScriptTest(unittest.TestCase):
 
 # A stand-in for the toolchain's lean: it resolves each import (and Init.Prelude) as lean does,
 # along LEAN_PATH and then its own toolchain's lib/lean, and logs every resolved olean to
-# STUB_TRACE. With a resolved erc20_any.Final that starts with MUTANT every case elaborates.
+# ERC20_ANY_STUB_TRACE. With a resolved erc20_any.Final that starts with MUTANT every case elaborates.
 # Otherwise the control passes, the byte and pin cases fail as decide does and the rest with a
-# type mismatch of the proof term, at the proof site in Lean's own format. STUB_MODE=pass:NAME,
+# type mismatch of the proof term, at the proof site in Lean's own format. ERC20_ANY_STUB_MODE=pass:NAME,
 # oom:NAME, stmt:NAME (a mismatch in the statement), swap:NAME (the case's source replaced by one
 # with a nested decide) or restore:NAME (the source rewritten and restored) changes one case.
 LEAN = r"""#!/usr/bin/env python3
@@ -363,15 +363,15 @@ while todo:
         sys.exit(1)
     seen[m] = hits[0]
     todo += deps.get(m, [])
-if os.environ.get("STUB_TRACE"):
-    with open(os.environ["STUB_TRACE"], "a") as f:
+if os.environ.get("ERC20_ANY_STUB_TRACE"):
+    with open(os.environ["ERC20_ANY_STUB_TRACE"], "a") as f:
         f.writelines(f"{m} {p}\n" for m, p in seen.items())
 if pathlib.Path(seen.get("erc20_any.Final", own)).is_file() and pathlib.Path(
     seen["erc20_any.Final"]
 ).read_bytes().startswith(b"MUTANT"):
     sys.exit(0)
 n = pathlib.Path(src).stem
-mode = os.environ.get("STUB_MODE", "")
+mode = os.environ.get("ERC20_ANY_STUB_MODE", "")
 lines = text.splitlines()
 ex = [i for i, ln in enumerate(lines, 1) if ln.startswith("example")]
 if mode == f"swap:{n}":
@@ -540,7 +540,11 @@ class NegEndToEndTest(unittest.TestCase):
 
     def neg(self, mode="", **env_over):
         env = {k: v for k, v in os.environ.items() if k not in ("SOLC", "FLAT_SHA256")}
-        env.update(RUN_SHA256=self.sha, STUB_MODE=mode, STUB_TRACE=str(self.trace))
+        env.update(
+            RUN_SHA256=self.sha,
+            ERC20_ANY_STUB_MODE=mode,
+            ERC20_ANY_STUB_TRACE=str(self.trace),
+        )
         env.update(env_over)
         return subprocess.run(
             [

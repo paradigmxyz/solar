@@ -157,7 +157,7 @@ def source_lean(root, flat):
     return f"-- ast of {sha(flat)}\ndef importedSourceName : String := {json.dumps(str(path))}\n"
 
 
-def fresh(path, runtime=RUNTIME, files=("UniswapV2ERC20.sol",)):
+def fresh(path, runtime=RUNTIME, files=("<stdin>",)):
     contracts = {f"{f}:UniswapV2ERC20": {"bin-runtime": runtime.hex()} for f in files}
     path.write_text(json.dumps({"contracts": contracts}))
     return path
@@ -252,17 +252,17 @@ class GenTest(unittest.TestCase):
 
     def test_refuses_an_emit_of_two_contracts(self):
         tree(self.root)
-        emit = fresh(self.emit, files=("UniswapV2ERC20.sol", "Other.sol"))
-        self.refused("is not of UniswapV2ERC20.sol alone: ", emit)
+        emit = fresh(self.emit, files=("<stdin>", "Other.sol"))
+        self.refused("is not of <stdin> alone: ", emit)
 
     def test_refuses_an_emit_of_another_file(self):
-        # Solar compiled some other file: every contract of the emit must be of the flattened
-        # port, by its file name.
+        # Solar compiled some file: every contract of the emit must be of the flattened port, which
+        # solar read on its standard input.
         tree(self.root)
-        for files in [("Other.sol",), ("x/UniswapV2ERC20.sol",)]:
+        for files in [("Other.sol",), ("UniswapV2ERC20.sol",)]:
             with self.subTest(files):
                 emit = fresh(self.emit, files=files)
-                self.refused("is not of UniswapV2ERC20.sol alone: ", emit)
+                self.refused("is not of <stdin> alone: ", emit)
 
     def test_prints_the_pinned_options(self):
         r = subprocess.run(

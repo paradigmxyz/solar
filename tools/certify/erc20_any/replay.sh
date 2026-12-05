@@ -35,7 +35,7 @@ certify_bin=$(field tools.certify.path) && certify_sha=$(field tools.certify.sha
   && seal=$(field seal.path) && seal_sha=$(field seal.sha256) || exit 1
 # shellcheck disable=SC2016 # RUNNER is the session's, expanded there.
 ERC20_ANY_RUN=$run ERC20_ANY_SHARDS=$shards ERC20_ANY_MB=$mb bash "$certify/admit.sh" replay "$shards" "$mb" -- \
-  python3 "$here/confine.py" --seal "$seal" --seal-sha "$seal_sha" --toolchain "$tc" --certify "$certify_bin" \
+  python3 -I "$here/confine.py" --seal "$seal" --seal-sha "$seal_sha" --toolchain "$tc" --certify "$certify_bin" \
   --certify-sha "$certify_sha" --out "$rd" -- bash -c '"$RUNNER/erc20_any/session.sh" replay'
 rc=$?
 [[ $rc == 0 && -s $rd/summary ]] || { echo "refused: the replay did not pass (its files are in $rd.failed)" >&2; exit 1; }

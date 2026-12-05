@@ -23,9 +23,10 @@
 # copied into new read-only files no other descriptor can write, hashed and stamped). Then, in
 # confine.py's private session (its own mount namespace, where the snapshot, the toolchain, certify
 # and this runner are copies the session made on its own read-only tmpfs and checked against the
-# seal, the toolchain record and the certify digest; session.sh gen): the emit again, by the
-# session's sealed copy of solar on its sealed copy of the frozen port, and gen.py --check on that
-# same copy, which writes the statement it generated (session.sh run from here on); plan.py
+# seal, the toolchain record and the certify digest; confine.py --gen, with no variable of the
+# caller's): the emit again, by the session's sealed copy of solar on the bytes of its sealed copy
+# of the frozen port, given on solar's standard input, and gen.py --check on that same copy, which
+# writes the statement it generated (session.sh run from here on); plan.py
 # preflight; check-final; the binding (plan.py bind: the checked environment read as data, no code
 # of its modules run; final is a theorem of Statement and the claim is Expected of src, specAny or
 # specScoped and runtimeBytes); the listing of the claim's environment, read as data too; plan.py
@@ -93,7 +94,7 @@ echo "certify $(sha256sum < "$certify_bin" | cut -c1-64)" > "$out/identities"
 # The options are gen.py's own (it refuses a Certified/uv2_erc20/options that differs).
 mapfile -t opts < <(python3 -I "$here/gen.py" --options) && (( ${#opts[@]} )) || exit 1
 # The flattened port, frozen once: a private copy, read-only, whose digest is the run's. solar
-# compiles that copy alone, from its directory, with no variable of the caller's environment, and
+# compiles that copy alone, on its standard input, with no variable of the caller's environment, and
 # gen.py binds the imported AST to exactly these bytes (FLAT_SHA256, --flat); the session compiles
 # and checks its own sealed copy of it. The checkout's file must hold the same bytes, now and
 # after the session (the run manifest records it among the inputs).
@@ -103,7 +104,7 @@ src=$src_dir/UniswapV2ERC20.sol
 cp -- "$flat" "$src" && chmod 0400 "$src" || exit 1
 flat_sha=$(sha256sum < "$src" | cut -c1-64)
 [[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed while it was copied" >&2; exit 1; }
-(cd "$src_dir" && env -i PATH=/usr/bin:/bin "$solar" "${opts[@]}" --emit bin-runtime UniswapV2ERC20.sol) > "$out/fresh.json" || exit 1
+env -i PATH=/usr/bin:/bin "$solar" "${opts[@]}" --emit bin-runtime - < "$src" > "$out/fresh.json" || exit 1
 [[ $(sha256sum < "$src" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: the frozen copy of $flat changed during the emit" >&2; exit 1; }
 echo "solar $(sha256sum < "$solar" | cut -c1-64) $("$solar" --version | head -1)" >> "$out/identities"
 echo "flat $flat_sha  $flat" >> "$out/identities"
@@ -129,7 +130,7 @@ certify_sha=$(sha256sum < "$certify_bin" | cut -c1-64)
 run_sha=$(ERC20_ANY_LEAN=$lean ERC20_ANY_FLAT_SHA=$flat_sha \
   ERC20_ANY_SEAL_SHA=$seal_sha ERC20_ANY_PINS=$(realpath "$EXPECT_BASE_PINS") \
   ERC20_ANY_PINS_SHA=$EXPECT_BASE_PINS_SHA256 ERC20_ANY_CERTIFY_SHA=$certify_sha \
-  ERC20_ANY_SOLAR=$solar python3 "$here/confine.py" --seal "$out/seal.json" --seal-sha "$seal_sha" \
+  ERC20_ANY_SOLAR=$solar python3 -I "$here/confine.py" --seal "$out/seal.json" --seal-sha "$seal_sha" \
   --toolchain "$tc" --certify "$certify_bin" --certify-sha "$certify_sha" \
   --out "$out/session" --gen --solar "$solar" --solar-sha "$EXPECT_SOLAR_SHA256" \
   --flat "$src" --flat-sha "$flat_sha" -- bash -c '"$RUNNER/erc20_any/session.sh" run') || {

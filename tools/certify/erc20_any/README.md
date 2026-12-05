@@ -14,7 +14,7 @@ specification.
 2. `run.sh LEAN_DIR SOLAR_STAGES_BIN OUT` builds solidity-lean's certify executable, freezes the
    flattened port once into a private read-only copy whose digest is the run's, emits that copy's
    runtime bytes with `gen.py --options` (`-Ogas --evm-version osaka`, which
-   `Certified/uv2_erc20/options` must equal) from the copy's directory with an empty environment,
+   `Certified/uv2_erc20/options` must equal) on solar's standard input with an empty environment,
    writes `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py --flat` on the same copy
    and builds them. It then seals
    the build (`plan.py seal`): the import closure of `erc20_any.Final`, as the build resolved it,
@@ -41,12 +41,14 @@ specification.
 
    With `--gen` the session also copies the pinned solar executable and the frozen port onto its own
    read-only tmpfs (checked against `--solar-sha` and `--flat-sha`, and again once read-only, with
-   both digests in `confine.json`), and first runs the generation as a step of its own (`session.sh
-   gen`): in a new PID namespace, without capabilities, with the session's root read-only and a
-   fresh tmpfs its only writable place. There the session's solar compiles the session's copy of the
-   port alone, from its directory, with an empty environment, and `gen.py --check --flat` on that
-   same copy accepts the checkout's generated modules as this run's and writes the statement it
-   generated, so the bytes, the imported AST and the statement all come from one frozen source
+   both digests in `confine.json`), and first runs the generation itself, from Python and never
+   through a shell: each of its two processes in a new PID namespace, without capabilities, with
+   the session's root read-only and a fresh tmpfs its only writable place. The session reads its
+   copy of the port once, checks those bytes against `--flat-sha` and gives exactly them to its
+   solar on its standard input (`solar ... -`, from an empty directory, with `PATH` and `LANG`
+   alone), so the recorded digest is of the bytes solar read; then GNU time runs `gen.py --check
+   --flat` (`python3 -I`) on that same copy, which accepts the checkout's generated modules as
+   this run's and writes the statement it generated, so the bytes, the imported AST and the statement all come from one frozen source
    whatever the checkout's file holds meanwhile (`plan.py write` also requires the checkout's file
    and the solar it records to have the session's digests); every process it started dies with its
    namespace, and exactly its outputs (the emit, the statement, its log, time and step line) are
@@ -57,6 +59,13 @@ specification.
    `TMPDIR` of the bytes it checked (the stage sources, the flattened port and solc among them),
    with no `PYTHON` or `CONTEST_` variable of the caller and the frontend's solc AST cache off, so
    solc parses the copied port every time.
+   No process of the session gets the caller's environment: besides the session's own variables,
+   `PATH=/usr/bin:/bin` and `LANG`, the command keeps only the `ERC20_ANY_` variables,
+   `RUN_SHA256` and `LEAN_NUM_THREADS`, so no `BASH_ENV`, `ENV`, exported function, `CDPATH`,
+   `SHELLOPTS`, `LD_` or `PYTHON` variable reaches a bash or python process there. The programs the
+   session starts (`unshare`, `setpriv`, `mount`, `umount`, GNU `time`, `bash`, `python3`) are run
+   by absolute path, must be root's, and their digests go into `confine.json` and are checked again
+   after the command; a command of `bash` runs as `bash --noprofile --norc`.
    Then (`session.sh run`) `plan.py preflight` refuses, before any `lean` process, a snapshot whose
    `sys` tree, on Lean's search path, is not the recorded toolchain's (every file under
    `sys/lib/lean` with the toolchain's digest at the same path, and each module with exactly the

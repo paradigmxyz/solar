@@ -34,18 +34,35 @@ capabilities and no_new_privs), so it cannot remount them writable or mount anyt
 With --gen, the session also copies the solar executable to ROOT/bin/solar and the flattened port
 to ROOT/src/UniswapV2ERC20.sol, a fifth fresh tmpfs, checking each copy against --solar-sha and
 --flat-sha, and hashes both again once their tmpfs are read-only: the generation step compiles
-that copy with that solar (SOLAR, SRC), so solar and gen.py read the same frozen bytes, whatever
-the checkout's file holds while the session runs. confine.json records both digests (solar_sha256,
+that copy with that solar (below), so solar and gen.py read the same frozen bytes, whatever the
+checkout's file holds while the session runs. confine.json records both digests (solar_sha256,
 flat_sha256), and after CMD ROOT/src must still be read-only too.
 
-With --gen, the generation check runs first, as a step of its own (session.sh gen): in a new PID
-namespace, without capabilities, with the session's root read-only and a fresh tmpfs at ROOT/gen
-its only writable place (ROOT/gen/out as its WORK, ROOT/gen/tmp as its TMPDIR). When it exits,
-every process it started is killed with the namespace. Only then are ROOT/work and ROOT/tmp made,
-and exactly its outputs (GEN_OUT: fresh.json, Statement.lean, gen_check.log, gen_check.time and
-steps) are copied from ROOT/gen/out into WORK, their digests recorded in confine.json; it must
-exit 0 and write no other file. After CMD those files must still hold those digests, except that
-steps, which CMD's steps append to, need only still begin with the generation step's bytes.
+With --gen, the generation runs first, from this script, never through a shell: in a new PID
+namespace for each of its two processes, without capabilities, with the session's root read-only
+and a fresh tmpfs at ROOT/gen its only writable place (ROOT/gen/out its output, ROOT/gen/tmp its
+TMPDIR). The session reads its copy of the flattened port once, checks those bytes against
+--flat-sha and gives exactly them to its copy of solar on its standard input (solar ... -), from
+the empty ROOT/gen/tmp, with gen.py --options's options, its stdout to fresh.json: the digest the
+session records is of the bytes solar read, and solar opens no source file. Then GNU time runs
+gen.py --check --flat on that same copy (python3 -I, from the runner copy, in ERC20_ANY_LEAN),
+which writes the statement module it generated (Statement.lean), its output to gen_check.log;
+the session appends its step line to steps. When each process exits, every process it started is
+killed with its namespace. Only then are ROOT/work and ROOT/tmp made, and exactly its outputs
+(GEN_OUT: fresh.json, Statement.lean, gen_check.log, gen_check.time and steps) are copied from
+ROOT/gen/out into WORK, their digests recorded in confine.json; both processes must exit 0 and
+nothing else may be written there. After CMD those files must still hold those digests, except
+that steps, which CMD's steps append to, need only still begin with the generation step's bytes.
+
+No process of the session gets the caller's environment: the generation's processes get PATH
+(/usr/bin:/bin), LANG and, for gen.py, FLAT_SHA256, TMPDIR and HOME; CMD gets the session's
+variables below, PATH, LANG, HOME, and of the caller's only the ERC20_ANY_ variables and KEEP. So
+no shell or loader hook of the caller (BASH_ENV, ENV, BASH_FUNC_*, PROMPT_COMMAND, CDPATH,
+SHELLOPTS, BASHOPTS, LD_*), no PYTHON variable and no PATH of the caller's reaches them, nor the
+session's own python, which runs with -I. The programs the session starts are SYSTEM's, by
+absolute path: each must be root's, in directories of root's alone (checked before the session),
+and their digests go into confine.json and are checked again after CMD; a CMD of bash runs as
+SYSTEM's bash --noprofile --norc.
 
 WORK also gets seal.json, the seal's bytes the session checked, for the command to read instead
 of the seal's path. CMD then runs with RUNNER, CERTIFY, LEAN, TC, WORK, TMPDIR and SEALED_ROOT
@@ -70,10 +87,12 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 # No bytecode cache is written into the runner.
@@ -86,8 +105,22 @@ COVER = os.path.dirname(ROOT)
 # What the generation step (--gen) writes, copied into WORK.
 GEN_OUT = ("fresh.json", "Statement.lean", "gen_check.log", "gen_check.time", "steps")
 # The command runs without any capability in the session's user namespace.
+# The programs the session starts, by absolute path, never from the caller's PATH.
+SYSTEM = {
+    "bash": "/usr/bin/bash",
+    "mount": "/usr/bin/mount",
+    "python3": "/usr/bin/python3",
+    "setpriv": "/usr/bin/setpriv",
+    "time": "/usr/bin/time",
+    "umount": "/usr/bin/umount",
+    "unshare": "/usr/bin/unshare",
+}
+# The PATH of every process of the session.
+PATH = "/usr/bin:/bin"
+# What CMD keeps of the caller's environment besides the ERC20_ANY_ variables.
+KEEP = ("RUN_SHA256", "LEAN_NUM_THREADS")
 NO_CAPS = [
-    "setpriv",
+    SYSTEM["setpriv"],
     "--bounding-set=-all",
     "--inh-caps=-all",
     "--ambient-caps=-all",
@@ -135,6 +168,27 @@ def root_owned(path):
     return st.st_uid == 0 and not st.st_mode & 0o022
 
 
+def system_owned(path):
+    """Whether PATH resolves to a regular file that only root can change or rename: it and every
+    directory above it root's, writable by nobody else."""
+    real = os.path.realpath(path)
+    if not os.path.isfile(real):
+        return False
+    parts = pathlib.PurePath(real).parents
+    return all(root_owned(x) for x in (real, *map(str, parts)))
+
+
+def kept(environ, **extra):
+    """What a session's process keeps of ENVIRON: the ERC20_ANY_ variables and KEEP, then EXTRA."""
+    e = {k: v for k, v in environ.items() if k.startswith("ERC20_ANY_") or k in KEEP}
+    e.update(extra)
+    return e
+
+
+def system_digests():
+    return {n: head_digest(p) for n, p in sorted(SYSTEM.items())}
+
+
 def outside(a):
     """Checks what the session needs, then runs this script inside a new user and mount
     namespace."""
@@ -159,12 +213,14 @@ def outside(a):
     parent = os.path.dirname(a["out"])
     if not os.path.isdir(parent) or not os.access(parent, os.W_OK):
         fail(f"{parent} is not a writable directory")
-    for tool in ("unshare", "mount", "setpriv"):
-        if shutil.which(tool) is None:
-            fail(f"util-linux {tool} is needed for the private session")
+    for p in SYSTEM.values():
+        if not system_owned(p):
+            fail(
+                f"{p} is not a program of root's alone (the session runs it by that path)"
+            )
     r = subprocess.run(
         [
-            "unshare",
+            SYSTEM["unshare"],
             "--user",
             "--map-root-user",
             "--mount",
@@ -172,17 +228,21 @@ def outside(a):
             "private",
             "--",
             sys.executable,
+            "-I",
             str(HERE / "confine.py"),
             "--inside",
             *sys.argv[1:],
         ],
+        env=kept(os.environ, PATH=PATH),
         check=False,
     )
     sys.exit(r.returncode)
 
 
 def mount(*args):
-    r = subprocess.run(["mount", *args], capture_output=True, text=True, check=False)
+    r = subprocess.run(
+        [SYSTEM["mount"], *args], capture_output=True, text=True, check=False
+    )
     if r.returncode != 0:
         fail(f"mount {' '.join(args)}: {r.stderr.strip()}")
 
@@ -328,26 +388,73 @@ def publish(work, parent_fd, name):
     return names
 
 
-def generate(env, runner):
-    """Runs session.sh gen with the session's root read-only and a fresh tmpfs at ROOT/gen its
-    only writable place, in a new PID namespace whose processes all die with it, and returns its
-    output directory, which must hold exactly GEN_OUT."""
+def generate(a, runner, solar, flat):
+    """Runs the generation with the session's root read-only and a fresh tmpfs at ROOT/gen its
+    only writable place: solar on the session's copy of the flattened port, given on its standard
+    input, then gen.py --check on that copy, each in a new PID namespace whose processes all die
+    with it, with no variable of the caller's. Returns its output directory, which must hold
+    exactly GEN_OUT."""
+    lean = os.environ.get("ERC20_ANY_LEAN", "")
+    if not os.path.isabs(lean) or not os.path.isdir(lean):
+        fail("ERC20_ANY_LEAN must be the absolute path of the solidity-lean checkout")
     g = f"{ROOT}/gen"
     tmpfs(g, "erc20_any_gen")
     out, tmp = f"{g}/out", f"{g}/tmp"
     for d in (out, tmp):
         os.mkdir(d, 0o700)
+    gen_py = f"{runner}/erc20_any/gen.py"
+    py = [SYSTEM["python3"], "-I"]
+    env = {"PATH": PATH, "LANG": "C.UTF-8"}
+    r = subprocess.run(
+        [*py, gen_py, "--options"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    opts = r.stdout.split()
+    if r.returncode != 0 or not opts:
+        fail("gen.py --options printed no options")
+    # The bytes solar compiles, read once from the session's read-only copy: their digest is the
+    # one the session checks and records, and solar reads exactly them, on its standard input.
+    data = pathlib.Path(flat).read_bytes()
+    if hashlib.sha256(data).hexdigest() != a["flat-sha"]:
+        fail("the session's copy of the flattened port changed")
+    jail = [SYSTEM["unshare"], "--pid", "--fork", "--kill-child", "--", *NO_CAPS]
     mount("-o", "remount,bind,ro,nosuid,nodev", COVER)
-    genv = dict(env, WORK=out, TMPDIR=tmp)
-    cmd = ["unshare", "--pid", "--fork", "--kill-child", "--", *NO_CAPS]
-    cmd += ["bash", f"{runner}/erc20_any/session.sh", "gen"]
-    rc = subprocess.run(cmd, env=genv, check=False).returncode
+    with open(f"{out}/fresh.json", "xb") as fresh:
+        emit = [solar, *opts, "--emit", "bin-runtime", "-"]
+        rc = subprocess.run(
+            [*jail, *emit], input=data, stdout=fresh, cwd=tmp, env=env, check=False
+        ).returncode
+    if rc == 0:
+        check = [SYSTEM["time"], "-v", "-o", f"{out}/gen_check.time", *py, gen_py]
+        check += [lean, f"{out}/fresh.json", plan.NAME, "--flat", flat, "--check"]
+        check += ["--statement-out", f"{out}/Statement.lean"]
+        genv = dict(env, FLAT_SHA256=a["flat-sha"], TMPDIR=tmp, HOME=tmp)
+        with open(f"{out}/gen_check.log", "xb") as log:
+            rc = subprocess.run(
+                [*jail, *check],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                cwd=lean,
+                env=genv,
+                check=False,
+            ).returncode
+        with open(f"{out}/steps", "a") as steps:
+            steps.write(f"gen_check exit={rc} peak_rss_kb={peak_rss(out)} {now()}\n")
+        what = "the generation step"
+    else:
+        what = "solar"
     mount("-o", "remount,bind,rw,nosuid,nodev", COVER)
+    if head_digest(flat) != a["flat-sha"]:
+        fail("the session's copy of the flattened port changed")
     if rc != 0:
-        for n in ("gen_check.log", "steps"):
-            if os.path.isfile(f"{out}/{n}"):
-                sys.stderr.write(pathlib.Path(out, n).read_text(errors="replace"))
-        fail(f"the generation step exited {rc}")
+        if os.path.isfile(f"{out}/gen_check.log"):
+            sys.stderr.write(
+                pathlib.Path(out, "gen_check.log").read_text(errors="replace")
+            )
+        fail(f"{what} exited {rc}")
     got = sorted(os.listdir(out))
     if got != sorted(GEN_OUT):
         fail(f"the generation step wrote {got}, not {sorted(GEN_OUT)}")
@@ -355,6 +462,20 @@ def generate(env, runner):
         if not stat.S_ISREG(os.lstat(f"{out}/{n}").st_mode):
             fail(f"the generation step's {n} is not a regular file")
     return out
+
+
+def peak_rss(out):
+    """The peak RSS GNU time recorded for the generation check, in KiB."""
+    try:
+        t = pathlib.Path(out, "gen_check.time").read_text()
+    except OSError:
+        return ""
+    m = re.search(r"Maximum resident set size \(kbytes\): (\d+)", t)
+    return m[1] if m else ""
+
+
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def inside(a, cmd):
@@ -411,13 +532,12 @@ def inside(a, cmd):
         head_digest(solar) != a["solar-sha"] or head_digest(flat) != a["flat-sha"]
     ):
         fail("the session's copies of solar and the flattened port changed")
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in ("LEAN_SRC_PATH", "CERTIFY_TRUSTED_ROOTS", "LEAN_PATH", "LEAN_SYSROOT")
-    }
-    env.update(
+    system = system_digests()
+    env = kept(
+        os.environ,
+        PATH=PATH,
+        LANG="C.UTF-8",
+        HOME=tmp,
         ERC20_ANY_CONFINED="1",
         PYTHONDONTWRITEBYTECODE="1",
         RUNNER=runner,
@@ -430,9 +550,7 @@ def inside(a, cmd):
         LEAN_PATH=f"{sealed}/lib:{sealed}/sys/lib/lean",
         LEAN_SYSROOT=f"{sealed}/sys",
     )
-    if a["gen"]:
-        env.update(SOLAR=solar, SRC=src)
-    gen_out = generate(env, runner) if a["gen"] else None
+    gen_out = generate(a, runner, solar, flat) if a["gen"] else None
     for d in (work, tmp):
         os.mkdir(d, 0o700)
     gen_sha, gen_steps = {}, 0
@@ -442,7 +560,9 @@ def inside(a, cmd):
         # The command's steps append to the generation step's.
         os.chmod(f"{work}/steps", 0o600)
         r = subprocess.run(
-            ["umount", os.path.dirname(gen_out)], capture_output=True, check=False
+            [SYSTEM["umount"], os.path.dirname(gen_out)],
+            capture_output=True,
+            check=False,
         )
         if r.returncode != 0:
             fail(f"cannot unmount the generation step's tmpfs: {r.stderr.strip()}")
@@ -460,6 +580,7 @@ def inside(a, cmd):
         "certify_sha256": a["certify-sha"],
         "runner": str(HERE.parent),
         "runner_list_sha256": hashlib.sha256(run_list.encode()).hexdigest(),
+        "system": {n: {"path": SYSTEM[n], "sha256": d} for n, d in system.items()},
         "copies": {
             "sealed": len(s["files"]),
             "toolchain": tc_n,
@@ -475,8 +596,15 @@ def inside(a, cmd):
     pathlib.Path(work, "confine.json").write_text(
         json.dumps(session, indent=1, sort_keys=True) + "\n"
     )
+    if cmd[0] == "bash":
+        cmd = [SYSTEM["bash"], "--noprofile", "--norc", *cmd[1:]]
     rc = subprocess.run([*NO_CAPS, *cmd], env=env, check=False).returncode
     bad = [f"the command exited {rc}"] if rc != 0 else []
+    bad += [
+        f"{SYSTEM[n]} changed during the session"
+        for n, d in system_digests().items()
+        if d != system[n]
+    ]
     bad += [f"{d} is no longer read-only" for d in mounts if not read_only(d)]
     bad += [f"snapshot: {x}" for x in plan.seal_problems(s, sealed)]
     bad += [
