@@ -15,7 +15,7 @@ use crate::{
     resources::Roots,
     run,
     step::{self, Step},
-    util,
+    util::{self, HeldExe},
 };
 use solar_certify_schema::{
     Body, Sha256,
@@ -655,26 +655,24 @@ impl StepRunner {
         }
     }
 
-    /// Runs `argv`, whose program is an absolute path, in `cwd`, writable only in `rw`: with only
-    /// the variables `env` gives when it is set, and the caller's otherwise. Returns its exit
-    /// status.
+    /// Runs the held executable `exe` with the arguments `args` in `cwd`, writable only in
+    /// `rw`: with only the variables `env` gives when it is set, and the caller's otherwise.
+    /// Returns its exit status.
     ///
-    /// NOTE: the step wrapper itself sets the directory and the variables on the process it
-    /// starts, and nothing is looked up on a `PATH`, so no other program starts the command.
+    /// NOTE: the process executes the file `exe` holds open, never a path, and the step wrapper
+    /// itself sets the directory and the variables on it, so no other program starts the command
+    /// and no change at `exe`'s path or its parents reaches it.
     pub fn run(
         &self,
         unit: &str,
         rw: &Path,
         cwd: Option<&Path>,
         env: Option<&[(&str, String)]>,
-        argv: &[String],
+        exe: &HeldExe,
+        args: &[String],
     ) -> Result<i32> {
-        let program = argv.first().ok_or_else(|| Error::refused("step: no command to run"))?;
-        if !Path::new(program).is_absolute() {
-            return Err(Error::refused(format!(
-                "step: {program} is not an absolute path; a step runs no program found on PATH"
-            )));
-        }
+        let mut argv = vec![exe.path().display().to_string()];
+        argv.extend(args.iter().cloned());
         // NOTE: both directories absolute, since the sandbox mounts the writable one over its
         // read-only home and enters the step's directory only once it is set up.
         let absolute = |p: &Path| {
@@ -684,7 +682,8 @@ impl StepRunner {
         let mut step = self.step(unit, &absolute(rw)?);
         step.cwd = cwd.map(absolute).transpose()?;
         step.env = env.map(|env| env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
-        step::run(&step, &self.roots, argv)
+        step.exec_fd = Some(exe.fd());
+        step::run(&step, &self.roots, &argv)
     }
 
     /// The admissions the steps wrote.
@@ -713,8 +712,8 @@ pub trait Compile: Sync {
 /// solar, run through the step wrapper.
 #[derive(Debug)]
 pub struct Solar {
-    /// The binary.
-    pub path: PathBuf,
+    /// The binary, held open: every compile runs the file opened.
+    pub exe: HeldExe,
     /// Its SHA-256, taken once before any compile.
     pub sha256: Sha256,
     /// How it runs.
@@ -722,10 +721,11 @@ pub struct Solar {
 }
 
 impl Solar {
-    /// The binary at `path`, digested once.
+    /// The binary at `path`, opened and digested once.
     pub fn new(path: PathBuf, runner: StepRunner) -> Result<Self> {
-        let sha256 = util::sha256_file(&path)?;
-        Ok(Self { path, sha256, runner })
+        let exe = HeldExe::open(&path)?;
+        let sha256 = exe.sha256()?;
+        Ok(Self { exe, sha256, runner })
     }
 
     /// A read-only copy of the binary at `path` in the new directory `dir`, digested once: every
@@ -743,19 +743,20 @@ impl Solar {
         };
         read_only(&copy)?;
         read_only(dir)?;
-        let sha256 = util::sha256_file(&copy)?;
+        let exe = HeldExe::open(&copy)?;
+        let sha256 = exe.sha256()?;
         if sha256 != util::sha256(&bytes) {
             return Err(Error::refused(format!(
                 "the solar snapshot {} is not the bytes read",
                 copy.display()
             )));
         }
-        Ok(Self { path: copy, sha256, runner })
+        Ok(Self { exe, sha256, runner })
     }
 
     /// The argument words of a job's compile (the source as given, so a `.mir` input stays one).
     pub fn argv(&self, job: &Job, source: &Path, gen_dir: &Path) -> Vec<String> {
-        let mut argv = vec![self.path.display().to_string()];
+        let mut argv = vec![self.exe.path().display().to_string()];
         argv.extend(job.options.iter().cloned());
         argv.push(source.display().to_string());
         // NOTE: the gate owns the emit options, so a MIR input compiles as a Solidity one does.
@@ -773,16 +774,27 @@ impl Compile for Solar {
         let depth = Path::new(&job.source).components().count();
         let root = source.ancestors().nth(depth).unwrap_or(out);
         let argv = self.argv(job, Path::new(&job.source), gen_dir);
-        // The binary is hashed again right before it runs.
-        let now = util::sha256_file(&self.path)?;
+        // The open binary is hashed again right before it runs, and must be unchanged, not even
+        // written and put back, once it has run.
+        let identity = self.exe.identity()?;
+        let now = self.exe.sha256()?;
         if now != self.sha256 {
             return Err(Error::refused(format!(
                 "solar binary {} changed: SHA-256 {now}, was {}",
-                self.path.display(),
+                self.exe.path().display(),
                 self.sha256
             )));
         }
-        self.runner.run(unit, out, Some(root), None, &argv)
+        #[cfg(test)]
+        tests::before_run();
+        let exit = self.runner.run(unit, out, Some(root), None, &self.exe, &argv[1..])?;
+        if self.exe.identity()? != identity || self.exe.sha256()? != self.sha256 {
+            return Err(Error::refused(format!(
+                "solar binary {} was rewritten during the compile",
+                self.exe.path().display()
+            )));
+        }
+        Ok(exit)
     }
 
     fn binary_sha256(&self) -> Sha256 {
@@ -841,8 +853,8 @@ pub struct Wpgate {
     pub wp_dir: PathBuf,
     /// The Lean toolchain's root, a realpath: wpgate reads its library through `bin/lean` there.
     pub toolchain: PathBuf,
-    /// The read-only copy of the package's wpgate that every check runs.
-    pub executable: PathBuf,
+    /// The read-only copy of the package's wpgate, held open: every check runs the file opened.
+    pub executable: HeldExe,
     /// How it runs.
     pub runner: StepRunner,
 }
@@ -857,13 +869,14 @@ impl Wpgate {
         let wp_dir = std::fs::canonicalize(wp_dir)
             .map_err(|e| Error::io(format!("resolving the package {}", wp_dir.display()), e))?;
         let toolchain = lean_toolchain(lake, &wp_dir)?;
-        let executable = package_view(&wp_dir, view)?;
+        let executable = HeldExe::open(&package_view(&wp_dir, view)?)?;
         Ok(Self { wp_dir, toolchain, executable, runner })
     }
 
-    /// The checker executable every check runs: the view's copy of the package's wpgate.
+    /// The path of the checker executable every check runs: the view's copy of the package's
+    /// wpgate.
     pub fn executable(&self) -> PathBuf {
-        self.executable.clone()
+        self.executable.path().to_path_buf()
     }
 
     /// The argument words of a request.
@@ -906,16 +919,18 @@ impl PairLean for Wpgate {
     }
 
     fn executable_sha256(&self) -> Result<Sha256> {
-        util::sha256_file(&self.executable())
+        self.executable.sha256()
     }
 
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
-        // NOTE: the view's copy must be the pinned executable before the run, by digest, and the
-        // same file, unchanged, after it.
+        // NOTE: the open copy must be the pinned executable before the run, by digest, and the
+        // same file, unchanged, after it; the view's path must still name it, since wpgate finds
+        // its package from its own path.
         let executable = self.executable();
+        let held = self.executable.identity()?;
         let identity = file_identity(&executable)?;
-        let before = util::sha256_file(&executable).ok();
+        let before = self.executable.sha256().ok();
         if before != Some(request.checker_sha256) {
             return Err(Error::refused(format!(
                 "checker executable {} has SHA-256 {}, the inventory pins {}",
@@ -924,16 +939,19 @@ impl PairLean for Wpgate {
                 request.checker_sha256
             )));
         }
+        #[cfg(test)]
+        tests::before_run();
         let exit = self.runner.run(
             &request.unit,
             run_dir,
             Some(&self.wp_dir),
             Some(&self.env(request)),
-            &self.argv(request),
+            &self.executable,
+            &self.argv(request)[1..],
         )?;
-        let after = util::sha256_file(&executable).ok();
+        let after = self.executable.sha256().ok();
         executable_unchanged(&executable, before, after)?;
-        if file_identity(&executable)? != identity {
+        if self.executable.identity()? != held || file_identity(&executable)? != identity {
             return Err(Error::refused(format!(
                 "{} was replaced or rewritten during the run",
                 executable.display()

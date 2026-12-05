@@ -195,6 +195,10 @@ pub enum Cmd {
     /// Waits for an admitted step's admission, then runs it (the step wrapper's own).
     #[command(hide = true)]
     Hold {
+        /// Run the executable open at this inherited descriptor, the command's program only its
+        /// `argv[0]`.
+        #[arg(long, value_name = "FD")]
+        exec_fd: Option<i32>,
         /// The command.
         #[arg(last = true, required = true)]
         argv: Vec<String>,
@@ -360,7 +364,7 @@ pub fn main() -> ExitCode {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
         Cmd::Step(s) => step_command(&s),
         Cmd::LeanIso { args } => crate::sandbox::lean_iso(&args),
-        Cmd::Hold { argv } => step::hold(&argv),
+        Cmd::Hold { exec_fd, argv } => step::hold(exec_fd, &argv),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
         Cmd::Bind(args) => bind_command(&root, &env, &args, &mut stderr),
     };

@@ -528,10 +528,10 @@ fn runs_the_snapshot_of_a_swapped_binary() {
     let dir = s.root().join("work.solar");
     let solar = Solar::snapshot(&binary, &dir, runner.clone()).unwrap();
     util::write(&binary, "swapped").unwrap();
-    assert_eq!(solar.path, dir.join("solar"));
-    assert_eq!(util::read(&solar.path).unwrap(), b"first");
+    assert_eq!(solar.exe.path(), dir.join("solar"));
+    assert_eq!(util::read(solar.exe.path()).unwrap(), b"first");
     assert_eq!(solar.sha256, util::sha256(b"first"));
-    assert_eq!(std::fs::metadata(&solar.path).unwrap().permissions().mode() & 0o777, 0o555);
+    assert_eq!(std::fs::metadata(solar.exe.path()).unwrap().permissions().mode() & 0o777, 0o555);
     assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o555);
     assert!(Solar::snapshot(&binary, &dir, runner).is_err(), "the directory must be new");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1018,10 +1018,11 @@ fn wpgate_and_solar_arguments() {
         checker_sha256: sha(&"c".repeat(64)),
         unit: "bind-main-counter-counter-schedule-lean".into(),
     };
+    let held = |shown: &str| HeldExe::open(Path::new("/bin/sh")).unwrap().shown_as(shown);
     let wpgate = Wpgate {
         wp_dir: "/wp".into(),
         toolchain: "/tc".into(),
-        executable: "/v/.lake/build/bin/wpgate".into(),
+        executable: held("/v/.lake/build/bin/wpgate"),
         runner: runner.clone(),
     };
     assert_data_eq!(
@@ -1036,15 +1037,10 @@ fn wpgate_and_solar_arguments() {
             "PATH=/tc/bin:/usr/bin:/bin LEAN_SYSROOT=/tc LEAN_PATH=/wp/.lake/build/lib/lean:/tc/lib/lean WPGATE_BUILD_DIR=/w/build"
         ]
     );
-    let relative = runner.run("u", Path::new("/w"), None, None, &strings(&["solar"]));
-    assert_data_eq!(
-        relative.unwrap_err().to_string(),
-        str!["step: solar is not an absolute path; a step runs no program found on PATH"]
-    );
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
     assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
     assert!(step.admission.unwrap().starts_with("/r/admission"));
-    let solar = Solar { path: "/bin/solar".into(), sha256: sha(BINARY), runner };
+    let solar = Solar { exe: held("/bin/solar"), sha256: sha(BINARY), runner };
     assert_data_eq!(
         solar
             .argv(&s.inventory().jobs[1], Path::new("in/Input.mir"), Path::new("/w/gen"))
@@ -1079,8 +1075,8 @@ fn a_sandboxed_step_gets_its_directories_from_relative_paths() {
         roots: Roots::system(),
     };
     let script = format!("pwd -P > {}/pwd", out.display());
-    let argv = strings(&["/bin/sh", "-c", &script]);
-    assert_eq!(runner.run("t", &rw, Some(&sub), None, &argv).unwrap(), 0);
+    let sh = HeldExe::open(Path::new("/bin/sh")).unwrap();
+    assert_eq!(runner.run("t", &rw, Some(&sub), None, &sh, &strings(&["-c", &script])).unwrap(), 0);
     let pwd = std::fs::read_to_string(out.join("pwd")).unwrap();
     assert_eq!(pwd.trim(), sub.canonicalize().unwrap().display().to_string());
 }
@@ -1908,8 +1904,9 @@ fn reporting(text: &str, exit: i32) -> String {
     )
 }
 
-/// A package whose wpgate is the shell script `wpgate`, a toolchain and a lake that names it and,
-/// asked for anything else, writes a forged report wherever `--report` points.
+/// A package whose wpgate is the shell script `wpgate`, in which `@VIEW@` names the view of the
+/// package, a toolchain and a lake that names it and, asked for anything else, writes a forged
+/// report wherever `--report` points.
 struct FakePackage {
     tmp: tempfile::TempDir,
 }
@@ -1929,7 +1926,8 @@ exit 0
                 tc.display()
             ),
         );
-        script(&tmp.path().join("wp/.lake/build/bin/wpgate"), wpgate);
+        let wpgate = wpgate.replace("@VIEW@", &tmp.path().join("view").display().to_string());
+        script(&tmp.path().join("wp/.lake/build/bin/wpgate"), &wpgate);
         std::fs::create_dir(tmp.path().join("run")).unwrap();
         Self { tmp }
     }
@@ -2076,7 +2074,7 @@ exit 3
 #[test]
 fn refuses_a_checker_replaced_with_the_same_bytes() {
     let package = FakePackage::new(
-        "chmod u+w \"$(dirname \"$0\")\" && cp \"$0\" \"$0.new\" && mv \"$0.new\" \"$0\"\nexit 0\n",
+        "w=@VIEW@/.lake/build/bin/wpgate\nchmod u+w \"$(dirname \"$w\")\" && cp \"$w\" \"$w.new\" && mv \"$w.new\" \"$w\"\nexit 0\n",
     );
     let wpgate = package.wpgate();
     let request = package.request(&wpgate);
@@ -2156,4 +2154,118 @@ fn credits_controls_only_from_a_fresh_report_of_a_passing_check() {
         assert!(pair.why.iter().any(|w| w == reason), "{what}: {:?}", pair.why);
         assert!(!pair.why.iter().any(|w| w.contains("pinned")), "{what}: {:?}", pair.why);
     }
+}
+
+thread_local! {
+    /// What a test runs between a held executable's check and its run ([`before_run`]).
+    static BEFORE_RUN: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs what the test on this thread set to run between a held executable's check and its run.
+pub(super) fn before_run() {
+    BEFORE_RUN.with(|hook| {
+        if let Some(hook) = &*hook.borrow() {
+            hook();
+        }
+    });
+}
+
+/// Sets what runs, on this thread, between a held executable's check and its run.
+fn set_before_run(hook: Option<Box<dyn Fn()>>) {
+    BEFORE_RUN.with(|h| *h.borrow_mut() = hook);
+}
+
+/// Makes `dir` and every directory below it writable again, so a test's directory can go.
+fn writable_tree(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            writable_tree(&entry.path());
+        }
+    }
+}
+
+/// A check runs the copy it checked, held open: a parent of the view swapped for one holding
+/// another wpgate after the check, put back by that wpgate once it ran, runs nothing else.
+#[test]
+fn runs_the_checked_wpgate_when_its_view_is_swapped() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    let wpgate = package.wpgate();
+    let request = package.request(&wpgate);
+    let root = package.root().to_path_buf();
+    let (view, real, sub) = (root.join("view"), root.join("view.real"), root.join("view.sub"));
+    let marker = root.join("substitute-ran");
+    script(
+        &sub.join(".lake/build/bin/wpgate"),
+        &format!(
+            "touch {m}\nmv {v} {v}.sub && mv {r} {v}\n{report}",
+            m = marker.display(),
+            v = view.display(),
+            r = real.display(),
+            report = reporting("forged", 0)
+        ),
+    );
+    let (v, r, s) = (view.clone(), real.clone(), sub.clone());
+    set_before_run(Some(Box::new(move || {
+        std::fs::rename(&v, &r).unwrap();
+        std::fs::rename(&s, &v).unwrap();
+    })));
+    let checked = wpgate.check(&request);
+    set_before_run(None);
+    let report = std::fs::read_to_string(&request.report).unwrap_or_default();
+    for dir in [&view, &real, &sub] {
+        writable_tree(dir);
+    }
+    assert!(!marker.exists(), "the substitute ran: {checked:?}, report {report:?}");
+    assert_eq!(report, "pinned\n");
+    let e = checked.unwrap_err().to_string();
+    assert!(e.contains("was replaced or rewritten during the run"), "{e}");
+}
+
+/// A compile runs the snapshot it checked, held open: the snapshot's directory swapped for one
+/// holding another solar after the check, put back by that solar once it ran, runs nothing else.
+#[test]
+fn runs_the_checked_solar_when_its_snapshot_is_swapped() {
+    let s = Scratch::new();
+    let root = s.root().to_path_buf();
+    let built = root.join("solar-built");
+    script(&built, "exit 7\n");
+    let runner = StepRunner {
+        cgroup_parent: None,
+        memory_mb: 0,
+        admission_dir: root.join("admission"),
+        sandbox: false,
+        roots: Roots::system(),
+    };
+    let (dir, real, sub) =
+        (root.join("work.solar"), root.join("real.solar"), root.join("sub.solar"));
+    let solar = Solar::snapshot(&built, &dir, runner).unwrap();
+    let marker = root.join("substitute-ran");
+    script(
+        &sub.join("solar"),
+        &format!(
+            "touch {m}\nmv {d} {s} && mv {r} {d}\nexit 0\n",
+            m = marker.display(),
+            d = dir.display(),
+            s = sub.display(),
+            r = real.display()
+        ),
+    );
+    let (d, r, sb) = (dir.clone(), real.clone(), sub.clone());
+    set_before_run(Some(Box::new(move || {
+        std::fs::rename(&d, &r).unwrap();
+        std::fs::rename(&sb, &d).unwrap();
+    })));
+    let gen_dir = root.join("out/gen");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let job = &s.inventory().jobs[0];
+    let compiled = solar.compile(job, &root.join("inputs").join(&job.source), &gen_dir, "t");
+    set_before_run(None);
+    for dir in [&dir, &real, &sub] {
+        writable_tree(dir);
+    }
+    assert!(!marker.exists(), "the substitute ran: {compiled:?}");
+    assert_eq!(compiled.unwrap(), 7);
 }

@@ -528,6 +528,83 @@ pub fn retry_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::
     }
 }
 
+/// An executable opened once and run only through its open descriptor, as `/proc/self/fd/N`
+/// ([`crate::step::Step::exec_fd`]): the bytes that run are those of the file opened, whatever is
+/// later renamed or linked at its path or at any of its parents, and its digest and status are
+/// read through the same descriptor.
+#[derive(Debug)]
+pub struct HeldExe {
+    file: File,
+    path: PathBuf,
+}
+
+impl HeldExe {
+    /// Opens the regular file at `path` for reading.
+    pub fn open(path: &Path) -> Result<Self> {
+        let file =
+            File::open(path).map_err(|e| Error::io(format!("opening {}", path.display()), e))?;
+        let held = Self { file, path: path.to_path_buf() };
+        held.identity()?;
+        Ok(held)
+    }
+
+    /// The path it was opened at, which names it in messages and as the program's `argv[0]`.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The descriptor it is open at.
+    pub fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    /// The SHA-256 of its bytes now, read through the descriptor.
+    pub fn sha256(&self) -> Result<Sha256Hex> {
+        use std::os::unix::fs::FileExt;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut at = 0u64;
+        loop {
+            let n = self
+                .file
+                .read_at(&mut buf, at)
+                .map_err(|e| Error::io(format!("reading {}", self.path.display()), e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            at += n as u64;
+        }
+        Ok(Sha256Hex(hasher.finalize().into()))
+    }
+
+    /// What identifies the open file and its last change: its device, inode, size, and
+    /// modification and status change times, read through the descriptor. A write or a mode
+    /// change, even one undone, changes the status change time. It must be a regular file.
+    pub fn identity(&self) -> Result<[i64; 7]> {
+        let m = fstat(&self.file)
+            .map_err(|e| Error::io(format!("reading {}", self.path.display()), e.into()))?;
+        if m.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Err(Error::refused(format!("{} is not a regular file", self.path.display())));
+        }
+        Ok([
+            m.st_dev as i64,
+            m.st_ino as i64,
+            m.st_size,
+            m.st_mtime,
+            m.st_mtime_nsec,
+            m.st_ctime,
+            m.st_ctime_nsec,
+        ])
+    }
+
+    /// The same file named `path` in messages, for a test's arguments.
+    #[cfg(test)]
+    pub fn shown_as(self, path: impl Into<PathBuf>) -> Self {
+        Self { file: self.file, path: path.into() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

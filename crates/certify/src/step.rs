@@ -59,6 +59,11 @@ pub struct Step {
     /// The only variables the command gets, when set; the caller's otherwise. Only a step run in
     /// this process ([`run()`]) has them: `solar-certify step` takes no such flag.
     pub env: Option<Vec<(String, String)>>,
+    /// The descriptor of the executable the command runs ([`crate::util::HeldExe`]), when set:
+    /// the process executes `/proc/self/fd/N`, the program word only its `argv[0]`, and inherits
+    /// the descriptor so that a script's interpreter can read the script through it. Only a step
+    /// run in this process ([`run()`]) has one: `solar-certify step` takes no such flag.
+    pub exec_fd: Option<i32>,
 }
 
 impl Step {
@@ -136,13 +141,20 @@ pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
     let mut cmd = if hold {
         let exe = std::env::current_exe().map_err(|e| Error::io("finding the driver", e))?;
         let mut cmd = Command::new(exe);
-        cmd.arg("hold").arg("--").args(argv).stdin(Stdio::piped());
+        cmd.arg("hold");
+        if let Some(fd) = step.exec_fd {
+            cmd.args(["--exec-fd".to_string(), fd.to_string()]);
+        }
+        cmd.arg("--").args(argv).stdin(Stdio::piped());
         cmd
     } else {
-        let mut cmd = Command::new(program);
+        let mut cmd = command(step.exec_fd, program);
         cmd.args(rest);
         cmd
     };
+    if let Some(fd) = step.exec_fd {
+        inherit(&mut cmd, fd);
+    }
     // The directory and the variables are set on the process the step starts, which a held
     // command inherits, never by a program named on the command line. In the sandbox the
     // directory is entered once the sandbox is set up (run_in), so the step's other paths keep
@@ -351,9 +363,10 @@ impl Drop for Signals {
     }
 }
 
-/// `hold`: waits for one byte on stdin, then runs `argv` in this process; without the byte it
-/// runs nothing and returns 125.
-pub fn hold(argv: &[String]) -> Result<i32> {
+/// `hold`: waits for one byte on stdin, then runs `argv` in this process, through the inherited
+/// descriptor `exec_fd` when it is given ([`Step::exec_fd`]); without the byte it runs nothing
+/// and returns 125.
+pub fn hold(exec_fd: Option<i32>, argv: &[String]) -> Result<i32> {
     let (program, rest) =
         argv.split_first().ok_or_else(|| Error::refused("hold: no command to run"))?;
     let mut byte = [0u8; 1];
@@ -361,8 +374,38 @@ pub fn hold(argv: &[String]) -> Result<i32> {
         return Ok(125);
     }
     use std::os::unix::process::CommandExt;
-    let e = Command::new(program).args(rest).stdin(Stdio::null()).exec();
+    let e = command(exec_fd, program).args(rest).stdin(Stdio::null()).exec();
     Err(Error::refused(format!("cannot start {program}: {e}")))
+}
+
+/// The command that runs `program`: by its path, or, with `exec_fd`, the executable open at that
+/// descriptor, with `program` only its `argv[0]`.
+fn command(exec_fd: Option<i32>, program: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    match exec_fd {
+        Some(fd) => {
+            let mut cmd = Command::new(format!("/proc/self/fd/{fd}"));
+            cmd.arg0(program);
+            cmd
+        }
+        None => Command::new(program),
+    }
+}
+
+/// Makes the process `cmd` starts inherit the descriptor `fd` across its executions.
+fn inherit(cmd: &mut Command, fd: i32) {
+    use std::os::unix::process::CommandExt;
+    // NOTE: only the started process clears close-on-exec, so no other child gets the descriptor;
+    // a script's interpreter reopens `/proc/self/fd/N` and needs it open.
+    // SAFETY: fcntl is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The admissions the steps of a run wrote into `dir`, by file name.
@@ -441,6 +484,30 @@ mod tests {
         assert_eq!(run(&step, &Roots::system(), &["true".into()]).unwrap(), 0);
         assert!(run(&step, &Roots::system(), &["/nonexistent".into()]).is_err());
         assert_eq!(blocked(), before);
+    }
+
+    #[test]
+    fn a_held_executable_runs_through_its_descriptor() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let roots = Roots::system();
+        // A binary, named by its argv[0] alone.
+        let sh = std::fs::File::open("/bin/sh").unwrap();
+        let step = Step { unit: "t".into(), exec_fd: Some(sh.as_raw_fd()), ..Default::default() };
+        let script = format!("tr '\\0' '\\n' < /proc/$$/cmdline | head -1 > {}", out.display());
+        let argv = ["shown".to_string(), "-c".into(), script];
+        assert_eq!(run(&step, &roots, &argv).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "shown\n");
+        // A script, whose interpreter reads it through the descriptor; its path then holds
+        // another.
+        let path = dir.path().join("script");
+        util::write_executable(&path, format!("#!/bin/sh\necho held > {}\n", out.display()), 0o755);
+        let held = std::fs::File::open(&path).unwrap();
+        util::write_executable(&path, format!("#!/bin/sh\necho path > {}\n", out.display()), 0o755);
+        let step = Step { exec_fd: Some(held.as_raw_fd()), ..step };
+        assert_eq!(run(&step, &roots, &[path.display().to_string()]).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "held\n");
     }
 
     #[test]
