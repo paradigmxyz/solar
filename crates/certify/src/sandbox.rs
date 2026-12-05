@@ -427,6 +427,14 @@ fn sealed_files<'a>(
     Ok((dirs, files))
 }
 
+/// Checks `files` as a step's sealed copy at [RUN_MOUNT] is checked before it is made
+/// ([`Mount::Sealed`]), with the run's [RUN_OUTPUTS] writable: each path plain and relative,
+/// given once, not both a file and a directory and outside every writable directory.
+pub fn check_sealed(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+    let writable = RUN_OUTPUTS.iter().map(|w| c_path(Path::new(w))).collect::<Result<Vec<_>>>()?;
+    sealed_files(Path::new(RUN_MOUNT), files, writable.iter()).map(drop)
+}
+
 /// The last OS error, without allocating.
 fn last_error() -> io::Error {
     io::Error::from_raw_os_error(Errno::last_raw())

@@ -670,14 +670,12 @@ pub fn run_prepare(
     if args.prepare_only {
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
-        // PREPARED only once the final checks pass: the request, its source and every document
-        // it names are still the bytes it names, read through the handle, and the directory's
-        // name still names it. A refused run leaves no verdict that says otherwise.
-        staging.check_digest(Path::new(&layout.request), &request_sha256)?;
-        staging.check_digest(Path::new(&request.source.path), &request.source.sha256)?;
-        for d in &request.documents {
-            staging.check_digest(Path::new(&d.path), &d.sha256)?;
-        }
+        // PREPARED only once the final checks pass: the request's inputs pass the very check
+        // each step's loader makes (run::request_inputs): the request, its source, every
+        // document it names and every stage its stage manifest names are still the bytes
+        // recorded for them, read through the handle without following a link, and the
+        // directory's name still names it. A refused run leaves no verdict that says otherwise.
+        run::request_inputs(&staging, Path::new(&layout.request), &request_sha256)?;
         staging.check_named()?;
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
         let _ = writeln!(out, "{}", verdict.line);

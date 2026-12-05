@@ -1045,7 +1045,10 @@ pub fn request_receipts(
 /// source, each document it names and each stage its stage manifest names, by their paths below
 /// the run's directory, with the bytes read through the directory's handle without following a
 /// link ([HeldDir::read]) and checked against the digest the request, or its stage manifest,
-/// records. A missing file, a link or a file whose bytes changed is refused.
+/// records, and checked as the sealed copy that mounts them is ([crate::sandbox::check_sealed]).
+/// A missing file, a link, a file whose bytes changed or a set of files no sealed copy can hold
+/// is refused. The step loader, the build's sandbox and `--prepare-only` before `PREPARED`
+/// all check a request's inputs through this one function.
 pub fn request_inputs(
     held: &HeldDir,
     request: &Path,
@@ -1085,7 +1088,9 @@ pub fn request_inputs(
             }
         }
     }
-    Ok(inputs.into_iter().collect())
+    let inputs: Vec<(PathBuf, Vec<u8>)> = inputs.into_iter().collect();
+    crate::sandbox::check_sealed(&inputs)?;
+    Ok(inputs)
 }
 
 #[cfg(test)]

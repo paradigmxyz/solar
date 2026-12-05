@@ -310,9 +310,10 @@ verdict on disk: false
     );
 }
 
-/// A run whose staged source or a document its request names is overwritten in place once the
-/// request is written is refused before `PREPARED`, and leaves no verdict: each is read again
-/// through the run's open directory and must have the digest the request names.
+/// A run whose staged source, a document its request names or a stage its stage manifest names
+/// is overwritten in place once the request is written is refused before `PREPARED`, and
+/// leaves no verdict: each is read again through the run's open directory, by the check each
+/// step's loader makes, and must have the digest the request or the stage manifest records.
 #[test]
 fn a_changed_input_is_refused_before_prepared() {
     let Some(solar) = solar() else {
@@ -328,12 +329,21 @@ fn a_changed_input_is_refused_before_prepared() {
     let source = s.act_on_the_request("source_changed", &action);
     std::fs::remove_file(s.tmp.path().join("acted")).unwrap();
     let ast = s.act_on_the_request("ast_changed", "printf ' ' >> \"$d/solc_ast.json\"");
+    std::fs::remove_file(s.tmp.path().join("acted")).unwrap();
+    // A stage the stage manifest names, which no document of the request names itself.
+    let stage = s.act_on_the_request(
+        "stage_changed",
+        "{ f=$(find \"$d\" -name Evm1.json | head -1); [ -n \"$f\" ] && printf ' ' >> \"$f\"; }",
+    );
     assert_data_eq!(
         format!(
-            "source:\n{}\nsolc AST:\n{}\nverdict on disk: {}",
+            "source:\n{}\nsolc AST:\n{}\nstage:\n{}\nverdict on disk: {}",
             refusal(&source),
             refusal(&ast),
-            has_verdict("source_changed") || has_verdict("ast_changed"),
+            refusal(&stage),
+            has_verdict("source_changed")
+                || has_verdict("ast_changed")
+                || has_verdict("stage_changed"),
         ),
         str![[r#"
 source:
@@ -344,6 +354,10 @@ solc AST:
 prepared: false
 exit: Some(1)
 last: [..]/ast_changed_[..].[..]/solc_ast.json is not the file the run wrote: its contents changed
+stage:
+prepared: false
+exit: Some(1)
+last: [..]/stage_changed_[..].[..]/[..]Evm1.json is not the file the run wrote: its contents changed
 verdict on disk: false
 "#]]
     );
