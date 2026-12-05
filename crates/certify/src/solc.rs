@@ -770,6 +770,26 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         );
     }
 
+    /// A link the checkout planted at `solc_ast.json` is replaced by the document, and the file it
+    /// pointed at keeps its bytes.
+    #[test]
+    fn solc_ast_replaces_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = fixture("output.json");
+        let script = format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", output.display());
+        let solc = dir.path().join("solc");
+        file(&solc, script.as_bytes(), 0o755);
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let out = dir.path().join("solc_ast.json");
+        std::os::unix::fs::symlink(&victim, &out).unwrap();
+        let pin = pin(util::sha256(script.as_bytes()));
+        let (_, doc) = solc_ast(&solc, &pin, &fixture("Entry.sol"), "Entry.sol", &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(SolcAst::read(&util::read_to_string(&out).unwrap()).unwrap(), doc);
+    }
+
     #[test]
     fn the_document_is_canonical() {
         let out = util::read_to_string(&fixture("output.json")).unwrap();
