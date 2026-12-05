@@ -22,8 +22,11 @@ specification.
 
 `gen.py` reads every byte, digest and stage hash from the run's files; it names no selector,
 slot or byte. The statement imports no proof. The kernel does not hash the sources: `src` is
-solc's AST of the port (the declared frontend), and the manifest's source digests are checked
-against the files by `gen.py`. The statement binds the stage export's bytecode to
+solc's AST of the port (the declared frontend), and `gen.py` checks it outside the kernel. The
+manifest's source digests must match the stage sources; the flattened port must be their
+flattening and the bytes solar compiled (`FLAT_SHA256`, taken by `run.sh` before the emit); and
+solidity-lean's importer, with the solc `scripts/verify/uniswap_v2_gen.sh` pins, run again on
+those bytes must reproduce `Contracts/UniswapV2/ERC20/Source.lean` exactly. The statement binds the stage export's bytecode to
 `runtimeBytes`, and `gen.py` refuses an export whose bytecode is not this run's emit. The
 property, context, gas and footprint negatives are harness cases: they show the proof does not
 establish the mutated specification, not that it is false.

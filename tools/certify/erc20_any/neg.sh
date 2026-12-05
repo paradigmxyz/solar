@@ -11,6 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 lean=$(realpath "$1"); out=$(realpath "$2"); name=erc20_any
 d="$out/neg"; mkdir -p "$d"; : > "$d/results"
 cd "$lean" || exit 1
+FLAT_SHA256=$(sha256sum < scripts/verify/uniswap-v2/UniswapV2ERC20.sol | cut -c1-64); export FLAT_SHA256
 F="Certified.$name.Final"; P="Certified.$name.Proof"
 hdr="import $name.Final
 open SolarTV SolidCore.Refinement SolidCore.Spec SolidCore.Verify.Generic $F

@@ -2,21 +2,35 @@
 """Write the any-caller statement of the pinned UniswapV2ERC20.transfer chain into a solidity-lean
 checkout, from the bytes solar emitted in this run.
 
-gen.py LEAN_DIR FRESH_JSON NAME
+gen.py LEAN_DIR FRESH_JSON NAME [--check]
 
 LEAN_DIR is a solidity-lean checkout at tools/certify/solidity-lean.rev after
 scripts/verify/uniswap_v2_gen.sh, uniswap_v2_transfer_slice.sh and prep.sh ran;
 FRESH_JSON is solar's --emit bin-runtime output for the flattened port with
-Certified/uv2_erc20/options. Writes Certified/NAME/{Statement,Proof,Final}.lean and adds the NAME
-library to the lakefile. Nothing here names a selector, slot or byte of the contract: the bytes,
-digests and stage hashes are read from this run's files; the specification is the pinned chain's
+Certified/uv2_erc20/options. FLAT_SHA256 (required) is the SHA-256 of the flattened port
+(scripts/verify/uniswap-v2/UniswapV2ERC20.sol) solar compiled for FRESH_JSON. Writes
+Certified/NAME/{Statement,Proof,Final}.lean and adds the NAME library to the lakefile; with
+--check, writes nothing and refuses unless those files and the lakefile already are what this run
+generates. Nothing here names a selector, slot or byte of the contract: the bytes, digests and
+stage hashes are read from this run's files; the specification is the pinned chain's
 (Contracts/UniswapV2/ERC20/Certified/TransferExpected.lean and Slice/Post.lean).
+
+The imported AST is bound to the bytes solar compiled: the flattened port must have FLAT_SHA256,
+must be the importer's flattening of the stage sources (whose digests the stage manifest records),
+and solidity-lean's importer (scripts/verify/uniswap_v2_sources.py, with the solc that
+scripts/verify/uniswap_v2_gen.sh pins) run again on those bytes must reproduce
+Contracts/UniswapV2/ERC20/Source.lean exactly. The flattened port is read again afterwards and
+must still have FLAT_SHA256.
 """
 
+import argparse
 import hashlib
+import importlib.util
 import json
+import os
 import pathlib
 import re
+import subprocess
 import sys
 
 
@@ -35,14 +49,73 @@ def lean_str(s):
     return json.dumps(s)
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def importer(root):
+    """solidity-lean's importer of the port, as the checkout has it."""
+    path = root / "scripts/verify/uniswap_v2_sources.py"
+    spec = importlib.util.spec_from_file_location("uniswap_v2_sources", path)
+    if spec is None or not path.is_file():
+        fail(f"no importer at {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pinned_solc(root):
+    """The solc the checkout's uniswap_v2_gen.sh pins: SOLC or its cached download, checked."""
+    recipe = (root / "scripts/verify/uniswap_v2_gen.sh").read_text()
+    pin = re.search(
+        r"^solc_version=(\S+)\nsolc_sha256=([0-9a-f]{64})$", recipe, re.MULTILINE
+    )
+    if not pin:
+        fail("scripts/verify/uniswap_v2_gen.sh pins no solc")
+    solc = pathlib.Path(os.environ.get("SOLC") or root / f".cache/solc-{pin.group(1)}")
+    if not solc.is_file() or sha256(solc.read_bytes()) != pin.group(2):
+        fail(
+            f"{solc} is not the solc {pin.group(1)} scripts/verify/uniswap_v2_gen.sh pins"
+        )
+    return solc
+
+
+def bind_imported_ast(root, flat_path, flat, port):
+    """Refuse unless Source.lean is the importer's output on exactly the bytes in FLAT."""
+    imp = importer(root)
+    rows = [c for c in imp.CONTRACTS if c[0] == "UniswapV2ERC20"]
+    if len(rows) != 1:
+        fail("the importer does not import UniswapV2ERC20 exactly once")
+    contract, main_file, d, omit = rows[0]
+    if imp.flatten(port, main_file).encode() != flat:
+        fail(f"{flat_path.relative_to(root)} is not the stage sources' flattening")
+    try:
+        ast = imp.lean_of(str(pinned_solc(root)), flat_path, contract, omit)
+    except subprocess.CalledProcessError as e:
+        fail(f"the importer failed on {flat_path.relative_to(root)}: {e.stderr}")
+    imported = root / "Contracts/UniswapV2" / d / "Source.lean"
+    if not imported.is_file() or imported.read_text() != ast:
+        fail(
+            f"the imported AST ({imported.relative_to(root)}) is not solc's AST of the "
+            "flattened port solar compiled"
+        )
+
+
 def main():
-    if len(sys.argv) != 4:
-        fail("usage: gen.py LEAN_DIR FRESH_JSON NAME")
-    root = pathlib.Path(sys.argv[1]).resolve()
-    fresh = json.loads(pathlib.Path(sys.argv[2]).read_text())
-    name = sys.argv[3]
+    ap = argparse.ArgumentParser(prog="gen.py")
+    ap.add_argument("lean_dir")
+    ap.add_argument("fresh_json")
+    ap.add_argument("name")
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+    root = pathlib.Path(a.lean_dir).resolve()
+    fresh = json.loads(pathlib.Path(a.fresh_json).read_text())
+    name = a.name
     if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
         fail(f"bad name {name!r}")
+    flat_sha = os.environ.get("FLAT_SHA256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", flat_sha):
+        fail("FLAT_SHA256 must be the SHA-256 of the flattened port solar compiled")
     hexs = [
         v["bin-runtime"]
         for k, v in fresh["contracts"].items()
@@ -51,7 +124,10 @@ def main():
     if len(hexs) != 1:
         fail("expected exactly one UniswapV2ERC20 in the emit")
     runtime = bytes.fromhex(hexs[0])
-    flat = (root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol").read_bytes()
+    flat_path = root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+    flat = flat_path.read_bytes()
+    if sha256(flat) != flat_sha:
+        fail(f"{flat_path.relative_to(root)} is not the flattened port solar compiled")
     gen = root / "Certified/uv2_erc20/gen/UniswapV2ERC20"
     manifest = json.loads((gen / "manifest.json").read_text())
     if bytes.fromhex(manifest["bytecode"]) != runtime:
@@ -89,6 +165,9 @@ def main():
     args = manifest["arguments"]
     if args[: len(opts)] != opts:
         fail("the stage export did not run with Certified/uv2_erc20/options")
+    bind_imported_ast(root, flat_path, flat, port)
+    if sha256(flat_path.read_bytes()) != flat_sha:
+        fail(f"{flat_path.relative_to(root)} changed while the importer read it")
 
     # The lakefile is checked before anything is written.
     lake = root / "lakefile.lean"
@@ -118,7 +197,6 @@ def main():
             f"  globs := #[.submodules §{name}]\n"
         ).replace("§", chr(96))
     out = root / "Certified" / name
-    out.mkdir(parents=True, exist_ok=True)
     ns = f"Certified.{name}.Final"
 
     stage_tuples = ",\n   ".join(
@@ -154,7 +232,9 @@ proof. One proposition, §Statement§, binds:
 
 * source: §src§ is solc's AST of the flattened port (the declared frontend TCB), and the stage
   export's manifest records each source with its SHA-256 (§pinnedSources§; gen.py checks the files'
-  bytes against them and against §importedDigest§; the kernel does not hash the sources);
+  bytes against them, that the flattened port with §importedDigest§ is their flattening and the
+  bytes solar compiled, and that the importer reproduces §src§'s AST from it; the kernel does not
+  hash the sources);
 * compiler, options, MIR and stages: the export's manifest (compiler, evm version, optimization,
   the options it ran with, and every stage file's SHA-256, the MIR stages included);
 * bytes: §runtimeBytes§, the runtime bytes solar printed in this run, equal to the stage export's
@@ -192,7 +272,9 @@ def hexDigest (s : String) : List Nat :=
 /-- **The runtime bytes solar emitted in this run** ({len(runtime)} bytes). -/
 def runtimeBytes : List Nat := {lean_bytes(runtime)}
 
-/-- The SHA-256 of the flattened port the importer read ({len(flat)} bytes), checked by gen.py. -/
+/-- The SHA-256 of the flattened port ({len(flat)} bytes): the bytes solar compiled, the stage
+sources' flattening, and the bytes whose solc AST gen.py regenerated and found equal to §src§'s
+imported AST (outside the kernel). -/
 def importedDigest : String := {lean_str(flat_digest)}
 
 /-- The stage export's sources and their SHA-256 as its manifest records them (checked against the
@@ -360,9 +442,20 @@ end {ns}
 
 #print axioms {ns}.final
 """
-    (out / "Statement.lean").write_text(statement.replace("§", chr(96)))
-    (out / "Proof.lean").write_text(proof.replace("§", chr(96)))
-    (out / "Final.lean").write_text(final)
+    files = {
+        out / "Statement.lean": statement.replace("§", chr(96)),
+        out / "Proof.lean": proof.replace("§", chr(96)),
+        out / "Final.lean": final,
+    }
+    if a.check:
+        for p, body in [*files.items(), (lake, text)]:
+            if not p.is_file() or p.read_text() != body:
+                fail(f"{p.relative_to(root)} is not this run's generation")
+        print(f"checked {out}: {len(runtime)} runtime bytes")
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    for p, body in files.items():
+        p.write_text(body)
     if text != lake.read_text():
         lake.write_text(text)
     print(

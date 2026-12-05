@@ -6,6 +6,7 @@ the run's files and refuses every input that does not match the stage export.
 
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -28,7 +29,26 @@ SOURCES = {
     "UniswapV2ERC20.sol": b"contract UniswapV2ERC20 {}\n",
     "libraries/SafeMath.sol": b"library SafeMath {}\n",
 }
-FLAT = b"// flat\n"
+# The synthetic importer flattens the stage sources in sorted order and "imports" a file as its
+# SHA-256, so Source.lean binds the exact bytes it read.
+FLAT = b"".join(data for _, data in sorted(SOURCES.items()))
+SOLC = b"solc 0.0.0\n"
+IMPORTER = """
+import hashlib
+import pathlib
+
+CONTRACTS = [("UniswapV2ERC20", "UniswapV2ERC20.sol", "ERC20", [])]
+
+
+def flatten(port, main):
+    return "".join(p.read_text() for p in sorted(pathlib.Path(port).rglob("*.sol")) if p.is_file()
+                   and not p.name.startswith("."))
+
+
+def lean_of(solc, sol, contract, omit):
+    assert pathlib.Path(solc).read_bytes() == b"solc 0.0.0\\n"
+    return "-- ast of " + hashlib.sha256(pathlib.Path(sol).read_bytes()).hexdigest() + "\\n"
+"""
 
 
 def sha(data):
@@ -43,6 +63,15 @@ def tree(root, roots=ROOTS):
     for rel, data in SOURCES.items():
         (port / rel).parent.mkdir(parents=True, exist_ok=True)
         (port / rel).write_bytes(data)
+    (root / "scripts/verify/uniswap_v2_sources.py").write_text(IMPORTER)
+    (root / "scripts/verify/uniswap_v2_gen.sh").write_text(
+        f"solc_version=0.0.0\nsolc_sha256={sha(SOLC)}\n"
+    )
+    (root / ".cache/solc-0.0.0").write_bytes(SOLC)
+    (root / "Contracts/UniswapV2/ERC20").mkdir(parents=True)
+    (root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(
+        f"-- ast of {sha(FLAT)}\n"
+    )
     od = root / "Certified/uv2_erc20"
     gen = od / "gen/UniswapV2ERC20"
     gen.mkdir(parents=True)
@@ -69,12 +98,20 @@ def fresh(path, runtime=RUNTIME, files=("UniswapV2ERC20.sol",)):
     return path
 
 
-def gen(root, emit, name="erc20_any"):
+def gen(root, emit, name="erc20_any", *extra, flat_sha=None):
+    """gen.py with FLAT_SHA256 the flattened port's current digest unless FLAT_SHA is given."""
+    if flat_sha is None:
+        flat_sha = sha(
+            (root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol").read_bytes()
+        )
+    env = {k: v for k, v in os.environ.items() if k not in ("SOLC", "FLAT_SHA256")}
+    env["FLAT_SHA256"] = flat_sha
     return subprocess.run(
-        [sys.executable, str(GEN), str(root), str(emit), name],
+        [sys.executable, str(GEN), str(root), str(emit), name, *extra],
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 
@@ -87,8 +124,8 @@ class GenTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def refused(self, why, emit, name="erc20_any"):
-        r = gen(self.root, emit, name)
+    def refused(self, why, emit, name="erc20_any", flat_sha=None):
+        r = gen(self.root, emit, name, flat_sha=flat_sha)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(why, r.stderr)
         self.assertFalse((self.root / "Certified" / name / "Statement.lean").exists())
@@ -190,6 +227,55 @@ class GenTest(unittest.TestCase):
     def test_refuses_a_bad_name(self):
         tree(self.root)
         self.refused("bad name", fresh(self.emit), name="Erc20")
+
+    def test_refuses_without_the_compiled_digest(self):
+        tree(self.root)
+        self.refused("FLAT_SHA256 must be", fresh(self.emit), flat_sha="")
+
+    def test_refuses_a_flat_solar_did_not_compile(self):
+        tree(self.root)
+        self.refused(
+            "is not the flattened port solar compiled",
+            fresh(self.emit),
+            flat_sha=sha(b"x"),
+        )
+
+    def test_refuses_a_flat_edited_after_import(self):
+        # The reviewer's case: the flattened file changes after the import, and the digest the
+        # run records is the edited file's; the edit no longer is the stage sources' flattening.
+        tree(self.root)
+        flat = self.root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
+        flat.write_bytes(FLAT + b"// edited\n")
+        self.refused("is not the stage sources' flattening", fresh(self.emit))
+
+    def test_refuses_an_ast_imported_from_other_bytes(self):
+        tree(self.root)
+        (self.root / "Contracts/UniswapV2/ERC20/Source.lean").write_text(
+            f"-- ast of {sha(FLAT + b' ')}\n"
+        )
+        self.refused("is not solc's AST of the flattened port", fresh(self.emit))
+
+    def test_refuses_an_unpinned_solc(self):
+        tree(self.root)
+        (self.root / ".cache/solc-0.0.0").write_bytes(b"solc 0.0.1\n")
+        self.refused("is not the solc 0.0.0", fresh(self.emit))
+
+    def test_check_mode_writes_nothing(self):
+        tree(self.root)
+        lake = (self.root / "lakefile.lean").read_text()
+        r = gen(self.root, fresh(self.emit), "erc20_any", "--check")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is not this run's generation", r.stderr)
+        self.assertFalse((self.root / "Certified/erc20_any").exists())
+        self.assertEqual((self.root / "lakefile.lean").read_text(), lake)
+        self.assertEqual(gen(self.root, self.emit).returncode, 0)
+        r = gen(self.root, self.emit, "erc20_any", "--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        statement = self.root / "Certified/erc20_any/Statement.lean"
+        statement.write_text(statement.read_text() + "-- edited\n")
+        r = gen(self.root, self.emit, "erc20_any", "--check")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("Statement.lean is not this run's generation", r.stderr)
 
 
 if __name__ == "__main__":

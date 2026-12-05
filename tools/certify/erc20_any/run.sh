@@ -55,9 +55,15 @@ build_certify_tool "$lean" "$mem" env LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-1}" 
   cat "$out/certify_tool.log" >&2; echo "refused: solidity-lean's certify executable does not build" >&2; exit 1; }
 echo "certify $(sha256sum < "$certify_bin" | cut -c1-64)" > "$out/identities"
 mapfile -t opts < Certified/uv2_erc20/options
+# The flattened port's digest is taken before the emit and must hold after it: gen.py binds the
+# imported AST to exactly these bytes (FLAT_SHA256).
+flat=scripts/verify/uniswap-v2/UniswapV2ERC20.sol
+flat_sha=$(sha256sum < "$flat" | cut -c1-64)
 (cd scripts/verify/uniswap-v2 && "$solar" "${opts[@]}" --emit bin-runtime UniswapV2ERC20.sol) > "$out/fresh.json" || exit 1
+[[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed during the emit" >&2; exit 1; }
 echo "solar $(sha256sum < "$solar" | cut -c1-64) $("$solar" --version | head -1)" >> "$out/identities"
-python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" || exit 1
+echo "flat $flat_sha  $flat" >> "$out/identities"
+FLAT_SHA256=$flat_sha python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" || exit 1
 proof_same "after gen.py"
 for f in Certified/$name/*.lean $te scripts/verify/uniswap-v2/UniswapV2ERC20.sol Certified/uv2_erc20/options \
     Certified/uv2_erc20/gen/UniswapV2ERC20/manifest.json Certified/uv2_erc20/gen/UniswapV2ERC20/Manifest.lean; do
