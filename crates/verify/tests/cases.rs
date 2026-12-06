@@ -4062,7 +4062,8 @@ fn spec_lean_closure_unicode_path() {
 
 /// An entry file named with characters Rust's debug quoting escapes (a combining accent) is
 /// written into the Lean module's manifest as the characters themselves, for a closure and for a
-/// file that imports nothing.
+/// file that imports nothing, in the namespace `--lean-spec-module` names. With a solidity-lean
+/// checkout in `SOLIDITY_LEAN`, both modules elaborate.
 #[test]
 fn spec_lean_unicode_entry() {
     let src = Path::new("tests/snapshots/imports/spec_closure");
@@ -4076,26 +4077,112 @@ fn spec_lean_unicode_entry() {
     std::fs::copy(src.join("lib/Base.sol"), tmp.join("lib/Base.sol")).unwrap();
     std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join("bounds/Clamp.sol")).unwrap();
     std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join(single)).unwrap();
-    let run = |file: &str, out: &str| {
+    let run = |file: &str, module: &str, out: &str| {
         let lean = tmp.join(out);
         let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
             .current_dir(&tmp)
-            .args(["--emit-lean-spec", lean.to_str().unwrap(), "bounds/=bounds/", file])
+            .args(["--emit-lean-spec", lean.to_str().unwrap(), "--lean-spec-module", module])
+            .args(["bounds/=bounds/", file])
             .env("NO_COLOR", "1")
             .output()
             .expect("run solar-verify");
         assert!(o.status.success(), "{file}: {}", String::from_utf8_lossy(&o.stderr));
         std::fs::read_to_string(&lean).unwrap()
     };
-    let closure = run(entry, "closure.lean");
-    let one = run(single, "one.lean");
-    let _ = std::fs::remove_dir_all(&tmp);
+    let closure = run(entry, "SolidCore.Spec.Export.Entry", "closure.lean");
+    let one = run(single, "SolidCore.Spec.Export.Clamp", "one.lean");
     for (lean, file) in [(&closure, entry), (&one, single)] {
         assert!(lean.contains(&format!("source := \"{file}\"")), "{lean}");
         assert!(!lean.contains("\\u{"), "{lean}");
     }
+    assert!(closure.contains("namespace SolidCore.Spec.Export.Entry\n"), "{closure}");
+    assert!(closure.ends_with("end SolidCore.Spec.Export.Entry\n"), "{closure}");
     assert!(closure.contains(&format!("(\"{entry}\", ")), "{closure}");
     assert!(!one.contains("closureSources"), "{one}");
+    if let Some(root) = solidity_lean() {
+        let build = Command::new("lake")
+            .args(["build", "Verify.Spec.Contract"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stdout));
+        for out in ["closure.lean", "one.lean"] {
+            let lean = Command::new("lake")
+                .args(["env", "lean"])
+                .arg(tmp.join(out))
+                .env("LEAN_NUM_THREADS", "1")
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                lean.status.success(),
+                "{out}:\n{}{}",
+                String::from_utf8_lossy(&lean.stdout),
+                String::from_utf8_lossy(&lean.stderr)
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The Lean module opens and closes its namespace by name, so a namespace Lean does not read as a
+/// name writes nothing: the default `SolidCore.Spec.Export.<stem>` of a file named with a
+/// combining accent, and a `--lean-spec-module` that is not at least two dot-separated ASCII
+/// identifiers. `--emit-spec-json` alone names no namespace and still writes the document.
+#[test]
+fn spec_lean_namespace_refused() {
+    let src = Path::new("tests/snapshots/imports/spec_closure");
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-lean-ns-{}", std::process::id()));
+    let entry = "Entr\u{301}y.sol";
+    std::fs::create_dir_all(tmp.join("lib")).unwrap();
+    std::fs::create_dir_all(tmp.join("bounds")).unwrap();
+    std::fs::copy(src.join("Entry.sol"), tmp.join(entry)).unwrap();
+    std::fs::copy(src.join("lib/Base.sol"), tmp.join("lib/Base.sol")).unwrap();
+    std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join("bounds/Clamp.sol")).unwrap();
+    let (lean, json) = (tmp.join("out.lean"), tmp.join("out.json"));
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(&lean);
+        let _ = std::fs::remove_file(&json);
+        Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(&tmp)
+            .args(args)
+            .args(["bounds/=bounds/", entry])
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify")
+    };
+    let (l, j) = (lean.to_str().unwrap(), json.to_str().unwrap());
+    let both = ["--emit-lean-spec", l, "--emit-spec-json", j];
+    for args in [&both[..2], &both[..]] {
+        let o = run(args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.contains(
+                "the file name `Entr\u{301}y` does not make the default namespace \
+                 `SolidCore.Spec.Export.Entr\u{301}y` a Lean namespace"
+            ) && err.contains("give one with --lean-spec-module"),
+            "{args:?}: {err}"
+        );
+        assert!(!lean.exists() && !json.exists(), "{args:?} wrote an output");
+    }
+    for module in
+        ["SolidCore.Spec.Export.Entr\u{301}y", "Entry", "SolidCore..Entry", "SolidCore.1x"]
+    {
+        let o = run(&["--emit-lean-spec", l, "--emit-spec-json", j, "--lean-spec-module", module]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{module}: {err}");
+        assert!(
+            err.contains(&format!("--lean-spec-module `{module}` is not a Lean namespace")),
+            "{module}: {err}"
+        );
+        assert!(!lean.exists() && !json.exists(), "{module} wrote an output");
+    }
+    let o = run(&["--emit-spec-json", j]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(json.exists());
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// The loop-head manifest of a file that imports others: `HeadsManifest` with the closure the

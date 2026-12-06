@@ -409,3 +409,16 @@ fn contract(out: &mut String, c: &solar_certify_schema::spec::ContractExport, ex
         );
     }
 }
+
+/// Whether `name` is a namespace `module` can open and close as written: at least two
+/// dot-separated components, each an ASCII identifier (`[A-Za-z_][A-Za-z0-9_]*`). Lean reads such
+/// a name as one identifier, keyword components included (no keyword has a dot), and does not read
+/// one with a character outside its identifier characters, such as a combining accent.
+pub(crate) fn is_namespace(name: &str) -> bool {
+    let ident = |c: &str| {
+        let mut chars = c.chars();
+        chars.next().is_some_and(|h| h.is_ascii_alphabetic() || h == '_')
+            && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    name.split('.').count() >= 2 && name.split('.').all(ident)
+}

@@ -1402,6 +1402,28 @@ fn emit_lean_spec(
     if errors > 0 {
         return 1;
     }
+    // The module opens and closes its namespace by name: one Lean does not read as a name, such
+    // as a default from a file name with a combining accent, is refused before anything is written.
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let module = match &cli.lean_spec_module {
+        Some(module) => module.clone(),
+        None => format!("SolidCore.Spec.Export.{stem}"),
+    };
+    if cli.emit_lean_spec.is_some() && !spec_print::is_namespace(&module) {
+        let why = match &cli.lean_spec_module {
+            Some(_) => format!(
+                "--lean-spec-module `{module}` is not a Lean namespace: give at least two \
+                 dot-separated ASCII identifiers ([A-Za-z_][A-Za-z0-9_]*)"
+            ),
+            None => format!(
+                "the file name `{stem}` does not make the default namespace `{module}` a Lean \
+                 namespace (at least two dot-separated ASCII identifiers, \
+                 [A-Za-z_][A-Za-z0-9_]*): give one with --lean-spec-module"
+            ),
+        };
+        sess.dcx.err(format!("cannot export to Lean: {why}")).emit();
+        return 1;
+    }
     // The manifest binds the file; a file that imports others is bound with every file it was read
     // from, as the stage manifest binds its compile, so a spec that reaches into them is bound too.
     let closure = match closure_of(file, &loaded.files, &cli.imports) {
@@ -1417,16 +1439,12 @@ fn emit_lean_spec(
     };
     let digest: String =
         sha2::Sha256::digest(source.src.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Spec");
     let mut options = vec![];
     if cli.strict {
         options.push("--strict".to_string());
     }
     let opts = spec_lean::Opts {
-        module: cli
-            .lean_spec_module
-            .clone()
-            .unwrap_or_else(|| format!("SolidCore.Spec.Export.{stem}")),
+        module,
         source: file.display().to_string(),
         source_sha256: digest,
         compiler: cli.lean_spec_compiler.clone(),
