@@ -11,12 +11,21 @@
 //! ([`SourceDifferential::Ran`]) or one that stopped before comparing
 //! ([`SourceDifferential::Stopped`]). [`SourceDifferential::read`] reads each shape strictly.
 //!
-//! The reader holds each verdict to what its report shows, as the harness concludes it: a check
-//! that ran concludes what its divergences and coverage show ([`Report::shown_verdict`]), and a
-//! check that stopped compared nothing, so concludes only incomplete or error
-//! ([`StoppedVerdict`]). The harness's own report keeps one verdict type for both shapes.
+//! The reader holds a check that ran to its rows, as the harness derives its report from them
+//! ([`Report::validate`]): every summary field (call counts, incomplete functions, solc's
+//! resource limits, each row's divergence kinds, the deployment's divergences) must be what the
+//! function, diverging-call and deployment rows show, and its verdict what those rows conclude
+//! ([`Report::shown_verdict`]). A check that stopped compared nothing, so concludes only
+//! incomplete or error ([`StoppedVerdict`]). The harness's own report keeps one verdict type for
+//! both shapes.
 
 use serde::{Deserialize, Serialize};
+
+/// How the harness renders a SolidCore leg that gave no result.
+pub const NO_RESULT: &str = "no result (SolidCore's Source.run is none)";
+
+/// How the harness's rendering of a leg stopped on a resource limit starts.
+pub const RESOURCE_LIMIT: &str = "resource limit (";
 
 /// What a check concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -298,22 +307,51 @@ pub enum SourceDifferential {
 }
 
 impl Report {
-    /// What the harness concludes from what the report shows: diverge when a call or a
-    /// deployment differs, else incomplete when some function went uncompared or no call was
-    /// compared, else agree. A check that ran never concludes error.
+    /// What the harness concludes from the report's rows: diverge when a diverging call or a
+    /// deployment run records a divergence, else incomplete when some function had no call
+    /// compared or no call was compared at all, else agree. A check that ran never concludes
+    /// error. It reads only rows; [`Report::validate`] first holds every summary field to them.
     pub fn shown_verdict(&self) -> Verdict {
-        if !self.divergences.is_empty() || !self.deployment.divergences.is_empty() {
+        if !self.divergences.is_empty()
+            || self.deployment.runs.iter().any(|run| !run.divergences.is_empty())
+        {
             Verdict::Diverge
-        } else if !self.incomplete_functions.is_empty() || self.compared == 0 {
+        } else if self.functions.iter().any(|f| f.compared == 0)
+            || self.functions.iter().all(|f| f.compared == 0)
+        {
             Verdict::Incomplete
         } else {
             Verdict::Agree
         }
     }
 
-    /// Refuses a deployment whose arguments are not `0x` and lowercase hex of whole bytes
-    /// ([`DeployRun::args`]), incomplete functions other than those with no call compared, and a
-    /// verdict other than the one the report shows ([`Report::shown_verdict`]).
+    /// Refuses a report whose summary fields are not what its rows show, as the harness derives
+    /// them, and then a verdict other than [`Report::shown_verdict`]:
+    ///
+    /// - a deployment's arguments that are not `0x` and lowercase hex of whole bytes
+    ///   ([`DeployRun::args`]);
+    /// - functions: one listed twice, one compared on more calls than generated for it, or one the
+    ///   generator builds no calls of ([`FunctionDoc::uncovered`]) with calls;
+    /// - `calls` and `compared` other than the sums of the functions', and `compared`,
+    ///   `skipped_resource_limit` and `skipped_solc_resource_limit` not summing to `calls` (each
+    ///   call is exactly one of them);
+    /// - `incomplete_functions` other than the functions with no call compared;
+    /// - a diverging call out of index order or past `calls`, of no listed function, more diverging
+    ///   calls of a function than it compared, one whose solar leg stopped on a resource limit
+    ///   (such a call is not compared), or one whose kinds are not what its rendered legs show
+    ///   ([`Divergence::shown_kinds`]);
+    /// - `solc_resource_limited` below the calls the rows show solc stopping on (the skipped ones
+    ///   and the diverging calls whose solc leg stopped) or above those it could be (those plus the
+    ///   calls skipped for solar's leg);
+    /// - a deployment run whose divergences are not what it shows ([`DeployRun::shown_kinds`]), the
+    ///   deployment's divergences other than its runs' in order, and SolidCore's construction
+    ///   storage present exactly when its status is not `returned`.
+    ///
+    /// What the rows cannot show is not checked: the source, solc and runtime digests, the
+    /// pipeline, the seed and fuel, whether solar's deployment left the runtime
+    /// (`solar_deployed_runtime_matches`, whose runtimes the report does not hold), the Lean
+    /// leg's resources, and, with constructor arguments, whether solc's deployment matched
+    /// SolidCore's construction on them (the report holds only the construction without them).
     pub fn validate(&self) -> Result<(), String> {
         for (i, run) in self.deployment.runs.iter().enumerate() {
             let hex = run.args.strip_prefix("0x").filter(|h| {
@@ -326,6 +364,41 @@ impl Report {
                 ));
             }
         }
+
+        // Functions, and the call counts they sum to.
+        let mut seen = std::collections::BTreeSet::new();
+        for f in &self.functions {
+            if !seen.insert(f.signature.as_str()) {
+                return Err(format!("function {} is listed twice", f.signature));
+            }
+            if f.compared > f.calls {
+                return Err(format!(
+                    "function {} compares {} of {} calls",
+                    f.signature, f.compared, f.calls
+                ));
+            }
+            if f.uncovered.is_some() && f.calls != 0 {
+                return Err(format!("uncovered function {} has {} calls", f.signature, f.calls));
+            }
+        }
+        let sum = |count: fn(&FunctionDoc) -> u64| -> u128 {
+            self.functions.iter().map(|f| u128::from(count(f))).sum()
+        };
+        let (calls, compared) = (sum(|f| f.calls), sum(|f| f.compared));
+        if u128::from(self.calls) != calls {
+            return Err(format!("calls {} are not its functions' {calls}", self.calls));
+        }
+        if u128::from(self.compared) != compared {
+            return Err(format!("compared {} is not its functions' {compared}", self.compared));
+        }
+        let skipped = u128::from(self.skipped_resource_limit);
+        let skipped_solc = u128::from(self.skipped_solc_resource_limit);
+        if compared + skipped + skipped_solc != calls {
+            return Err(format!(
+                "compared {compared} and skipped {skipped} and {skipped_solc} are not its calls \
+                 {calls}"
+            ));
+        }
         let uncompared: Vec<&str> = self
             .functions
             .iter()
@@ -334,10 +407,87 @@ impl Report {
             .collect();
         if self.incomplete_functions.iter().map(String::as_str).ne(uncompared.iter().copied()) {
             return Err(format!(
-                "incomplete functions {:?} are not the functions with no call compared {uncompared:?}",
+                "incomplete functions {:?} are not the functions with no call compared \
+                 {uncompared:?}",
                 self.incomplete_functions
             ));
         }
+
+        // Diverging calls.
+        let runtime_route = self.deployment.runs.iter().all(|run| run.args == "0x");
+        let mut per_function = std::collections::BTreeMap::<&str, u64>::new();
+        let mut solc_stopped = 0u128;
+        for (i, d) in self.divergences.iter().enumerate() {
+            let after = i.checked_sub(1).map(|p| self.divergences[p].index);
+            if after.is_some_and(|p| d.index <= p) || d.index >= self.calls {
+                return Err(format!(
+                    "divergence {i}'s index {} is not after the previous one and below the calls \
+                     {}",
+                    d.index, self.calls
+                ));
+            }
+            let function = d.function.strip_suffix(" (sequence)").unwrap_or(&d.function);
+            let Some(f) = self.functions.iter().find(|f| f.signature == function) else {
+                return Err(format!("divergence {i} calls {}, which is no function", d.function));
+            };
+            let n = per_function.entry(function).or_default();
+            *n += 1;
+            if *n > f.compared {
+                return Err(format!(
+                    "function {function} has {n} diverging calls but {} compared",
+                    f.compared
+                ));
+            }
+            if d.solar.starts_with(RESOURCE_LIMIT) {
+                return Err(format!(
+                    "divergence {i}: solar's leg stopped on a resource limit, so the call is not \
+                     compared"
+                ));
+            }
+            solc_stopped += u128::from(d.solc.starts_with(RESOURCE_LIMIT));
+            let shown = d.shown_kinds(runtime_route);
+            if shown.is_empty() || d.kinds != shown {
+                return Err(format!(
+                    "divergence {i}'s kinds {:?} are not what its legs show {shown:?}",
+                    d.kinds
+                ));
+            }
+        }
+        let (low, high) = (skipped_solc + solc_stopped, skipped_solc + solc_stopped + skipped);
+        if !(low..=high).contains(&u128::from(self.solc_resource_limited)) {
+            return Err(format!(
+                "solc_resource_limited {} is not between {low} and {high}",
+                self.solc_resource_limited
+            ));
+        }
+
+        // Deployments.
+        let deployment = &self.deployment;
+        if deployment.solidcore.is_some()
+            != (deployment.solidcore_status == ConstructStatus::Returned)
+        {
+            return Err(format!(
+                "SolidCore's construction is {:?} but its storage is {:?}",
+                deployment.solidcore_status, deployment.solidcore
+            ));
+        }
+        for (i, run) in deployment.runs.iter().enumerate() {
+            if !run.shown_kinds(deployment.solidcore.as_deref()) {
+                return Err(format!(
+                    "deployment run {i}'s divergences {:?} are not what it shows",
+                    run.divergences
+                ));
+            }
+        }
+        let runs: Vec<DivergenceKind> =
+            deployment.runs.iter().flat_map(|run| run.divergences.iter().copied()).collect();
+        if deployment.divergences != runs {
+            return Err(format!(
+                "deployment divergences {:?} are not its runs' {runs:?}",
+                deployment.divergences
+            ));
+        }
+
         let shown = self.shown_verdict();
         if self.verdict != shown {
             return Err(format!(
@@ -346,6 +496,66 @@ impl Report {
             ));
         }
         Ok(())
+    }
+}
+
+impl Divergence {
+    /// The kinds the harness records for this call from its rendered legs, in its order: with no
+    /// SolidCore result only that, else solc's (when it finished) and solar's leg against
+    /// SolidCore's; solc's leg against solar's when solc's finished; and, on the runtime route
+    /// (no constructor arguments), SolidCore's runtime semantics against its source semantics. A
+    /// leg's rendering is exactly what it observed, so equal renderings are equal observations.
+    pub fn shown_kinds(&self, runtime_route: bool) -> Vec<DivergenceKind> {
+        let solc_done = !self.solc.starts_with(RESOURCE_LIMIT);
+        let mut kinds = vec![];
+        if self.solidcore == NO_RESULT {
+            kinds.push(DivergenceKind::SolidcoreNoResult);
+        } else {
+            if solc_done && self.solc != self.solidcore {
+                kinds.push(DivergenceKind::SolcVsSolidcore);
+            }
+            if self.solar != self.solidcore {
+                kinds.push(DivergenceKind::SolarVsSolidcore);
+            }
+        }
+        if solc_done && self.solc != self.solar {
+            kinds.push(DivergenceKind::SolcVsSolar);
+        }
+        if runtime_route && self.solidcore_runtime != self.solidcore {
+            kinds.push(DivergenceKind::SolidcoreRuntimeVsSolidcore);
+        }
+        kinds
+    }
+}
+
+impl DeployRun {
+    /// Whether this run's divergences are what it shows, given SolidCore's construction without
+    /// arguments (`solidcore`): only solc-vs-solar then solc-vs-solidcore, each at most once;
+    /// solc-vs-solar exactly when solc's and solar's deployments differ (either way when both
+    /// reverted, whose storage the report does not show); solc-vs-solidcore never when solc's
+    /// reverted, and without constructor arguments exactly when solc's storage is not that
+    /// construction's.
+    pub fn shown_kinds(&self, solidcore: Option<&[String]>) -> bool {
+        use DivergenceKind::{SolcVsSolar, SolcVsSolidcore};
+        let (solar, solidcore_kind) = match self.divergences[..] {
+            [] => (false, false),
+            [SolcVsSolar] => (true, false),
+            [SolcVsSolidcore] => (false, true),
+            [SolcVsSolar, SolcVsSolidcore] => (true, true),
+            _ => return false,
+        };
+        let solar_ok = match (&self.solc, &self.solar) {
+            (Deployed::Reverted(_), Deployed::Reverted(_)) => true,
+            (a, b) => solar == (a != b),
+        };
+        let solidcore_ok = match &self.solc {
+            Deployed::Reverted(_) => !solidcore_kind,
+            Deployed::Storage(s) if self.args == "0x" => {
+                solidcore_kind == (solidcore != Some(&s[..]))
+            }
+            Deployed::Storage(_) => true,
+        };
+        solar_ok && solidcore_ok
     }
 }
 

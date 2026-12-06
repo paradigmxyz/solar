@@ -4,7 +4,10 @@
 use super::{envelope, examples};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, VERSION,
-    differential::{SourceDifferential, Verdict},
+    differential::{
+        CallDoc, ConstructStatus, Deployed, Divergence, DivergenceKind, Report, SourceDifferential,
+        Verdict,
+    },
     readable_versions,
 };
 
@@ -182,4 +185,213 @@ fn ran_differential_verdict_is_what_it_shows() {
             "a check that ran whose verdict is",
         );
     }
+}
+
+/// The report of `document`, a check that ran, edited by `edit`, as a body.
+fn ran_edited(document: Document, edit: impl FnOnce(&mut Report)) -> String {
+    let Document::SourceDifferential(SourceDifferential::Ran(mut r)) = document else {
+        unreachable!()
+    };
+    edit(&mut r);
+    serde_json::to_string(&SourceDifferential::Ran(r)).unwrap()
+}
+
+/// The agreeing example with one call on which solar's bytes return other data: a consistent
+/// report of a diverging call.
+fn with_diverging_call(r: &mut Report) {
+    let solc = "returned out=0x01 logs=[] storage={}";
+    r.divergences = vec![Divergence {
+        index: 3,
+        function: "echo(bool,uint256)".into(),
+        kinds: vec![DivergenceKind::SolarVsSolidcore, DivergenceKind::SolcVsSolar],
+        call: CallDoc { calldata: "0x".into(), value: "0".into(), storage: vec![] },
+        solc: solc.into(),
+        solar: "returned out=0x02 logs=[] storage={}".into(),
+        solidcore: solc.into(),
+        solidcore_runtime: solc.into(),
+    }];
+    r.verdict = Verdict::Diverge;
+}
+
+/// The unedited examples, and the agreeing one with a consistent diverging call, read.
+#[test]
+fn consistent_differentials_read() {
+    for document in
+        [examples::example(Kind::SourceDifferential), examples::diverging_differential()]
+    {
+        read(&body(document)).unwrap();
+    }
+    let text = ran_edited(examples::example(Kind::SourceDifferential), with_diverging_call);
+    let Document::SourceDifferential(d) = read(&text).unwrap().document else { unreachable!() };
+    assert_eq!(d.verdict(), Verdict::Diverge);
+}
+
+/// The deployment's divergences are its runs': the diverging example with them cleared and
+/// `agree` is refused, though its run still records solc-vs-solar.
+#[test]
+fn deployment_divergences_are_its_runs() {
+    refused(
+        &ran_edited(examples::diverging_differential(), |r| {
+            r.deployment.divergences.clear();
+            r.verdict = Verdict::Agree;
+        }),
+        "deployment divergences [] are not its runs'",
+    );
+    refused(
+        &ran_edited(examples::diverging_differential(), |r| {
+            r.deployment.divergences.push(DivergenceKind::SolcVsSolidcore);
+        }),
+        "are not its runs'",
+    );
+}
+
+/// A run's divergences are what it shows: solc's and solar's deployments differing, and with
+/// no constructor arguments solc's storage and SolidCore's construction differing.
+#[test]
+fn deployment_runs_show_their_divergences() {
+    let agree = || examples::example(Kind::SourceDifferential);
+    // The run's legs differ, but it records nothing.
+    refused(
+        &ran_edited(examples::diverging_differential(), |r| {
+            r.deployment.runs[0].divergences.clear();
+            r.deployment.divergences.clear();
+            r.verdict = Verdict::Agree;
+        }),
+        "deployment run 0's divergences [] are not what it shows",
+    );
+    refused(
+        &ran_edited(agree(), |r| {
+            r.deployment.runs[0].solar = Deployed::Storage(vec!["0:1".into()])
+        }),
+        "deployment run 0's divergences [] are not what it shows",
+    );
+    // The legs agree, but it records a divergence.
+    refused(
+        &ran_edited(agree(), |r| {
+            r.deployment.runs[0].divergences = vec![DivergenceKind::SolcVsSolar];
+            r.deployment.divergences = vec![DivergenceKind::SolcVsSolar];
+            r.verdict = Verdict::Diverge;
+        }),
+        "deployment run 0's divergences [SolcVsSolar] are not what it shows",
+    );
+    // Without constructor arguments, SolidCore's construction left other storage.
+    refused(
+        &ran_edited(agree(), |r| r.deployment.solidcore = Some(vec!["0:1".into()])),
+        "deployment run 0's divergences [] are not what it shows",
+    );
+    // A kind a deployment never has.
+    refused(
+        &ran_edited(examples::diverging_differential(), |r| {
+            r.deployment.runs[0].divergences.push(DivergenceKind::SolidcoreNoResult);
+            r.deployment.divergences.push(DivergenceKind::SolidcoreNoResult);
+        }),
+        "are not what it shows",
+    );
+    // SolidCore's storage without its construction returning.
+    refused(
+        &ran_edited(agree(), |r| r.deployment.solidcore_status = ConstructStatus::Failed),
+        "SolidCore's construction is Failed but",
+    );
+}
+
+/// The call counts are the functions' rows: the agreeing example with 0 generated calls and 64
+/// compared is refused, as is any other count the rows do not sum to.
+#[test]
+fn call_counts_are_the_functions() {
+    let agree = || examples::example(Kind::SourceDifferential);
+    refused(&ran_edited(agree(), |r| r.calls = 0), "calls 0 are not its functions' 64");
+    refused(&ran_edited(agree(), |r| r.calls = 65), "calls 65 are not its functions' 64");
+    refused(&ran_edited(agree(), |r| r.compared = 63), "compared 63 is not its functions' 64");
+    refused(
+        &ran_edited(agree(), |r| {
+            r.calls = 65;
+            r.functions[0].calls = 65;
+        }),
+        "compared 64 and skipped 0 and 0 are not its calls 65",
+    );
+    refused(
+        &ran_edited(agree(), |r| {
+            r.functions[0].calls = 63;
+            r.calls = 63;
+        }),
+        "compares 64 of 63 calls",
+    );
+    refused(
+        &ran_edited(agree(), |r| r.solc_resource_limited = 1),
+        "solc_resource_limited 1 is not between 0 and 0",
+    );
+    refused(
+        &ran_edited(agree(), |r| {
+            r.compared = 63;
+            r.functions[0].compared = 63;
+            r.skipped_solc_resource_limit = 1;
+        }),
+        "solc_resource_limited 0 is not between 1 and 1",
+    );
+}
+
+/// Each function is listed once, and one the generator builds no calls of has none.
+#[test]
+fn functions_hold_together() {
+    let agree = || examples::example(Kind::SourceDifferential);
+    refused(
+        &ran_edited(agree(), |r| r.functions[0].uncovered = Some("a mapping".into())),
+        "uncovered function echo(bool,uint256) has 64 calls",
+    );
+    refused(
+        &ran_edited(agree(), |r| {
+            let mut f = r.functions[0].clone();
+            f.calls = 0;
+            f.compared = 0;
+            r.functions.push(f);
+            r.incomplete_functions = vec!["echo(bool,uint256)".into()];
+            r.verdict = Verdict::Incomplete;
+        }),
+        "function echo(bool,uint256) is listed twice",
+    );
+}
+
+/// A diverging call's kinds are what its legs show, and it is a compared call of a function.
+#[test]
+fn diverging_calls_show_their_kinds() {
+    let edited = |edit: fn(&mut Report)| {
+        ran_edited(examples::example(Kind::SourceDifferential), |r| {
+            with_diverging_call(r);
+            edit(r);
+        })
+    };
+    refused(
+        &edited(|r| r.divergences[0].kinds = vec![DivergenceKind::SolcVsSolar]),
+        "divergence 0's kinds [SolcVsSolar] are not what its legs show",
+    );
+    refused(
+        &edited(|r| r.divergences[0].solar = r.divergences[0].solc.clone()),
+        "are not what its legs show",
+    );
+    refused(&edited(|r| r.divergences[0].kinds.clear()), "are not what its legs show");
+    refused(
+        &edited(|r| r.divergences[0].solar = "resource limit (out of gas)".into()),
+        "divergence 0: solar's leg stopped on a resource limit",
+    );
+    refused(
+        &edited(|r| r.divergences[0].function = "nope()".into()),
+        "calls nope(), which is no function",
+    );
+    refused(&edited(|r| r.divergences[0].index = 64), "divergence 0's index 64 is not");
+    refused(
+        &edited(|r| {
+            let again = r.divergences[0].clone();
+            r.divergences.push(again);
+        }),
+        "divergence 1's index 3 is not",
+    );
+    refused(
+        &edited(|r| {
+            r.functions[0].compared = 0;
+            r.compared = 0;
+            r.skipped_resource_limit = 64;
+            r.incomplete_functions = vec!["echo(bool,uint256)".into()];
+        }),
+        "function echo(bool,uint256) has 1 diverging calls but 0 compared",
+    );
 }
