@@ -13,10 +13,9 @@ use revm::{
 };
 use std::collections::BTreeMap;
 
-/// The account that sends every call (Statement.lean's `callerAddress`).
-pub const CALLER: u64 = 0x2000;
-/// The account the contract runs at (Statement.lean's `selfAddress`).
-pub const SELF: u64 = 0x1000;
+/// The account that sends every call (Statement.lean's `callerAddress`) and the account the
+/// contract runs at (`selfAddress`).
+pub(crate) use crate::generator::{CALLER, SELF};
 /// The gas the message carries (Statement.lean's `gasLimit`), plus room for the transaction's
 /// intrinsic cost, which a message call does not pay.
 pub const GAS: u64 = 10_000_000 + 1_000_000;

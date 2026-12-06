@@ -41,7 +41,10 @@ and one dirty word per parameter. Each of these runs from four storages: the con
 values, random words and values near 2^256 at the constructor's slots and slots 0 to 3. Each
 function also gets one call with value 1, and payable functions get one with value 1000. Random
 sequences then carry solc's storage from call to call. Everything is seeded (`--seed`) and
-reproducible.
+reproducible: the number of random argument lists (6) and of sequences (4) is fixed, so a report's
+seed fixes every call, and the report's reader in `crates/certify-schema` regenerates them with
+the same generator (`crates/certify-schema/src/differential/generator.rs`, which this crate
+includes).
 
 Comparison rules:
 - A call on which solar's bytes stop on a resource limit (out of gas, 1024 stack items or 1024 call

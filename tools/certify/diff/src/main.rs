@@ -18,6 +18,10 @@ mod abi;
 mod compile;
 mod evm;
 mod frontend;
+// The generator and Lean's records, shared with the report's reader.
+#[allow(dead_code)]
+#[path = "../../../../crates/certify-schema/src/differential/generator.rs"]
+mod generator;
 mod lean;
 mod obs;
 mod report;
@@ -48,8 +52,6 @@ struct Opts {
     solar_options: Vec<String>,
     solar_runtime: Option<String>,
     seed: u64,
-    random: usize,
-    sequences: usize,
     fuel: u64,
     lean_mem_mb: u64,
     lean_timeout: u64,
@@ -62,7 +64,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: solar-certify-diff check --source F.sol --contract C --lean-dir DIR --solc SOLC --solar SOLAR \\
            [--lake LAKE] [--solc-sha256 HEX] [--solar-option OPT]... [--solar-runtime HEX] [--lean-source F.sol]
-           [--seed N] [--random N] [--sequences N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
+           [--seed N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
            [--solc-via-ir] [--work DIR] [--out REPORT.json]
        solar-certify-diff corpus --list LIST.tsv --out-dir DIR --jobs N (same options; LIST rows: id, source, contract)"
     );
@@ -82,8 +84,6 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
         solar_options: vec![],
         solar_runtime: None,
         seed: 1,
-        random: 6,
-        sequences: 4,
         fuel: 100_000,
         lean_mem_mb: 16384,
         lean_timeout: 1800,
@@ -107,8 +107,11 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
             "--solar-option" => o.solar_options.push(v()),
             "--solar-runtime" => o.solar_runtime = Some(v()),
             "--seed" => o.seed = v().parse().unwrap_or_else(|_| usage()),
-            "--random" => o.random = v().parse().unwrap_or_else(|_| usage()),
-            "--sequences" => o.sequences = v().parse().unwrap_or_else(|_| usage()),
+            // Fixed, so a report's seed fixes every call it makes and its reader regenerates them.
+            "--random" | "--sequences" => {
+                eprintln!("{a} is fixed: every check makes the generator's calls from its seed");
+                std::process::exit(2)
+            }
             "--fuel" => o.fuel = v().parse().unwrap_or_else(|_| usage()),
             "--lean-mem-mb" => o.lean_mem_mb = v().parse().unwrap_or_else(|_| usage()),
             "--lean-timeout" => o.lean_timeout = v().parse().unwrap_or_else(|_| usage()),
@@ -448,14 +451,8 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     // argument lists. The statement's source side constructs with no arguments and then takes the
     // call's storage, which covers every slot the deployment writes, so each deployment's storage
     // is a starting storage of valid calls.
-    let mut rng = abi::Rng(o.seed);
-    let ctor_args: Vec<Vec<abi::Arg>> = if ctor.is_empty() {
-        vec![vec![]]
-    } else {
-        let mut l = abi::arg_lists(&ctor, 1, &mut rng);
-        l.truncate(3);
-        l
-    };
+    let mut rng = generator::Rng(o.seed);
+    let ctor_args = generator::trials(&ctor, &mut rng);
     let mut deployments = vec![];
     for args in &ctor_args {
         let mut init = solc.bin.clone();
@@ -492,76 +489,52 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
     };
+    // Every call, as the generator plans them from the seed: the single calls, then the
+    // sequences, each carrying the storage solc's bytecode left after each call it returned from.
+    let ws: Vec<Option<Vec<U256>>> =
+        deployed.iter().map(|d| ws_of(&d.0)).collect::<Result<_, _>>()?;
+    let storages: Vec<&std::collections::BTreeMap<U256, U256>> =
+        deployed.iter().map(|d| &d.1.storage).collect();
+    let functions: Vec<(Option<&[abi::Param]>, bool)> =
+        fns.iter().map(|f| (f.params.as_deref().ok(), f.payable)).collect();
+    let schedule = generator::schedule(&functions, &storages, &mut rng);
     let mut calls: Vec<(String, Call, Option<Vec<U256>>)> = vec![];
-    let usable: Vec<(&abi::Function, Vec<abi::Param>)> =
-        fns.iter().filter_map(|f| f.params.clone().ok().map(|p| (f, p))).collect();
-    let mut starts: Vec<(Vec<(U256, U256)>, Option<Vec<U256>>)> = vec![];
-    for d in &deployed {
-        let ws = ws_of(&d.0)?;
-        let s0 = storage_pairs(&d.1.storage);
-        let mut slots: Vec<U256> = d.1.storage.keys().cloned().collect();
-        for k in 0..4u64 {
-            if !slots.contains(&U256::from(k)) {
-                slots.push(U256::from(k));
-            }
-        }
-        let s_small: Vec<(U256, U256)> =
-            slots.iter().map(|k| (*k, U256::from(rng.below(1000)))).collect();
-        let s_wide: Vec<(U256, U256)> = slots.iter().map(|k| (*k, rng.word())).collect();
-        let s_high: Vec<(U256, U256)> =
-            slots.iter().map(|k| (*k, U256::MAX - U256::from(rng.below(4)))).collect();
-        starts.push((s0.clone(), ws.clone()));
-        for f in &fns {
-            let Ok(params) = &f.params else { continue };
-            let lists = abi::arg_lists(params, o.random, &mut rng);
-            for a in &lists {
-                for s in [&s0, &s_small, &s_wide, &s_high] {
-                    calls.push((f.signature.clone(), abi::call(f, a, U256::ZERO, s), ws.clone()));
-                }
-            }
-            calls.push((
-                f.signature.clone(),
-                abi::call(f, &lists[0], U256::from(1), &s0),
-                ws.clone(),
-            ));
-            if f.payable {
-                calls.push((
-                    f.signature.clone(),
-                    abi::call(f, &lists[0], U256::from(1000), &s_small),
-                    ws.clone(),
-                ));
-            }
-        }
+    for p in &schedule.calls[..schedule.singles] {
+        let f = &fns[p.function];
+        let generator::Start::Given(s) = &p.start else {
+            unreachable!("a single call starts from given storage")
+        };
+        calls.push((
+            f.signature.clone(),
+            abi::call(f, &p.args, p.value, s),
+            ws[p.deployment].clone(),
+        ));
     }
     let mut legs_solc: Vec<Outcome> = vec![];
     for (_, c, _) in &calls {
         legs_solc.push(evm::run(&solc_runtime, c)?);
     }
-    for n in 0..o.sequences {
-        if usable.is_empty() {
-            break;
+    let mut st = vec![];
+    for p in &schedule.calls[schedule.singles..] {
+        let f = &fns[p.function];
+        let s0 = storage_pairs(storages[p.deployment]);
+        if p.start == generator::Start::Sequence(0) {
+            st = s0.clone();
         }
-        let (s0, ws) = &starts[n % starts.len()];
-        let mut st = s0.clone();
-        for _ in 0..6 {
-            let (f, params) = &usable[rng.below(usable.len() as u64) as usize];
-            let lists = abi::arg_lists(params, 2, &mut rng);
-            let a = &lists[rng.below(lists.len() as u64) as usize];
-            let c = abi::call(f, a, U256::ZERO, &st);
-            let r = evm::run(&solc_runtime, &c)?;
-            if let Outcome::Done(ob) = &r {
-                if ob.success {
-                    st = storage_pairs(&ob.storage);
-                    for (k, _) in s0 {
-                        if !ob.storage.contains_key(k) {
-                            st.push((*k, U256::ZERO));
-                        }
-                    }
+        let c = abi::call(f, &p.args, p.value, &st);
+        let r = evm::run(&solc_runtime, &c)?;
+        if let Outcome::Done(ob) = &r
+            && ob.success
+        {
+            st = storage_pairs(&ob.storage);
+            for (k, _) in &s0 {
+                if !ob.storage.contains_key(k) {
+                    st.push((*k, U256::ZERO));
                 }
             }
-            calls.push((format!("{} (sequence)", f.signature), c, ws.clone()));
-            legs_solc.push(r);
         }
+        calls.push((format!("{} (sequence)", f.signature), c, ws[p.deployment].clone()));
+        legs_solc.push(r);
     }
     let mut legs_solar = vec![];
     for (_, c, _) in &calls {
@@ -576,7 +549,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let only: Vec<Call> = sent.iter().map(|&i| calls[i].1.clone()).collect();
     // Each list of constructor words once: Lean prints one deployment per list asked for.
     let mut ctor_words: Vec<Vec<U256>> = vec![];
-    for w in starts.iter().filter_map(|(_, w)| w.clone()) {
+    for w in ws.iter().flatten().cloned() {
         if !ctor_words.contains(&w) {
             ctor_words.push(w);
         }
@@ -671,7 +644,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         let sc = if ctor.is_empty() {
             deploy_solidcore.clone()
         } else {
-            let key = ws_of(args).ok().flatten().map(|w| lean::ctor_key(&w));
+            let key = ws_of(args).ok().flatten().map(|w| generator::ctor_key(&w));
             match key.and_then(|k| lrun.deploy_args.get(&k).cloned()) {
                 Some(lean::Deploy::Returned(m)) => Some(m),
                 _ => None,

@@ -313,8 +313,9 @@ fn deployment_runs_show_their_divergences() {
 }
 
 /// What Lean's log shows of SolidCore's constructions is the report's: an agreeing report whose
-/// log says the construction failed (`DEPLOY failed`) is refused, as is one whose log constructs
-/// on other words, or keeps a construction on words solc's deployment reverted on.
+/// log says the construction failed (`DEPLOY failed`) is refused, as is one whose log the
+/// harness's reader refuses (a construction missing, or on other words), or whose construction
+/// on a run's words no longer gives that run's recorded kinds.
 #[test]
 fn deployments_are_what_lean_shows() {
     let agree = || examples::example(Kind::SourceDifferential);
@@ -331,13 +332,13 @@ fn deployments_are_what_lean_shows() {
     let diverge = examples::diverging_differential;
     refused(
         &ran_edited(diverge(), |r| r.lean.log = without_lines(&r.lean.log, "DEPLOYW 2,0 ")),
-        "Lean's log constructs with words",
+        "is not Lean's records as the harness reads them",
     );
     refused(
         &ran_edited(diverge(), |r| {
             r.lean.log = r.lean.log.replacen("DEPLOYW 2,0 ", "DEPLOYW 3,0 ", 1)
         }),
-        "Lean's log constructs with words",
+        "is not Lean's records as the harness reads them",
     );
     refused(
         &ran_edited(diverge(), |r| {
@@ -502,13 +503,12 @@ fn reverted_deployments_agree() {
 }
 
 /// The deployments are the generator's: one with `0x` for a constructor without arguments, else
-/// three distinct lists of the same number of words, the first all zero and the second the first
-/// parameter's first nonzero edge value with the rest zero.
+/// the three lists the generator makes from the seed for some constructor of their words.
 #[test]
 fn deployments_are_the_generators() {
     let agree = || examples::example(Kind::SourceDifferential);
     let diverge = examples::diverging_differential;
-    let lists = "are not 3 distinct lists of the same words";
+    let lists = "are not the trials the generator makes from seed 1";
     refused(
         &ran_edited(agree(), |r| {
             let run = r.deployment.runs[0].clone();
@@ -537,7 +537,7 @@ fn deployments_are_the_generators() {
             lists,
         );
     }
-    // The second list nonzero beyond its first word, or not a first edge value.
+    // The second list nonzero beyond its first word, or no parameter's value.
     for second in [format!("0x{:064x}{:064x}", 1, 1), format!("0x{:064x}{:064x}", 2, 0)] {
         refused(&ran_edited(diverge(), |r| r.deployment.runs[1].args = second), lists);
     }
@@ -575,54 +575,43 @@ fn deployment_storage_is_rendered_as_written() {
     }
 }
 
-/// A function the generator covers has at least five calls per deployment solc returned on.
+/// Each function has the calls the generator makes of it from the seed.
 #[test]
-fn covered_functions_have_their_calls() {
+fn functions_have_the_generators_calls() {
     refused(
         &ran_edited(examples::example(Kind::SourceDifferential), |r| {
             (r.calls, r.compared) = (57, 57);
             (r.functions[0].calls, r.functions[0].compared) = (4, 4);
         }),
-        "function get() has 4 calls, below 5 for each of 1 deployments",
+        "function get() has 4 calls, where the generator makes 5 single calls",
     );
     refused(
         &ran_edited(examples::diverging_differential(), |r| {
             (r.calls, r.compared) = (58, 58);
             (r.functions[0].calls, r.functions[0].compared) = (14, 14);
         }),
-        "function a() has 14 calls, below 5 for each of 3 deployments",
+        "function a() has 14 calls, where the generator makes 15 single calls",
     );
 }
 
-/// A diverging call is a call the generator makes of its function: its selector and whole
-/// words, a value of 0, 1 or 1000 (0 in a sequence), and each storage slot once.
+/// A diverging call is the call the generator makes at its index: its call data, value and
+/// starting storage, each storage slot once.
 #[test]
-fn diverging_calls_are_calls_of_their_function() {
-    refused(
-        &diverging_edited(|r| r.divergences[0].call.calldata = calldata("inc(int256)", 1)),
-        "does not start with its selector",
-    );
-    refused(
-        &diverging_edited(|r| r.divergences[0].call.calldata.push_str("00")),
-        "is not a selector and words",
-    );
-    refused(
-        &diverging_edited(|r| r.divergences[0].call.calldata = "0x".into()),
-        "call data of 0 bytes is not a selector and words",
-    );
-    refused(
-        &diverging_edited(|r| r.divergences[0].call.calldata.make_ascii_uppercase()),
-        "is not 0x and lowercase hex",
-    );
-    refused(
-        &diverging_edited(|r| r.divergences[0].call.value = "2".into()),
-        "value \"2\" is not one of",
-    );
-    refused(&diverging_edited(|r| r.divergences[0].call.value = "0x1".into()), "is not one of");
-    refused(
-        &diverging_edited(|r| r.divergences[29].call.value = "1".into()),
-        r#"value "1" is not one of ["0"]"#,
-    );
+fn diverging_calls_are_the_generators() {
+    let generated = "the generator makes at";
+    for edit in [
+        (|r: &mut Report| r.divergences[0].call.calldata = calldata("inc(int256)", 1))
+            as fn(&mut Report),
+        |r| r.divergences[0].call.calldata.push_str("00"),
+        |r| r.divergences[0].call.calldata = "0x".into(),
+        |r| r.divergences[0].call.calldata.make_ascii_uppercase(),
+        |r| r.divergences[0].call.value = "2".into(),
+        |r| r.divergences[0].call.value = "1".into(),
+        |r| r.divergences[29].call.value = "1".into(),
+        |r| r.divergences[0].call.storage = vec!["0:1".into()],
+    ] {
+        refused(&diverging_edited(edit), generated);
+    }
     refused(
         &diverging_edited(|r| r.divergences[0].call.storage = vec!["0:1".into(), "0:2".into()]),
         "storage slot 0 is set twice",
@@ -680,8 +669,11 @@ fn diverging_call_legs_are_rendered_as_written() {
     // topics, and solc stopped on a resource limit.
     for edit in [
         (|r: &mut Report| {
-            r.divergences[0].call.storage = vec!["0:5".into(), "1:0".into()];
-            r.divergences[0].solar = "failed out=0x logs=[] storage={0:5}".into();
+            let d = r.divergences.iter_mut().find(|d| d.call.storage.len() > 1).unwrap();
+            let kept: Vec<&str> =
+                d.call.storage.iter().filter(|e| !e.ends_with(":0")).map(String::as_str).collect();
+            d.solar = format!("failed out=0x logs=[] storage={{{}}}", kept.join(","));
+            d.kinds = d.shown_kinds(true);
         }) as fn(&mut Report),
         |r| r.divergences[0].solar = "returned out=0x02 logs=[1,2,3,4/ff] storage={}".into(),
         |r| {
@@ -694,17 +686,17 @@ fn diverging_call_legs_are_rendered_as_written() {
     }
 }
 
-/// Single calls come before sequences: a sequence call among the first five calls per deployment
-/// and covered function, or a single call after a sequence call, is refused.
+/// Single calls come before sequences: a sequence call among the single calls, or a single call
+/// among the sequences, is not the call the generator makes there.
 #[test]
 fn sequences_follow_single_calls() {
     refused(
         &diverging_edited(|r| r.divergences[0].function.push_str(" (sequence)")),
-        "divergence 0 is a sequence call at 9, among the first",
+        "divergence 0 is the call inc(uint256) (sequence)",
     );
     refused(
         &diverging_edited(|r| r.divergences[30].function = "inc(uint256)".into()),
-        "divergence 30 is a single call after a sequence call",
+        "divergence 30 is the call inc(uint256) CallDoc",
     );
 }
 
@@ -760,7 +752,7 @@ fn a_dropped_constructor_deployment_is_refused() {
         r.deployment.divergences.clear();
         r.verdict = Verdict::Agree;
     });
-    refused(&dropped, "are not 3 distinct lists of the same words");
+    refused(&dropped, "are not the trials the generator makes from seed 1");
     // With Lean's record of it dropped too.
     let dropped = ran_edited(harness("ctor_second_diverge"), |r| {
         r.deployment.runs.remove(1);
@@ -768,7 +760,7 @@ fn a_dropped_constructor_deployment_is_refused() {
         r.lean.log = without_lines(&r.lean.log, "DEPLOYW 1,0 ");
         r.verdict = Verdict::Agree;
     });
-    refused(&dropped, "are not 3 distinct lists of the same words");
+    refused(&dropped, "are not the trials the generator makes from seed 1");
 }
 
 /// The harness's agreeing report with only its Lean log changed to a failed construction is
@@ -777,4 +769,52 @@ fn a_dropped_constructor_deployment_is_refused() {
 fn a_contradicting_lean_deployment_is_refused() {
     let failed = ran_edited(harness("agree"), |r| r.lean.log = "DEPLOY failed\nEND".into());
     refused(&failed, "is not the one Lean's log shows");
+}
+
+/// The harness's report of a constructor check whose second trial diverges, with that trial made
+/// an agreeing `(0x2000, 0)` (its Lean record and the summary to match) and `(2, 0)` still third,
+/// is refused: `0x2000` second is an `address` parameter's, whose third value is `0x1000`.
+#[test]
+fn an_address_trial_is_followed_by_the_callee() {
+    let swapped = ran_edited(harness("ctor_second_diverge"), |r| {
+        let run = &mut r.deployment.runs[1];
+        run.args = format!("0x{:064x}{:064x}", 0x2000, 0);
+        let st = vec!["0:2000".to_string(), "1:2000".to_string()];
+        (run.solc, run.solar) = (Deployed::Storage(st.clone()), Deployed::Storage(st));
+        run.divergences.clear();
+        r.deployment.divergences.clear();
+        r.lean.log = r.lean.log.replacen(
+            "DEPLOYW 1,0 returned st=0:1,1:2",
+            "DEPLOYW 2000,0 returned st=0:2000,1:2000",
+            1,
+        );
+        r.verdict = Verdict::Agree;
+    });
+    refused(&swapped, "are not the trials the generator makes from seed 1");
+}
+
+/// The harness's report of a constructor check with only its first Lean record changed to
+/// `DEPLOYW 0,0 none` is refused: its call 0 on that deployment shows a SolidCore result, which
+/// the statement's source side does not give after a construction that gave none.
+#[test]
+fn a_failed_construction_gives_no_result() {
+    let none = ran_edited(harness("ctor_deploy_diverge"), |r| {
+        let line = r.lean.log.lines().find(|l| l.starts_with("DEPLOYW 0,0 ")).unwrap().to_string();
+        r.lean.log = r.lean.log.replacen(&line, "DEPLOYW 0,0 none", 1);
+    });
+    refused(&none, "divergence 0's SolidCore leg");
+}
+
+/// The harness's agreeing report of a constructor check with one more generated call, counted as
+/// stopped on solar's resource limit, is refused: three deployments make each function's single
+/// calls a multiple of three, and a resource stop changes what was compared, not what was
+/// generated.
+#[test]
+fn a_resource_stop_adds_no_call() {
+    let more = ran_edited(harness("ctor_agree"), |r| {
+        r.calls += 1;
+        r.functions[0].calls += 1;
+        r.skipped_resource_limit += 1;
+    });
+    refused(&more, "function a() has 26 calls, where the generator makes 15 single calls");
 }

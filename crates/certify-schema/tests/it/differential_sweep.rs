@@ -1,6 +1,7 @@
-//! Every single-field edit, and every dropped or repeated row, of the reports the differential
-//! harness wrote is refused by the reader, or read with the verdict the harness would have drawn
-//! from what it then shows and explained by what the report cannot hold.
+//! Single-field edits, and dropped or repeated rows, of the reports the differential harness
+//! wrote: every edit of what the generator determines is refused, and no edit is read with a
+//! verdict other than the one its rows show. Edits of what the report cannot show (digests,
+//! names, measured resources, an agreeing call left out) are read; reading them claims nothing.
 
 use super::{envelope, read};
 use serde_json::Value;
@@ -40,47 +41,20 @@ const VARIANTS: &[&str] = &[
     "solidcore-runtime-vs-solidcore",
 ];
 
-/// What an accepted edit may touch, and why the reader cannot tell it from the harness's own
-/// report: the path, the edit (any when empty, else those it starts) and why. A path is its keys
-/// joined by `.`, each array index written `[]`; a pattern ending in `.` covers the paths
-/// under it.
-const EXPLAINED: &[(&str, &str, &str)] = &[
-    ("source_sha256", "", "a digest of the source, which the report does not hold"),
-    ("solc_sha256", "", "a digest of the solc binary, which the report does not hold"),
-    ("solar_runtime_sha256", "", "a digest of solar's runtime, which the report does not hold"),
-    ("solar_runtime_overridden", "", "how the runtime was given, which no leg shows"),
-    ("solar_deployed_runtime_matches", "", "solar's deployed code, which the report does not hold"),
-    ("seed", "", "the generator's seed, which no row shows"),
-    ("fuel", "", "SolidCore's fuel, which no row shows"),
-    ("solc_pipeline", "", "the solc pipeline, which no row shows"),
-    ("contract", "", "a name, which the reader does not hold to a source"),
-    ("source", "", "a name, which the reader does not hold to a source"),
-    ("solidcore_source", "", "a name, which the reader does not hold to a source"),
-    ("error", "", "a stopped check's message, which is free text"),
-    ("lean.secs", "", "the Lean leg's measured resources"),
-    ("lean.peak_rss_kb", "", "the Lean leg's measured resources"),
-    ("lean.memory_cap_mb", "", "the Lean leg's limits, which no row shows"),
-    ("lean.timeout_secs", "", "the Lean leg's limits, which no row shows"),
-    ("functions", "drop row", "a function, which the reader does not hold to the source"),
-    ("functions[]", "", "a function, which the reader does not hold to the source"),
-    ("functions[].signature", "", "a function, which the reader does not hold to the source"),
-    ("functions[].uncovered", "", "why a function has no calls, which is free text"),
-    ("functions[].calls", "+1", "a call stopped on solar's resource limit, which no row shows"),
-    ("functions[].compared", "-1", "a call stopped on solar's resource limit, which no row shows"),
-    ("functions[].compared", "0", "calls stopped on solar's resource limit, which no row shows"),
-    ("divergences", "drop row", "a diverging call: the report does not list agreeing calls"),
-    ("divergences[].call.", "", "a call's words and value, which no Lean line repeats"),
-    ("divergences[].solc", "", "an EVM leg's result on a call, which no other field repeats"),
-    ("divergences[].solar", "", "an EVM leg's result on a call, which no other field repeats"),
-    ("divergences[].solidcore", "", "SolidCore's result on a call: the log drops its R lines"),
-    (
-        "divergences[].solidcore_runtime",
-        "",
-        "SolidCore's result on a call: the log drops its R lines",
-    ),
-    ("divergences[].index", "", "a call's index among calls the report does not list"),
-    ("deployment.runs[].solar", "", "solar's deployment, which no Lean line shows"),
+/// The fields the generator determines from the seed, the functions' signatures and the
+/// deployments, and Lean's records: a path is its keys joined by `.`, each array index written
+/// `[]`, and a pattern ending in `.` covers the paths under it.
+const GENERATED: &[&str] = &[
+    "calls",
+    "functions[].calls",
+    "deployment.runs[].args",
+    "divergences[].index",
+    "divergences[].function",
+    "divergences[].call.",
 ];
+
+/// The calls of the sequences after the single calls (`SEQUENCES` × `SEQUENCE_CALLS`).
+const SEQUENCE_CALLS: u64 = 4 * 6;
 
 /// A mutant: the path its edit touches, the edit, and the report it leaves.
 #[derive(Clone)]
@@ -288,29 +262,62 @@ fn log_head(v: &Value) -> Option<Vec<String>> {
     Some(lines[..=end].to_vec())
 }
 
-/// Why an accepted mutant of `original` is one the reader cannot tell from it, if it is.
-fn explained(original: &Value, m: &Mutant) -> Option<&'static str> {
+/// Whether mutant `m` of `original` (`rederived` or as written) edits what the generator
+/// determines, so must be refused. Three edits it cannot tell, each resting on what the report
+/// does not hold: the starting storage of a sequence call after the sequence's first, which
+/// carries solc's results on earlier calls, so also a diverging call moved onto such a call of
+/// the same function and arguments; and one more call of a function per deployment, which a
+/// payable function makes (the report does not say which are), once the summary is re-derived to
+/// count it as stopped on solar's resource limit.
+fn generated(original: &Value, m: &Mutant, rederived: bool) -> bool {
     let shape = shape(&m.path);
     if shape == "lean.log" {
-        let same = log_head(original) == log_head(&m.value);
-        return same.then_some("Lean's log after its END line: warnings and stderr text");
+        return log_head(original) != log_head(&m.value);
     }
-    EXPLAINED.iter().find_map(|&(pattern, edit, why)| {
-        let hit = match pattern.strip_suffix('.') {
-            Some(prefix) => shape.starts_with(pattern) && shape.len() > prefix.len(),
-            None => shape == pattern,
+    let hit = GENERATED.iter().any(|pattern| match pattern.strip_suffix('.') {
+        Some(prefix) => shape.starts_with(pattern) && shape.len() > prefix.len(),
+        None => shape == *pattern,
+    });
+    if !hit {
+        return false;
+    }
+    let carried = |v: &Value, row: &str| {
+        let mut v = v.clone();
+        let d = at(&mut v, row).clone();
+        let first_sequence_call = original_calls(original) - SEQUENCE_CALLS;
+        let (Some(index), Some(function)) = (d["index"].as_u64(), d["function"].as_str()) else {
+            return None;
         };
-        (hit && m.edit.starts_with(edit)).then_some(why)
-    })
+        let step = index.checked_sub(first_sequence_call).map(|n| (n / 6, n % 6));
+        function.ends_with(" (sequence)").then_some(step).flatten().filter(|(_, step)| *step > 0)
+    };
+    if shape.starts_with("divergences[].call.storage") {
+        let row = &m.path[..m.path.find("].call").unwrap() + 1];
+        if carried(original, row).is_some() {
+            return false;
+        }
+    }
+    if shape == "divergences[].index" && carried(&m.value, &m.path[..m.path.len() - 6]).is_some() {
+        return false;
+    }
+    let deployed = m.value["deployment"]["runs"]
+        .as_array()
+        .map_or(0, |runs| runs.iter().filter(|r| r["solc"].is_array()).count());
+    !(rederived && shape == "functions[].calls" && m.edit == "+1" && deployed == 1)
+}
+
+/// The calls the report counts.
+fn original_calls(v: &Value) -> u64 {
+    v["calls"].as_u64().unwrap_or(0)
 }
 
 /// Every edit of every report the harness wrote, as written and with its summary re-derived to
-/// match, is refused or explained, and every accepted one carries the verdict its rows show.
+/// match, of what the generator determines is refused, and none is read with a verdict other
+/// than the one its rows show.
 #[test]
-fn harness_report_mutants_are_refused_or_explained() {
+fn harness_report_mutants_of_generated_fields_are_refused() {
     let mut counts: BTreeMap<(&str, &str), [usize; 3]> = BTreeMap::new();
-    let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut unexplained = vec![];
+    let mut accepted_generated = vec![];
     for &name in REPORTS {
         let original = report(name);
         decode(&original).unwrap_or_else(|e| panic!("{name}: the harness's report: {e}"));
@@ -323,34 +330,38 @@ fn harness_report_mutants_are_refused_or_explained() {
                 if value == original || (mode == "rederived" && value == m.value) {
                     continue;
                 }
+                let must_refuse = generated(
+                    &original,
+                    &Mutant { value: value.clone(), ..m.clone() },
+                    mode == "rederived",
+                );
                 let count = counts.entry((name, mode)).or_default();
                 let Ok(read) = decode(&value) else {
                     count[0] += 1;
                     continue;
                 };
                 count[1] += 1;
+                if must_refuse {
+                    count[2] += 1;
+                    accepted_generated.push(format!("{name} {mode}: {} {}", m.path, m.edit));
+                }
                 // An accepted report carries the verdict the harness would draw from its rows.
                 if let SourceDifferential::Ran(r) = &read {
                     let derived = rederive(&value).unwrap();
                     let verdict = serde_json::to_value(r.verdict).unwrap();
                     assert_eq!(verdict, derived["verdict"], "{name} {mode}: {} {}", m.path, m.edit);
                 }
-                let Some(why) = explained(&original, &Mutant { value, ..m.clone() }) else {
-                    unexplained.push(format!("{name} {mode}: {} {}", m.path, m.edit));
-                    continue;
-                };
-                count[2] += 1;
-                *classes.entry(why).or_default() += 1;
             }
         }
     }
     let total = counts.values().fold([0; 3], |t, c| [t[0] + c[0], t[1] + c[1], t[2] + c[2]]);
-    for ((name, mode), [refused, accepted, explained]) in &counts {
-        println!("{name} {mode}: {refused} refused, {accepted} accepted, {explained} explained");
+    for ((name, mode), [refused, read, generated]) in &counts {
+        println!("{name} {mode}: {refused} refused, {read} read ({generated} of generated fields)");
     }
-    println!("all: {} refused, {} accepted, {} explained", total[0], total[1], total[2]);
-    for (why, n) in &classes {
-        println!("{n:6} {why}");
-    }
-    assert!(unexplained.is_empty(), "accepted and unexplained:\n{}", unexplained.join("\n"));
+    println!("all: {} refused, {} read ({} of generated fields)", total[0], total[1], total[2]);
+    assert!(
+        accepted_generated.is_empty(),
+        "edits of generated fields read:\n{}",
+        accepted_generated.join("\n")
+    );
 }

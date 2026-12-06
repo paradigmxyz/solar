@@ -61,3 +61,11 @@ storage in inline assembly, which the front end refuses.
 | stopped_incomplete.json | 3 | incomplete | the front end refuses inline assembly, so nothing runs | af20c9b6a010a79059ae4cdd04b6a7f14f67f2972cb4e799a432190ef052ca92 |
 
 The paths in the reports are those of the machine that ran the harness.
+
+## Rerun with the shared generator
+
+The harness that includes its generator from this crate
+(`src/differential/generator.rs`, with 6 random argument lists and 4 sequences fixed) ran the
+same script on another machine, with the same solc, solar and solidity-lean 0751c3cc. Every
+report it wrote is the one here, field for field, except what each run measures: the Lean leg's
+wall time and peak memory, and its log's standard-error lines after `END`.

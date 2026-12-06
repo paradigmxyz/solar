@@ -86,14 +86,6 @@ pub fn word_hex(w: &U256) -> String {
     format!("{w:x}")
 }
 
-/// Parses a word from hex without a prefix.
-pub fn parse_word(s: &str) -> Result<U256, String> {
-    if s.is_empty() {
-        return Ok(U256::ZERO);
-    }
-    U256::from_str_radix(s, 16).map_err(|e| format!("bad word {s:?}: {e}"))
-}
-
 impl Obs {
     /// A one-line rendering for reports.
     pub fn render(&self) -> String {

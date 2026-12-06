@@ -23,31 +23,18 @@
 //! would have covered ([`Stopped::validate`]). The harness's own report keeps one verdict type
 //! for both shapes.
 
-use alloy_primitives::{U256, keccak256};
+use alloy_primitives::{U256, hex, keccak256};
+use generator::{Deploy, Param, Rng, Scalar, Start};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod generator;
 
 /// How the harness renders a SolidCore leg that gave no result.
 pub const NO_RESULT: &str = "no result (SolidCore's Source.run is none)";
 
 /// How the harness's rendering of a leg stopped on a resource limit starts.
 pub const RESOURCE_LIMIT: &str = "resource limit (";
-
-/// The deployments a check makes of a constructor with parameters: the generator's first three
-/// argument lists. It always has three: all zero, the first parameter's first nonzero edge value,
-/// then another value, a random list or a dirty word (`abi.rs` `arg_lists`).
-const CONSTRUCTOR_DEPLOYMENTS: usize = 3;
-
-/// The caller's address, the first nonzero edge value of an `address` parameter (`evm.rs`).
-const CALLER: u64 = 0x2000;
-
-/// The fewest calls a check makes of a function the generator covers per deployment solc
-/// returned on: each argument list (at least the all-zero one) on four starting storages, and
-/// the first once more with value 1.
-const MIN_CALLS: u64 = 5;
-
-/// The values a single call sends, as the report renders them: 0, 1 and 1000.
-const CALL_VALUES: [&str; 3] = ["0", "1", "3e8"];
 
 /// The EVM halts the harness counts as resource limits (`evm.rs` `run`).
 const RESOURCE_HALTS: [&str; 3] = ["OutOfGas", "StackOverflow", "CallTooDeep"];
@@ -355,56 +342,62 @@ impl Report {
 
     /// Refuses a report the harness cannot write: one whose rows are not rows the harness's runs
     /// produce, whose summary fields are not what its rows show, or whose verdict is not
-    /// [`Report::shown_verdict`]. Each check is a path or comparison of the harness
-    /// (`tools/certify/diff/src/main.rs` `check_inner` and `compare_call`, `evm.rs`, `obs.rs` and
-    /// `lean.rs`):
+    /// [`Report::shown_verdict`]. What the harness generates and reads from Lean is regenerated
+    /// and read with its own code (`generator`, which `tools/certify/diff` includes); the rest
+    /// follows its comparisons (`tools/certify/diff/src/main.rs` `check_inner` and
+    /// `compare_call`, `evm.rs`, `obs.rs` and `lean.rs`):
     ///
     /// - the SHA-256 digests (source, solc, solar's runtime): 64 lowercase hex digits; the Lean
     ///   leg's wall time not negative and its log at most 12 nonblank lines without result or
-    ///   resident-memory lines, starting with the records Lean printed: `DEPLOY`, one `DEPLOYW` per
-    ///   argument list asked for, then `END`;
-    /// - deployments: one with arguments `0x` when the constructor takes none, else three distinct
-    ///   lists of the same number of words, the first all zero and the second a first edge value in
-    ///   its first word alone (the generator's first lists); solc's deployment returned on at least
-    ///   one, since the harness stops with an error before calling anything otherwise; each storage
-    ///   (solc's, solar's and SolidCore's construction) rendered as a map without zero slots, in
-    ///   slot order;
-    /// - SolidCore's construction without arguments (status and storage) other than the log's
-    ///   `DEPLOY` record, present exactly when its status is `returned`; the log's `DEPLOYW`
-    ///   records other than one per deployment solc's returned on, in run order, when the
-    ///   constructor takes arguments, and any without;
+    ///   resident-memory lines;
+    /// - deployments: arguments other than the constructor trials the generator makes from the seed
+    ///   for some constructor of their words (one run with `0x` without constructor parameters);
+    ///   solc's deployment returned on none (the harness stops with an error then); a storage
+    ///   (solc's, solar's and SolidCore's construction) not rendered as a map without zero slots,
+    ///   in slot order;
+    /// - Lean's records, the log's lines through `END`, other than the harness's reader of them
+    ///   accepts with the constructor words of the deployments solc's returned on (none without
+    ///   constructor parameters); SolidCore's construction without arguments (status and storage)
+    ///   other than the `DEPLOY` record, with storage exactly when it returned;
     /// - a deployment run's divergences other than what it shows against SolidCore's construction
     ///   on its arguments ([`DeployRun::shown_kinds`]), and the deployment's divergences other than
     ///   its runs' in order;
     /// - functions: one listed twice, one compared on more calls than generated for it, one the
-    ///   generator builds no calls of ([`FunctionDoc::uncovered`]) with calls, and one it does
-    ///   build calls of with fewer than five per deployment solc returned on (the all-zero
-    ///   arguments on four starting storages, and once with value 1);
+    ///   generator builds no calls of with calls, and one whose `uncovered` reason is not the
+    ///   generator's for its signature;
     /// - `calls` and `compared` other than the sums of the functions', and `compared`,
     ///   `skipped_resource_limit` and `skipped_solc_resource_limit` not summing to `calls` (each
-    ///   call is exactly one of them); `incomplete_functions` other than the functions with no call
-    ///   compared;
+    ///   call is exactly one of them, so a resource stop changes what was compared, never what was
+    ///   generated); `incomplete_functions` other than the functions with no call compared;
+    /// - each function's calls other than those the generator makes of it from the seed on the
+    ///   deployments solc returned on, one more per deployment when it is payable, after the
+    ///   constructor's trials took some number of draws the constructor allows (the report shows
+    ///   neither which functions are payable nor the types of the constructor's parameters past
+    ///   those its trials vary, which only take draws);
     /// - a diverging call out of index order or past `calls`, of no listed function, more diverging
-    ///   calls of a function than it compared, a sequence call before a single call or among the
-    ///   first five per deployment and function (single calls come first);
-    /// - a diverging call that is no call of its function: call data that is not its selector and
-    ///   whole words, a value other than 0, 1 or 1000 (0 in a sequence), or a starting storage with
-    ///   a slot twice;
+    ///   calls of a function than it compared, or other than the call the generator makes at its
+    ///   index: its function, call data, value and starting storage (within a sequence, only its
+    ///   first call's storage, as the later ones carry solc's earlier results);
     /// - a diverging call's legs: solc's and solar's are EVM runs, so never without a result,
     ///   solar's never stopped on a resource limit (such a call is not compared) and solc's only on
     ///   a halt the harness counts as one; SolidCore's two never stop on a resource limit; a leg
     ///   that finished is rendered as the harness renders an observation, and one that failed kept
     ///   the call's starting storage and logged nothing; its kinds what those legs show
     ///   ([`Divergence::shown_kinds`]);
+    /// - a SolidCore result on a call on a deployment whose construction Lean shows gave none (the
+    ///   statement's source side constructs first, solidity-lean `Source.result?` and
+    ///   `resultFromArgs?`), and more calls on such deployments than the diverging calls and those
+    ///   skipped for solar's resource limit hold;
     /// - `solc_resource_limited` below the calls the rows show solc stopping on (the skipped ones
     ///   and the diverging calls whose solc leg stopped) or above those it could be (those plus the
     ///   calls skipped for solar's leg).
     ///
-    /// What the rows cannot show is not checked: whether the digests are those of the files, the
-    /// pipeline, the seed and fuel, which arguments and starting storages the seeded generator
-    /// chose, whether solar's deployment left the runtime (`solar_deployed_runtime_matches`,
-    /// whose runtimes the report does not hold), and the Lean leg's other resources and the
-    /// lines of its log after `END` (its standard error).
+    /// What the report cannot show is not checked: whether the digests are those of the files,
+    /// the names, the pipeline and fuel, which functions are payable beyond what their counts
+    /// say, which agreeing calls were made (only diverging ones are listed), a sequence call's
+    /// starting storage after its first, whether solar's deployment left the runtime
+    /// (`solar_deployed_runtime_matches`, whose runtimes the report does not hold), and the Lean
+    /// leg's other resources and the lines of its log after `END` (its standard error).
     pub fn validate(&self) -> Result<(), String> {
         for (name, digest) in [
             ("source_sha256", &self.source_sha256),
@@ -441,36 +434,9 @@ impl Report {
                 runs.len()
             ));
         }
-        // With constructor parameters the generator's lists start all zero, then the first
-        // parameter's first nonzero edge value with the rest zero (`abi.rs` `arg_lists` and
-        // `clean`): 1 for an integer or `bool`, the caller for an `address`, and every bit of
-        // a `bytesN`; each list once, the harness keeping the first three.
-        let first_edge = |w: U256| {
-            w == U256::from(1)
-                || w == U256::from(CALLER)
-                || (1..=32).any(|n| w == U256::MAX << (256 - 8 * n))
-        };
-        let second_is_edge = |a: &[u8]| {
-            a.len() == first.len()
-                && first_edge(U256::from_be_slice(&a[..32]))
-                && a[32..].iter().all(|b| *b == 0)
-        };
-        let distinct = args.iter().collect::<BTreeSet<_>>().len() == args.len();
-        if !runtime_route
-            && (runs.len() != CONSTRUCTOR_DEPLOYMENTS
-                || first.len() % 32 != 0
-                || first.iter().any(|b| *b != 0)
-                || !second_is_edge(&args[1])
-                || args.iter().any(|a| a.len() != first.len())
-                || !distinct)
-        {
-            return Err(format!(
-                "deployment arguments {:?} are not {CONSTRUCTOR_DEPLOYMENTS} distinct lists of the \
-                 same words, the first all zero and the second a first edge value in only its \
-                 first word",
-                runs.iter().map(|run| &run.args).collect::<Vec<_>>()
-            ));
-        }
+        // The constructor's trials: the lists the generator makes from the seed for some
+        // constructor of these words, each such constructor fixing the draws they took.
+        let draws = constructor_draws(self.seed, &args)?;
         for (i, run) in runs.iter().enumerate() {
             for (leg, deployed) in [("solc", &run.solc), ("solar", &run.solar)] {
                 if let Deployed::Storage(s) = deployed
@@ -483,9 +449,15 @@ impl Report {
                 }
             }
         }
-        let deployed =
-            runs.iter().filter(|run| matches!(run.solc, Deployed::Storage(_))).count() as u64;
-        if deployed == 0 {
+        let deployed: Vec<(usize, BTreeMap<U256, U256>)> = runs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, run)| match &run.solc {
+                Deployed::Storage(s) => storage(s.iter().map(String::as_str)).map(|m| (i, m)),
+                Deployed::Reverted(_) => None,
+            })
+            .collect();
+        if deployed.is_empty() {
             return Err("solc's deployment returned on no run, so no call was made".into());
         }
         if deployment.solidcore.is_some()
@@ -504,14 +476,19 @@ impl Report {
                  order"
             ));
         }
-        // SolidCore's constructions as Lean printed them: the one without arguments, then one
-        // per argument list solc's deployment returned on, in run order, and none without
-        // constructor parameters.
-        let (construction, with_args) = self.lean.records()?;
+        // SolidCore's constructions as Lean printed them, read by the harness's reader: the one
+        // without arguments, then one per argument list solc's deployment returned on, in run
+        // order, and none without constructor parameters.
+        let key = |i: usize| -> String {
+            generator::ctor_key(&args[i].chunks(32).map(U256::from_be_slice).collect::<Vec<_>>())
+        };
+        let keys: Vec<String> =
+            if runtime_route { vec![] } else { deployed.iter().map(|(i, _)| key(*i)).collect() };
+        let (construction, with_args) = self.lean.records(&keys)?;
         let status = match &construction {
-            LeanDeploy::Returned(_) => ConstructStatus::Returned,
-            LeanDeploy::Failed => ConstructStatus::Failed,
-            LeanDeploy::None => ConstructStatus::None,
+            Deploy::Returned(_) => ConstructStatus::Returned,
+            Deploy::Failed => ConstructStatus::Failed,
+            Deploy::NoResult => ConstructStatus::None,
         };
         let shown_storage =
             deployment.solidcore.as_ref().and_then(|s| storage(s.iter().map(String::as_str)));
@@ -522,32 +499,13 @@ impl Report {
                 deployment.solidcore_status, deployment.solidcore
             ));
         }
-        let asked: Vec<&[u8]> = if runtime_route {
-            vec![]
-        } else {
-            runs.iter()
-                .zip(&args)
-                .filter(|(run, _)| matches!(run.solc, Deployed::Storage(_)))
-                .map(|(_, a)| &a[..])
-                .collect()
+        let construction_of = |i: usize| -> &Deploy {
+            if runtime_route { &construction } else { &with_args[&key(i)] }
         };
-        let printed: Vec<Vec<U256>> = with_args.iter().map(|(w, _)| w.clone()).collect();
-        let asked_words: Vec<Vec<U256>> =
-            asked.iter().map(|a| a.chunks(32).map(U256::from_be_slice).collect()).collect();
-        if printed != asked_words {
-            return Err(format!(
-                "Lean's log constructs with words {printed:?}, not those of the deployments solc's \
-                 returned on {asked_words:?}"
-            ));
-        }
         for (i, run) in runs.iter().enumerate() {
-            let solidcore = if runtime_route {
-                construction.storage()
-            } else if matches!(run.solc, Deployed::Storage(_)) {
-                let words: Vec<U256> = args[i].chunks(32).map(U256::from_be_slice).collect();
-                with_args.iter().find(|(w, _)| *w == words).and_then(|(_, d)| d.storage())
-            } else {
-                None
+            let solidcore = match run.solc {
+                Deployed::Storage(_) => construction_of(i).storage(),
+                Deployed::Reverted(_) => None,
             };
             if !run.shown_kinds(solidcore) {
                 return Err(format!(
@@ -565,9 +523,7 @@ impl Report {
             ));
         }
 
-        // Functions, and the call counts they sum to. Each deployment solc returned on calls
-        // each function the generator covers at least five times before any sequence.
-        let floor = MIN_CALLS * deployed;
+        // Functions, and the call counts they sum to.
         let mut seen = BTreeSet::new();
         for f in &self.functions {
             if !seen.insert(f.signature.as_str()) {
@@ -581,13 +537,6 @@ impl Report {
             }
             if f.uncovered.is_some() && f.calls != 0 {
                 return Err(format!("uncovered function {} has {} calls", f.signature, f.calls));
-            }
-            if f.uncovered.is_none() && f.calls < floor {
-                return Err(format!(
-                    "function {} has {} calls, below {MIN_CALLS} for each of {deployed} \
-                     deployments",
-                    f.signature, f.calls
-                ));
             }
         }
         let sum = |count: fn(&FunctionDoc) -> u64| -> u128 {
@@ -622,12 +571,9 @@ impl Report {
             ));
         }
 
-        // Diverging calls: single calls, then sequences after every single call.
-        let covered = self.functions.iter().filter(|f| f.uncovered.is_none()).count() as u128;
-        let singles = covered * u128::from(floor);
+        // Diverging calls.
         let mut per_function = BTreeMap::<&str, u64>::new();
         let mut solc_stopped = 0u128;
-        let mut in_sequences = false;
         for (i, d) in self.divergences.iter().enumerate() {
             let after = i.checked_sub(1).map(|p| self.divergences[p].index);
             if after.is_some_and(|p| d.index <= p) || d.index >= self.calls {
@@ -638,17 +584,6 @@ impl Report {
                 ));
             }
             let sequence = d.function.strip_suffix(" (sequence)");
-            if in_sequences && sequence.is_none() {
-                return Err(format!("divergence {i} is a single call after a sequence call"));
-            }
-            if sequence.is_some() && u128::from(d.index) < singles {
-                return Err(format!(
-                    "divergence {i} is a sequence call at {}, among the first {singles} single \
-                     calls",
-                    d.index
-                ));
-            }
-            in_sequences = sequence.is_some();
             let function = sequence.unwrap_or(&d.function);
             let Some(f) = self.functions.iter().find(|f| f.signature == function) else {
                 return Err(format!("divergence {i} calls {}, which is no function", d.function));
@@ -663,7 +598,7 @@ impl Report {
             }
             let start = d
                 .call
-                .starting_storage(function, sequence.is_some())
+                .starting_storage()
                 .map_err(|e| format!("divergence {i}'s call is no call of {function}: {e}"))?;
             for (leg, rendered, evm) in [
                 ("solc", &d.solc, true),
@@ -701,11 +636,198 @@ impl Report {
             ));
         }
 
+        // Every call the generator makes from the seed: each function's calls, each diverging
+        // call, and SolidCore's result on each only where its deployment's construction gave one.
+        let constructions: Vec<&Deploy> =
+            deployed.iter().map(|(i, _)| construction_of(*i)).collect();
+        let storages: Vec<&BTreeMap<U256, U256>> = deployed.iter().map(|(_, m)| m).collect();
+        self.regenerate(&draws, &storages, &constructions)?;
+
         let shown = self.shown_verdict();
         if self.verdict != shown {
             return Err(format!(
                 "a check that ran whose verdict is {:?} where what it shows concludes {shown:?}",
                 self.verdict
+            ));
+        }
+        Ok(())
+    }
+
+    /// The parameters the generator builds of each function from its signature
+    /// ([`generator::signature_params`]), `None` for one it builds no calls of, refusing a
+    /// function whose `uncovered` reason is not the generator's.
+    fn function_params(&self) -> Result<Vec<Option<Vec<Param>>>, String> {
+        self.functions
+            .iter()
+            .map(|f| match (generator::signature_params(&f.signature), &f.uncovered) {
+                (Ok(params), None) => Ok(Some(params)),
+                (Err(why), Some(uncovered)) if why == *uncovered => Ok(None),
+                (made, _) => Err(format!(
+                    "function {} records uncovered {:?}, where the generator {}",
+                    f.signature,
+                    f.uncovered,
+                    match made {
+                        Ok(_) => "builds its calls".to_string(),
+                        Err(why) => format!("builds none: {why}"),
+                    }
+                )),
+            })
+            .collect()
+    }
+
+    /// Refuses calls other than those the generator makes from the seed, after the
+    /// constructor's trials took one of `draws`, on the deployments solc's bytecode returned on
+    /// (each by the storage it left, `storages`, and SolidCore's construction for it,
+    /// `constructions`).
+    fn regenerate(
+        &self,
+        draws: &BTreeSet<u64>,
+        storages: &[&BTreeMap<U256, U256>],
+        constructions: &[&Deploy],
+    ) -> Result<(), String> {
+        let params = self.function_params()?;
+        // The refusal from the furthest stage: the counts, then the calls.
+        let mut furthest: Option<(u8, String)> = None;
+        for &taken in draws {
+            match self.regenerate_after(taken, &params, storages, constructions) {
+                Ok(()) => return Ok(()),
+                Err((stage, e)) => {
+                    if furthest.as_ref().is_none_or(|(s, _)| stage > *s) {
+                        furthest = Some((stage, e));
+                    }
+                }
+            }
+        }
+        Err(furthest
+            .map_or_else(|| "the constructor's trials took no number of draws".into(), |(_, e)| e))
+    }
+
+    /// [`Report::regenerate`] after the constructor's trials took `taken` draws. The report does
+    /// not say which functions are payable: a payable one has one more call per deployment, so
+    /// each function's count says whether it is.
+    fn regenerate_after(
+        &self,
+        taken: u64,
+        params: &[Option<Vec<Param>>],
+        storages: &[&BTreeMap<U256, U256>],
+        constructions: &[&Deploy],
+    ) -> Result<(), (u8, String)> {
+        let plan = |payable: &[bool]| {
+            let functions: Vec<(Option<&[Param]>, bool)> =
+                params.iter().zip(payable).map(|(p, pay)| (p.as_deref(), *pay)).collect();
+            let mut rng = Rng(self.seed);
+            rng.skip(taken);
+            generator::schedule(&functions, storages, &mut rng)
+        };
+        let plain = plan(&vec![false; params.len()]);
+        let mut made = vec![(0u64, 0u64); params.len()];
+        for (n, call) in plain.calls.iter().enumerate() {
+            let m = &mut made[call.function];
+            if n < plain.singles {
+                m.0 += 1;
+            } else {
+                m.1 += 1;
+            }
+        }
+        let per_deployment = storages.len() as u64;
+        let mut payable = vec![];
+        for (f, (singles, sequences)) in self.functions.iter().zip(&made) {
+            match f.calls.checked_sub(singles + sequences) {
+                Some(0) => payable.push(false),
+                Some(extra) if extra == per_deployment && *singles > 0 => payable.push(true),
+                _ => {
+                    return Err((
+                        0,
+                        format!(
+                            "function {} has {} calls, where the generator makes {singles} \
+                             single calls (one more per deployment when it is payable) and \
+                             {sequences} in sequences from seed {}",
+                            f.signature, f.calls, self.seed
+                        ),
+                    ));
+                }
+            }
+        }
+        let schedule = if payable.contains(&true) { plan(&payable) } else { plain };
+
+        let render = |s: &[(U256, U256)]| -> Vec<String> {
+            s.iter().map(|(k, v)| format!("{k:x}:{v:x}")).collect()
+        };
+        for (i, d) in self.divergences.iter().enumerate() {
+            let Some(call) = usize::try_from(d.index).ok().and_then(|n| schedule.calls.get(n))
+            else {
+                return Err((
+                    1,
+                    format!(
+                        "divergence {i}'s index {} is past the {} calls the generator makes",
+                        d.index,
+                        schedule.calls.len()
+                    ),
+                ));
+            };
+            let signature = &self.functions[call.function].signature;
+            let function = match call.start {
+                Start::Given(_) => signature.clone(),
+                Start::Sequence(_) => format!("{signature} (sequence)"),
+            };
+            let mut data = keccak256(signature.as_bytes())[..4].to_vec();
+            data.extend(generator::encode(&call.args));
+            let deployed: Vec<(U256, U256)> =
+                storages[call.deployment].iter().map(|(k, v)| (*k, *v)).collect();
+            // A sequence carries the storage solc's earlier calls left, which only its first
+            // call does not depend on.
+            let storage = match &call.start {
+                Start::Given(s) => render(s),
+                Start::Sequence(0) => render(&deployed),
+                Start::Sequence(_) => d.call.storage.clone(),
+            };
+            let generated = CallDoc {
+                calldata: format!("0x{}", hex::encode(&data)),
+                value: format!("{:x}", call.value),
+                storage,
+            };
+            if d.function != function || d.call != generated {
+                return Err((
+                    1,
+                    format!(
+                        "divergence {i} is the call {} {:?}, not the call {function} {generated:?} \
+                     the generator makes at {} from seed {}",
+                        d.function, d.call, d.index, self.seed
+                    ),
+                ));
+            }
+            // The statement's source side constructs first and has no result when that gives
+            // none (solidity-lean `Source.result?` and `resultFromArgs?`).
+            if constructions[call.deployment].storage().is_none() && d.solidcore != NO_RESULT {
+                return Err((
+                    1,
+                    format!(
+                        "divergence {i}'s SolidCore leg {:?} is a result on a deployment whose \
+                     construction Lean shows as {:?}, which gives none",
+                        d.solidcore, constructions[call.deployment]
+                    ),
+                ));
+            }
+        }
+        // Each call on such a deployment differs from solc's and solar's, unless solar's
+        // stopped on a resource limit and it is not compared.
+        let shown: BTreeSet<u64> = self.divergences.iter().map(|d| d.index).collect();
+        let unshown = schedule
+            .calls
+            .iter()
+            .enumerate()
+            .filter(|(n, c)| {
+                constructions[c.deployment].storage().is_none() && !shown.contains(&(*n as u64))
+            })
+            .count() as u64;
+        if unshown > self.skipped_resource_limit {
+            return Err((
+                1,
+                format!(
+                    "{unshown} calls on deployments whose construction gave SolidCore no result are \
+                 neither diverging calls nor among the {} skipped for solar's resource limit",
+                    self.skipped_resource_limit
+                ),
             ));
         }
         Ok(())
@@ -812,27 +934,9 @@ impl SourceDifferential {
 }
 
 impl CallDoc {
-    /// The starting storage the call shows, as a map without zero slots, when it is a call the
-    /// harness generates of `function` (in a `sequence` or not): call data that is the
-    /// function's selector and whole words (the harness encodes every argument in words), a
-    /// value of 0, 1 or 1000 (0 in a sequence), and storage of words, each slot once.
-    fn starting_storage(
-        &self,
-        function: &str,
-        sequence: bool,
-    ) -> Result<BTreeMap<U256, U256>, String> {
-        let data = prefixed_bytes(&self.calldata)
-            .ok_or_else(|| format!("call data {:?} is not 0x and lowercase hex", self.calldata))?;
-        if data.len() < 4 || (data.len() - 4) % 32 != 0 {
-            return Err(format!("call data of {} bytes is not a selector and words", data.len()));
-        }
-        if data[..4] != keccak256(function.as_bytes())[..4] {
-            return Err(format!("call data {:?} does not start with its selector", self.calldata));
-        }
-        let values: &[&str] = if sequence { &["0"] } else { &CALL_VALUES };
-        if !values.contains(&self.value.as_str()) {
-            return Err(format!("value {:?} is not one of {values:?}", self.value));
-        }
+    /// The starting storage the call shows, as a map without zero slots: storage of words, each
+    /// slot once.
+    fn starting_storage(&self) -> Result<BTreeMap<U256, U256>, String> {
         let mut slots = BTreeSet::new();
         let mut start = BTreeMap::new();
         for entry in &self.storage {
@@ -876,80 +980,33 @@ impl LeanDoc {
         Ok(())
     }
 
-    /// The records at the head of the log: Lean's standard output comes first, and the harness
-    /// writes a report only when it is exactly `DEPLOY`, one `DEPLOYW` per argument list asked
-    /// for, the per-call `R` lines (left out of the log) and `END` (`lean.rs` `parse_output`),
-    /// at most five lines, so never cut. Returns SolidCore's construction without arguments and
-    /// each with arguments, by their words.
-    fn records(&self) -> Result<(LeanDeploy, ArgDeploys), String> {
-        let refused = || {
+    /// SolidCore's constructions as the harness reads Lean's records
+    /// ([`generator::parse_records`]) from the log's lines through `END`: Lean's standard output
+    /// without its per-call result lines (the lines after it are its standard error, and the log
+    /// is never cut before them, keeping at most five records), with the constructor words
+    /// `ctors` asked for. Returns the construction without arguments and each with arguments, by
+    /// their words.
+    fn records(&self, ctors: &[String]) -> Result<(Deploy, BTreeMap<String, Deploy>), String> {
+        let refused = |why: String| {
             format!(
-                "the Lean leg's log {:?} does not start with DEPLOY, each DEPLOYW and END as Lean \
-                 prints them",
+                "the Lean leg's log {:?} is not Lean's records as the harness reads them: {why}",
                 self.log
             )
         };
-        let mut lines = self.log.split('\n');
-        let construction = lines
-            .next()
-            .and_then(|l| l.strip_prefix("DEPLOY "))
-            .and_then(LeanDeploy::read)
-            .ok_or_else(refused)?;
-        let mut with_args = vec![];
-        loop {
-            match lines.next() {
-                Some("END") => return Ok((construction, with_args)),
-                Some(l) => {
-                    let (key, d) = l
-                        .strip_prefix("DEPLOYW ")
-                        .and_then(|r| r.split_once(' '))
-                        .ok_or_else(refused)?;
-                    let words: Vec<U256> =
-                        key.split(',').map(word).collect::<Option<_>>().ok_or_else(refused)?;
-                    let d = LeanDeploy::read(d).ok_or_else(refused)?;
-                    with_args.push((words, d));
-                }
-                None => return Err(refused()),
-            }
+        let lines: Vec<&str> = self.log.split('\n').collect();
+        let end = lines.iter().position(|l| *l == "END").ok_or_else(|| refused("no END".into()))?;
+        let records = generator::parse_records(&lines[..=end].join("\n"), ctors, 0, |i, _| {
+            Err(format!("it keeps result {i}"))
+        })
+        .map_err(refused)?;
+        if !records.ended {
+            return Err(refused("Lean stopped before END".into()));
         }
-    }
-}
-
-/// SolidCore's constructions with arguments as Lean's log lists them: each one's words and what
-/// Lean shows of it.
-type ArgDeploys = Vec<(Vec<U256>, LeanDeploy)>;
-
-/// SolidCore's construction as Lean prints it (`lean.rs` `deployLine` and `deployArgsLine`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum LeanDeploy {
-    /// `returned st=` and its storage, a map without zero slots in slot order.
-    Returned(BTreeMap<U256, U256>),
-    /// `failed`.
-    Failed,
-    /// `none`.
-    None,
-}
-
-impl LeanDeploy {
-    fn read(s: &str) -> Option<Self> {
-        match s {
-            "failed" => Some(Self::Failed),
-            "none" => Some(Self::None),
-            _ => {
-                let entries = s.strip_prefix("returned st=")?;
-                let map =
-                    if entries.is_empty() { BTreeMap::new() } else { storage(entries.split(','))? };
-                Some(Self::Returned(map))
-            }
+        if let Some(w) = ctors.iter().find(|w| !records.deploy_args.contains_key(*w)) {
+            return Err(refused(format!("Lean printed no deployment with words {w}")));
         }
-    }
-
-    /// The storage it left, when it returned.
-    fn storage(&self) -> Option<&BTreeMap<U256, U256>> {
-        match self {
-            Self::Returned(m) => Some(m),
-            _ => None,
-        }
+        let deploy = records.deploy.ok_or_else(|| refused("Lean printed no deployment".into()))?;
+        Ok((deploy, records.deploy_args))
     }
 }
 
@@ -1068,4 +1125,71 @@ fn storage<'a>(entries: impl IntoIterator<Item = &'a str>) -> Option<BTreeMap<U2
         map.insert(slot, value);
     }
     Some(map)
+}
+
+/// The numbers of draws the constructor's trials take from the generator, for each constructor
+/// of these words whose trials from `seed` are the deployments' arguments (`args`): one run with
+/// none without constructor parameters. Only the parameters the trials vary show in them (the
+/// first, and the second when the first has one value besides zero); each other parameter only
+/// takes draws, its own number whatever the others are ([`generator::trial_draws`]).
+fn constructor_draws(seed: u64, args: &[Vec<u8>]) -> Result<BTreeSet<u64>, String> {
+    if let [only] = args
+        && only.is_empty()
+    {
+        return Ok(BTreeSet::from([0]));
+    }
+    let refused = || {
+        format!(
+            "deployment arguments {:?} are not the trials the generator makes from seed {seed} \
+             for a constructor of their words",
+            args.iter().map(|a| format!("0x{}", hex::encode(a))).collect::<Vec<_>>()
+        )
+    };
+    let n = args[0].len() / 32;
+    if n == 0 || args[0].len() % 32 != 0 {
+        return Err(refused());
+    }
+    let scalars = generator::scalars();
+    let each: BTreeSet<u64> =
+        scalars.iter().map(|s| generator::trial_draws(&[Param::Word(s.clone())])).collect();
+    let others = |count: usize| {
+        let mut sums = BTreeSet::from([0u64]);
+        for _ in 0..count {
+            sums = sums.iter().flat_map(|s| each.iter().map(move |e| s + e)).collect();
+        }
+        sums
+    };
+    // The trials of a constructor starting with `shown`, the rest any words: they never reach
+    // past the parameters they vary.
+    let trials = |shown: &[Param]| -> Vec<Vec<u8>> {
+        let mut ctor = shown.to_vec();
+        ctor.resize(n, Param::Word(Scalar::Uint(256)));
+        generator::trials(&ctor, &mut Rng(seed)).iter().map(|a| generator::encode(a)).collect()
+    };
+    let past = |lists: &[Vec<u8>], words: usize| {
+        lists.iter().any(|l| l[32 * words..].iter().any(|b| *b != 0))
+    };
+    let mut draws = BTreeSet::new();
+    let mut add = |shown: &[Param]| {
+        let taken = generator::trial_draws(shown);
+        draws.extend(others(n - shown.len()).into_iter().map(|o| o + taken));
+    };
+    for first in &scalars {
+        let shown = [Param::Word(first.clone())];
+        let lists = trials(&shown);
+        if !past(&lists, 1) {
+            if lists == args {
+                add(&shown);
+            }
+            continue;
+        }
+        for second in &scalars {
+            let shown = [Param::Word(first.clone()), Param::Word(second.clone())];
+            let lists = trials(&shown);
+            if !past(&lists, 2) && lists == args {
+                add(&shown);
+            }
+        }
+    }
+    if draws.is_empty() { Err(refused()) } else { Ok(draws) }
 }

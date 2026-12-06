@@ -3,7 +3,10 @@
 //! `SolidCore.Refinement.Source.result?` and `Source.observe`, the published statement's source
 //! side, evaluated by Lean. This is testing, not proof: `#eval` runs the compiled interpreter.
 
-use crate::obs::{Call, Obs, Outcome, hex, parse_word, unhex, word_hex};
+use crate::{
+    generator::{ctor_key, lean_storage, lean_word, parse_records},
+    obs::{Call, Obs, Outcome, hex, unhex, word_hex},
+};
 use revm::primitives::U256;
 use std::{
     collections::BTreeMap,
@@ -12,6 +15,8 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+pub(crate) use crate::generator::Deploy;
 
 /// The front end's Lean AST of `contract` in `sol`, in namespace `DiffHarness.Src`.
 pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Result<String, String> {
@@ -295,11 +300,6 @@ fn scan(text: &str) -> Result<Vec<usize>, String> {
     }
 }
 
-/// How a list of constructor words is written in the Lean file and its output.
-pub(crate) fn ctor_key(w: &[U256]) -> String {
-    w.iter().map(word_hex).collect::<Vec<_>>().join(",")
-}
-
 fn call_line(c: &Call, ws: &Option<Vec<U256>>) -> String {
     let st: Vec<String> =
         c.storage.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect();
@@ -431,14 +431,6 @@ end DiffHarness
     )
 }
 
-/// What SolidCore's construction did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Deploy {
-    Returned(BTreeMap<U256, U256>),
-    Failed,
-    NoResult,
-}
-
 /// A Lean run of every call, with its resources.
 pub struct Run {
     pub deploy: Deploy,
@@ -453,46 +445,12 @@ pub struct Run {
     pub log_tail: String,
 }
 
-/// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
-/// Exactly as `hexNat` prints a word: lowercase, no leading zero (`0` for zero), at most 64
-/// digits.
-fn lean_word(s: &str) -> Result<U256, String> {
-    let canonical = !s.is_empty()
-        && s.len() <= 64
-        && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-        && (s == "0" || !s.starts_with('0'));
-    if !canonical {
-        return Err(format!("bad word {s:?}"));
-    }
-    parse_word(s)
-}
-
 /// Bytes exactly as `hexBytes` prints them: two lowercase digits each, nothing else.
 fn lean_bytes(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 || !s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(format!("bad bytes {s:?}"));
     }
     unhex(s)
-}
-
-/// A storage map as Lean prints it: `slot:value` pairs joined by `,`, each slot once and
-/// each value nonzero (zero slots are left out). Anything else is malformed, not an observation.
-fn storage(s: &str) -> Result<BTreeMap<U256, U256>, String> {
-    let mut m = BTreeMap::new();
-    if s.is_empty() {
-        return Ok(m);
-    }
-    for kv in s.split(',') {
-        let (k, v) = kv.split_once(':').ok_or_else(|| format!("bad storage entry {kv:?}"))?;
-        let (k, v) = (lean_word(k)?, lean_word(v)?);
-        if v.is_zero() {
-            return Err(format!("storage entry {kv:?} has a zero value"));
-        }
-        if m.insert(k, v).is_some() {
-            return Err(format!("storage slot {k:x} printed twice"));
-        }
-    }
-    Ok(m)
 }
 
 fn result(rest: &str, call: &Call) -> Result<Outcome, String> {
@@ -526,7 +484,7 @@ fn result(rest: &str, call: &Call) -> Result<Outcome, String> {
     }
     let storage = match (success, st) {
         (false, "keep") => call.storage_map(),
-        (true, st) if st != "keep" => storage(st)?,
+        (true, st) if st != "keep" => lean_storage(st)?,
         _ => {
             return Err(format!(
                 "storage {st:?} does not fit a call that {}",
@@ -703,63 +661,15 @@ pub(crate) fn parse_output(
     calls: &[Call],
     ctors: &[String],
 ) -> Result<Parsed, String> {
-    let mut deploy = None;
-    let mut deploy_args = BTreeMap::new();
     let mut results: Vec<Option<Outcome>> = vec![None; calls.len()];
     let mut runtime: Vec<Option<Outcome>> = vec![None; calls.len()];
-    let parse_deploy = |d: &str| -> Result<Deploy, String> {
-        Ok(match d {
-            "failed" => Deploy::Failed,
-            "none" => Deploy::NoResult,
-            _ => Deploy::Returned(storage(d.strip_prefix("returned st=").ok_or("bad DEPLOY")?)?),
-        })
-    };
-    // The records, in the one order the file prints them: DEPLOY, each requested DEPLOYW in
-    // the order asked, R 0 .. R n-1, then END and nothing after it. Any other line, a blank
-    // one included, is refused (the run's diagnostics go to standard error).
-    let mut ended = false;
-    let mut next_ctor = 0;
-    let mut next_call = 0;
-    for line in out.lines() {
-        if ended {
-            return Err(format!("Lean printed after END: {line:?}"));
-        }
-        if line == "CONTRACT refused" {
-            return Err("SolidCore's type checker refuses the imported contract".into());
-        }
-        if let Some(d) = line.strip_prefix("DEPLOYW ") {
-            let (w, d) = d.split_once(' ').ok_or("bad DEPLOYW")?;
-            if deploy.is_none()
-                || next_call > 0
-                || ctors.get(next_ctor).map(String::as_str) != Some(w)
-            {
-                return Err(format!("Lean printed DEPLOYW {w} out of order or not asked for"));
-            }
-            next_ctor += 1;
-            deploy_args.insert(w.to_string(), parse_deploy(d)?);
-        } else if let Some(d) = line.strip_prefix("DEPLOY ") {
-            if deploy.is_some() {
-                return Err("Lean printed the deployment twice".into());
-            }
-            deploy = Some(parse_deploy(d)?);
-        } else if let Some(r) = line.strip_prefix("R ") {
-            let (i, rest) = r.split_once(' ').ok_or("bad R line")?;
-            if deploy.is_none() || next_ctor != ctors.len() || i != next_call.to_string() {
-                return Err(format!("Lean printed result {i:?} out of order"));
-            }
-            if next_call >= calls.len() {
-                return Err(format!("Lean printed result {i} for a call that does not exist"));
-            }
-            let (main, rt) = rest.split_once(" ## ").ok_or("bad R line: no runtime result")?;
-            results[next_call] = Some(result(main, &calls[next_call])?);
-            runtime[next_call] = Some(result(rt, &calls[next_call])?);
-            next_call += 1;
-        } else if line == "END" {
-            ended = true;
-        } else {
-            return Err(format!("Lean printed a line that is no record: {line:?}"));
-        }
-    }
+    let records = parse_records(out, ctors, calls.len(), |i, rest| {
+        let (main, rt) = rest.split_once(" ## ").ok_or("bad R line: no runtime result")?;
+        results[i] = Some(result(main, &calls[i])?);
+        runtime[i] = Some(result(rt, &calls[i])?);
+        Ok(())
+    })?;
+    let (deploy, deploy_args, ended) = (records.deploy, records.deploy_args, records.ended);
     if !ended {
         return Err(format!("Lean stopped before the last call: {tail}"));
     }

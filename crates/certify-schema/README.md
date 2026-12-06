@@ -106,19 +106,21 @@ checks it against its request (`SolcAst::check_request`): a closure exactly when
 refused when its closure lists a path twice or its digest is not `closure_sha256` of its sources
 and remappings. solc's AST is opaque (`source::Ast`): read refusing a key twice, and never
 indexed. A `source_differential` is a check that ran or one that stopped, each read strictly.
-A check that ran is refused when the harness cannot write it (`Report::validate`, each check one
-of the harness's paths or comparisons): it made one deployment without constructor arguments,
-or three on distinct argument lists of the same words, the first all zero and the second a first
-edge value in its first word only, and solc's deployment returned on at least one (the harness
-stops with an error otherwise); SolidCore's constructions are the ones the Lean log's `DEPLOY`
-and `DEPLOYW` records show; each storage is rendered as the harness renders a map; each function the generator covers has at least five
-calls per such deployment; each diverging call is a call of its function (its selector and whole
-words, a value of 0, 1 or 1000, 0 in a sequence) after every single call when it is in a
-sequence, and its legs are rendered as the harness renders them and are legs it compares (a
-failed one kept the call's storage and logged nothing). Every summary field must be what the
-rows show: `calls` and `compared` the sums of the functions' rows, with every call compared or
-skipped exactly once and no function compared on more calls than generated;
-`incomplete_functions` the functions with no call compared; each diverging call's kinds what its
+A check that ran is refused when the harness cannot write it (`Report::validate`). What the
+harness generates is regenerated with the harness's own generator, which `tools/certify/diff`
+includes from this crate (`src/differential/generator.rs`): the deployments are the constructor
+trials it makes from the report's seed for some constructor of their words, each function has
+the calls it makes from that seed (one more per deployment when payable), and each diverging
+call is the call it makes at that index (function, call data, value, and starting storage but
+within a sequence after its first call). Lean's `DEPLOY` and `DEPLOYW` records are read by the
+harness's own reader, and no call on a deployment whose construction gave SolidCore no result
+shows a SolidCore result. solc's deployment returned on at least one run (the harness stops with
+an error otherwise); each storage is rendered as the harness renders a map; each diverging
+call's legs are rendered as the harness renders them and are legs it compares (a failed one kept
+the call's storage and logged nothing). Every summary field must be what the rows show: `calls`
+and `compared` the sums of the functions' rows, with every call compared or skipped exactly once
+and no function compared on more calls than generated; `incomplete_functions` the functions with
+no call compared; each diverging call's kinds what its
 legs show; `solc_resource_limited` within what the skipped and diverging calls allow; each
 deployment run's divergences what its legs show (never solc-vs-solar between two reverted
 deployments), and the deployment's divergences its runs'. Only then is its verdict held to the
