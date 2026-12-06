@@ -1,64 +1,78 @@
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "pins",
   "body": {
     "packages": [
       {
         "name": "mathlib",
-        "rev": "56a005855ea17e0b0958f73ec801ae140b0a1679"
+        "rev": "56a005855ea17e0b0958f73ec801ae140b0a1679",
+        "sha256": "c7704c76f792bc32ca9ecf848593cf81b6e890de57810ed9ab149345d7b2389a"
       },
       {
         "name": "EthLib",
-        "rev": "2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a"
+        "rev": "2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a",
+        "sha256": "5317e597b7e3596d74ffa74006277aae47a54e53f1c002568f7db51ec2505ac9"
       },
       {
         "name": "plausible",
-        "rev": "dfa4f38190d07c37e315953e08b90fe2d95b3c24"
+        "rev": "dfa4f38190d07c37e315953e08b90fe2d95b3c24",
+        "sha256": "1c697b5c6181805439583750d479f8c2f3908a797fd5a375212931bb6d8401e4"
       },
       {
         "name": "LeanSearchClient",
-        "rev": "d6b4c7be5be75ec4917c873ac50c756dc1436372"
+        "rev": "d6b4c7be5be75ec4917c873ac50c756dc1436372",
+        "sha256": "f043f5c0fdb15b8a036550eb8a1baeab8a1b841f81eb9ac1987e261558aa43bb"
       },
       {
         "name": "importGraph",
-        "rev": "a41f0e9a4dea23188ea9cc1c41ac9f8bbafe0b93"
+        "rev": "a41f0e9a4dea23188ea9cc1c41ac9f8bbafe0b93",
+        "sha256": "30b0b3f763a5d0ba39b79eb4f770b5e2d408eae8a478a3e6b1eaaf5e79a999e4"
       },
       {
         "name": "proofwidgets",
-        "rev": "df72b022e558978a1c50264cfc4d7fec86fa8e04"
+        "rev": "df72b022e558978a1c50264cfc4d7fec86fa8e04",
+        "sha256": "8d829e75615c0ee58e15e2229a456613bc64ce831adcd033f595ad68469dc30d"
       },
       {
         "name": "aesop",
-        "rev": "4a174c490d8707121c4a9290800489f105d85e07"
+        "rev": "4a174c490d8707121c4a9290800489f105d85e07",
+        "sha256": "dc5f728c3fadb668ef848341b01c2f5022ed159406f50f0321628dc5ffebe6d0"
       },
       {
         "name": "Qq",
-        "rev": "dce0ad79c486cb1fb504af04f953c3466b0c6db8"
+        "rev": "dce0ad79c486cb1fb504af04f953c3466b0c6db8",
+        "sha256": "3efad690d4bd20dda062f09b514bb702022144af22139a87a8d570955b4cf859"
       },
       {
         "name": "batteries",
-        "rev": "66e469188fe07963e5cf666c7d4433f45b8131c5"
+        "rev": "66e469188fe07963e5cf666c7d4433f45b8131c5",
+        "sha256": "676e6eaba003375debaf146f8b8d379d75a87d77f4711a5b697dcc28ca3fb728"
       },
       {
         "name": "VCVio",
-        "rev": "bbf05eeeedf84c5f98baaf5ab846f2d2479cc8ab"
+        "rev": "bbf05eeeedf84c5f98baaf5ab846f2d2479cc8ab",
+        "sha256": "1624527b4ff153ce00b80ed16a6f58663146bdc617437665ebe11aa05d13be92"
       },
       {
         "name": "Cli",
-        "rev": "c24fe6078c630e89b489bffe59b3e20ac30d12c8"
+        "rev": "c24fe6078c630e89b489bffe59b3e20ac30d12c8",
+        "sha256": "d2c0ae1d1699ea2ce1fb06eedb08e1f137034edb29fb2221fb1ce8383f61016d"
       },
       {
         "name": "QuantumFoundations",
-        "rev": "901aaab7967ceecd2240d0b38bbde7cf3e2c14ac"
+        "rev": "901aaab7967ceecd2240d0b38bbde7cf3e2c14ac",
+        "sha256": "d3b560a8b74339f462686bbc0206d850ec8eac2b9afc4461a24480f5d62b6989"
       },
       {
         "name": "PolyFun",
-        "rev": "4181c82238142d9b73403fbf4c4b13e1a801e400"
+        "rev": "4181c82238142d9b73403fbf4c4b13e1a801e400",
+        "sha256": "36fe4b7b0c21c1389246dea1593c04539b909ba26619087fdd268681b8e0901d"
       },
       {
         "name": "cslib",
-        "rev": "5b56df99362532c46e1175381fbbdd755bd56030"
+        "rev": "5b56df99362532c46e1175381fbbdd755bd56030",
+        "sha256": "5839ea210f966578b1b6fd42d55386267ff50d50a53be3e22d3f3b743e7a3031"
       }
     ],
     "solar_verify": {

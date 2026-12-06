@@ -15,6 +15,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 const RELEASED: &[(&str, &str)] = &[
     ("2.0", "0466be22cee6df88abdda7fc5d5b819dcb5f642c43b644398df900e64947a159"),
     ("2.1", "8a3304a64f36ac155c93e23a3942f5234daa7e91c6f5c358d3516797b1a88774"),
+    ("2.2", "4b8d513015e3a0acf71d398b08a6ff2aa741f3657f00848494d5095e802ac50a"),
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -489,7 +490,7 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     // The current shape is not 2.0's, and 2.0's is not the current one.
     let current = Envelope::new(examples::example(Kind::SpecExport)).to_json();
     assert!(
-        Envelope::from_json(&current.replacen(r#""version": "2.1""#, r#""version": "2.0""#, 1))
+        Envelope::from_json(&current.replacen(r#""version": "2.2""#, r#""version": "2.0""#, 1))
             .is_err()
     );
     assert!(
@@ -498,23 +499,65 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     );
 }
 
-/// Every kind but `spec_export` reads at 2.0 as the same document it is at 2.1.
+/// Every kind but `spec_export` and `pins` reads at 2.0 and 2.1 as the same document it is at
+/// the current version.
 #[test]
-fn other_kinds_read_at_2_0_as_at_2_1() {
+fn other_kinds_read_at_2_0_and_2_1_as_now() {
     let mut examples: Vec<Document> = Kind::ALL.iter().map(|&k| examples::example(k)).collect();
     examples.extend([
         examples::evm_stage(),
         examples::recursive_asm_cert(),
         examples::blocked_verdict(),
     ]);
-    for document in examples.into_iter().filter(|d| d.kind() != Kind::SpecExport) {
+    let kept = |d: &Document| d.kind() != Kind::SpecExport && d.kind() != Kind::Pins;
+    for document in examples.into_iter().filter(kept) {
         let text = Envelope::new(document.clone()).to_json();
-        let old = text.replacen(&format!(r#""version": "{VERSION}""#), r#""version": "2.0""#, 1);
-        assert_ne!(old, text);
-        let read = Envelope::from_json(&old).unwrap_or_else(|e| panic!("{}: {e}", document.kind()));
-        assert_eq!(read.version.to_string(), "2.0");
-        assert_eq!(read.document, document, "{}", document.kind());
+        for version in ["2.0", "2.1"] {
+            let current = format!(r#""version": "{VERSION}""#);
+            let old = text.replacen(&current, &format!(r#""version": "{version}""#), 1);
+            assert_ne!(old, text);
+            let read =
+                Envelope::from_json(&old).unwrap_or_else(|e| panic!("{}: {e}", document.kind()));
+            assert_eq!(read.version.to_string(), version);
+            assert_eq!(read.document, document, "{}", document.kind());
+        }
     }
+}
+
+/// A 2.0 or 2.1 `pins` reads as 2.2 states it when it pins no package, and is refused, with
+/// why, when it pins one: 2.2 cannot state a package without its digest.
+#[test]
+fn pins_before_2_2_read_without_packages() {
+    let Document::Pins(mut pins) = examples::example(Kind::Pins) else { panic!("not pins") };
+    let text = Envelope::new(pins.clone()).to_json();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for p in v["body"]["packages"].as_array_mut().unwrap() {
+        p.as_object_mut().unwrap().remove("sha256");
+    }
+    for version in ["2.0", "2.1"] {
+        v["version"] = version.into();
+        let e = Envelope::from_json(&v.to_string()).unwrap_err();
+        assert!(
+            e.to_string().contains(
+                "a version 2.1 pins that 2.2 cannot state: package mathlib has no sha256 (and 1 packages in all); regenerate the pins"
+            ),
+            "{version}: {e}"
+        );
+        let mut empty = v.clone();
+        empty["body"]["packages"] = serde_json::json!([]);
+        let read = Envelope::from_json(&empty.to_string()).unwrap();
+        pins.packages.clear();
+        assert_eq!(read.document, Document::Pins(pins.clone()), "{version}");
+    }
+    // The current shape is not 2.1's: a 2.1 pins with a digest is refused.
+    let current = Envelope::new(examples::example(Kind::Pins)).to_json();
+    assert!(
+        Envelope::from_json(&current.replacen(r#""version": "2.2""#, r#""version": "2.1""#, 1))
+            .is_err()
+    );
+    // And a 2.2 pins without one is refused.
+    v["version"] = "2.2".into();
+    assert!(Envelope::from_json(&v.to_string()).is_err());
 }
 
 /// The compact writer keeps the envelope's fixed key order and sorted body keys, and holds the
@@ -539,7 +582,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.1","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.2","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"

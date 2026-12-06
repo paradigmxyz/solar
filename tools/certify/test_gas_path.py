@@ -217,6 +217,17 @@ class StageSchema(unittest.TestCase):
         self.refused(lambda d: d.update(kind="cert"), r"stage\.kind: expected 'stage'")
         self.refused(lambda d: d.pop("body"), r"stage: missing key 'body'")
 
+    def test_stage_versions(self):
+        # solar writes stages at the schema's current version (2.2); the stage shape is the same
+        # from 2.0 on.
+        for v in ("2.0", "2.1", "2.2"):
+            e = m.Envelope.parse(mutated(lambda d, v=v: d.update(version=v)))
+            self.assertEqual((e.version, e.body.contract), (v, "Main"))
+        self.refused(
+            lambda d: d.update(version="2.3"),
+            r"stage\.version: no stage decoder at version '2\.3' \(reads 2\.0, 2\.1, 2\.2\)",
+        )
+
     def test_stage_body(self):
         self.refused(
             lambda d: body(d).update(notes=[]), r"stage\.body: unknown key 'notes'"

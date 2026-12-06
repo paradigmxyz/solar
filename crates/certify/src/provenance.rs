@@ -813,6 +813,249 @@ pub fn resolve_toolchain(
     copy_toolchain(&dir, record, store, Some(&save), &["lean", "leanchecker"])
 }
 
+// --- the lake packages ---
+
+/// An entry [`package_digest`] hashes: its path below the package, its kind and its digest.
+struct PackageFile {
+    path: Vec<u8>,
+    kind: u8,
+    sha256: [u8; 32],
+}
+
+/// The objects `ids` of the git repository at `dir`, read with `git cat-file --batch`, each as
+/// its type and bytes, in the order asked, once checked to hash to its ID: the SHA-1 of
+/// `TYPE SIZE\0` and the bytes, or their SHA-256 for a 64-digit ID. A missing object, or one stored
+/// under another object's ID (a replacement, a corrupt store), is refused.
+fn verified_objects(dir: &Path, ids: &[String]) -> Result<Vec<(String, Vec<u8>)>> {
+    let shown = dir.display();
+    let mut input = Vec::new();
+    for id in ids {
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    let out = git_with_input(dir, ["cat-file", "--batch"], Some(&input))?;
+    if !out.status.success() {
+        return Err(die(format!(
+            "git cat-file --batch in {shown} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let short = || die(format!("git cat-file --batch in {shown} wrote less than it was asked"));
+    let mut rest = out.stdout.as_slice();
+    let mut objects = Vec::with_capacity(ids.len());
+    for id in ids {
+        let nl = rest.iter().position(|&b| b == b'\n').ok_or_else(short)?;
+        let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
+        rest = &rest[nl + 1..];
+        // <id> <type> <size>, or <id> missing
+        let fields: Vec<&str> = header.split(' ').collect();
+        let [got, ty, size] = fields[..] else {
+            return Err(die(format!("object {id} is missing from {shown}")));
+        };
+        let size: usize = size.parse().map_err(|_| short())?;
+        if got != id || rest.len() <= size || rest[size] != b'\n' {
+            return Err(short());
+        }
+        let body = rest[..size].to_vec();
+        rest = &rest[size + 1..];
+        let mut object = format!("{ty} {size}\0").into_bytes();
+        object.extend_from_slice(&body);
+        let digest = if id.len() == 40 {
+            alloy_primitives::hex::encode(sha1::Sha1::digest(&object))
+        } else {
+            alloy_primitives::hex::encode(sha2::Sha256::digest(&object))
+        };
+        if digest != *id {
+            return Err(die(format!("the object stored as {id} in {shown} hashes to {digest}")));
+        }
+        objects.push((ty.to_string(), body));
+    }
+    Ok(objects)
+}
+
+/// A tree object's entry: its mode, its name and its object's ID as hex.
+type TreeEntry = (Vec<u8>, Vec<u8>, String);
+
+/// The entries of a tree object's bytes, each its mode, its name and its object's ID (raw IDs of
+/// `id_len` bytes, written as hex). A name that is empty, `.`, `..` or holds a `/` is refused.
+fn tree_entries(body: &[u8], id_len: usize) -> Result<Vec<TreeEntry>> {
+    let bad = || die("a tree object of a lake package is malformed");
+    let mut rest = body;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        // <mode> <name>\0<raw id>
+        let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
+        let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
+        if nul < sp || rest.len() < nul + 1 + id_len {
+            return Err(bad());
+        }
+        let (mode, name) = (&rest[..sp], &rest[sp + 1..nul]);
+        if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
+            return Err(bad());
+        }
+        let id = alloy_primitives::hex::encode(&rest[nul + 1..nul + 1 + id_len]);
+        out.push((mode.to_vec(), name.to_vec(), id));
+        rest = &rest[nul + 1 + id_len..];
+    }
+    Ok(out)
+}
+
+/// The tree of the commit `rev` of the git repository at `dir`, read from its verified object
+/// ([`verified_objects`]), and the length of the repository's raw object IDs.
+fn commit_tree(dir: &Path, rev: &str) -> Result<(String, usize)> {
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    if !matches!(rev.len(), 40 | 64) || !rev.chars().all(hex) {
+        return Err(die(format!("{rev} is not a full commit ID")));
+    }
+    let commit = verified_objects(dir, &[rev.to_string()])?.remove(0);
+    let tree = (commit.0 == "commit")
+        .then(|| String::from_utf8_lossy(&commit.1).lines().next().map(str::to_string))
+        .flatten()
+        .and_then(|l| l.strip_prefix("tree ").map(str::to_string))
+        .ok_or_else(|| die(format!("{rev} in {} is not a commit with a tree", dir.display())))?;
+    Ok((tree, rev.len() / 2))
+}
+
+/// The bytes of the file `path` (a file or an executable one) in the tree of the commit `rev` of
+/// the git repository at `dir`, read through verified objects alone ([`verified_objects`]): the
+/// commit, each tree on the path and the blob, each checked to hash to its ID before it is used.
+pub fn verified_file(dir: &Path, rev: &str, path: &str) -> Result<Vec<u8>> {
+    let refuse = |what: String| die(format!("{rev}:{path} in {}: {what}", dir.display()));
+    let (mut id, id_len) = commit_tree(dir, rev)?;
+    let names: Vec<&str> = path.split('/').collect();
+    for (i, name) in names.iter().enumerate() {
+        let (ty, body) = verified_objects(dir, std::slice::from_ref(&id))?.remove(0);
+        if ty != "tree" {
+            return Err(refuse(format!("{} is not a tree", names[..i].join("/"))));
+        }
+        let (mode, _, next) = tree_entries(&body, id_len)?
+            .into_iter()
+            .find(|(_, n, _)| n == name.as_bytes())
+            .ok_or_else(|| refuse("no such file".into()))?;
+        let last = i + 1 == names.len();
+        let ok = if last { mode == b"100644" || mode == b"100755" } else { mode == b"40000" };
+        if !ok {
+            return Err(refuse(format!("{name} has mode {}", String::from_utf8_lossy(&mode))));
+        }
+        id = next;
+    }
+    let (ty, body) = verified_objects(dir, &[id])?.remove(0);
+    if ty != "blob" {
+        return Err(refuse("not a blob".into()));
+    }
+    Ok(body)
+}
+
+/// The digest a `PackagePin` pins: that of the tree of the commit `rev` as the package
+/// checkout `dir`'s git objects store it, every object read checked to hash to its ID
+/// ([`verified_objects`]), so no byte of the working tree enters it. It is the SHA-256 of every
+/// entry below the tree, sorted bytewise by path, each as its path (its length as 8 big-endian
+/// bytes, then its bytes), its kind (`f` a file, `x` an executable one, `l` a symbolic link, `g`
+/// a submodule) and a SHA-256: of a file's bytes, of a link's target, of a submodule's recorded
+/// commit ID as hex (the commit binds its files; lake clones a package without them), after the
+/// domain `solar-certify package 2`, a zero byte and the count of entries as 8 big-endian bytes.
+/// Any other mode is refused.
+pub fn package_digest(dir: &Path, rev: &str) -> Result<Sha256> {
+    let (tree, id_len) = commit_tree(dir, rev)?;
+    let mut files = Vec::new();
+    let mut blobs: Vec<(Vec<u8>, u8, String)> = Vec::new();
+    let mut level = vec![(Vec::new(), tree)];
+    while !level.is_empty() {
+        let ids: Vec<String> = level.iter().map(|(_, id)| id.clone()).collect();
+        let mut next = Vec::new();
+        for ((prefix, _), (ty, body)) in level.iter().zip(verified_objects(dir, &ids)?) {
+            if ty != "tree" {
+                return Err(die(
+                    "a tree entry of a lake package names an object that is not a tree",
+                ));
+            }
+            for (mode, name, id) in tree_entries(&body, id_len)? {
+                let mut path = prefix.clone();
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                match &mode[..] {
+                    b"40000" => next.push((path, id)),
+                    b"100644" => blobs.push((path, b'f', id)),
+                    b"100755" => blobs.push((path, b'x', id)),
+                    b"120000" => blobs.push((path, b'l', id)),
+                    b"160000" => {
+                        let sha256 = sha2::Sha256::digest(id.as_bytes()).into();
+                        files.push(PackageFile { path, kind: b'g', sha256 });
+                    }
+                    m => {
+                        return Err(die(format!(
+                            "a lake package's tree has an entry of mode {}",
+                            String::from_utf8_lossy(m)
+                        )));
+                    }
+                }
+            }
+        }
+        level = next;
+    }
+    // NOTE: in bounded batches, so that one git process never holds a whole package's bytes.
+    for chunk in blobs.chunks(1024) {
+        let ids: Vec<String> = chunk.iter().map(|(_, _, id)| id.clone()).collect();
+        for ((path, kind, _), (ty, body)) in chunk.iter().zip(verified_objects(dir, &ids)?) {
+            if ty != "blob" {
+                return Err(die(
+                    "a file entry of a lake package names an object that is not a blob",
+                ));
+            }
+            let sha256 = sha2::Sha256::digest(&body).into();
+            files.push(PackageFile { path: path.clone(), kind: *kind, sha256 });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut h = sha2::Sha256::new();
+    h.update(b"solar-certify package 2\x00");
+    h.update((files.len() as u64).to_be_bytes());
+    for f in &files {
+        h.update((f.path.len() as u64).to_be_bytes());
+        h.update(&f.path);
+        h.update([f.kind]);
+        h.update(f.sha256);
+    }
+    Ok(Sha256(h.finalize().into()))
+}
+
+/// The lake package checkout `dir` (`name`'s), checked as a pin needs it: its `HEAD` is `rev`,
+/// its working tree is exactly that commit ([`clean_tree`]: no edited, missing or untracked file,
+/// ignored ones included, outside `.lake`; a submodule is left empty, as lake's clone leaves it,
+/// or at its commit), and the digest of that commit's objects ([`package_digest`]) is returned:
+/// what the working tree holds never enters it.
+pub fn package_state(dir: &Path, name: &str, rev: &str) -> Result<Sha256> {
+    let shown = dir.display();
+    let refuse = |what: String| die(format!("lake package {name} at {shown}: {what}"));
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| refuse("missing".into()))?;
+    if !meta.is_dir() {
+        return Err(refuse("not a directory".into()));
+    }
+    // NOTE: without its own .git, git would answer for the checkout around the package.
+    if std::fs::symlink_metadata(dir.join(".git")).is_err() {
+        return Err(refuse("not a git checkout".into()));
+    }
+    let head = git_line(dir, &["rev-parse", "--verify", "HEAD^{commit}"], || {
+        format!("lake package {name} at {shown}: not a git checkout with a HEAD")
+    })?;
+    if head != rev {
+        return Err(refuse(format!("checked out at {head}, not the pinned {rev}")));
+    }
+    let mut dirty = clean_tree(dir, &CleanTree::default())
+        .map_err(|e| refuse(format!("cannot compare it with {rev}: {e}")))?;
+    // NOTE: lake clones a package without its submodules, which stay empty directories.
+    dirty.retain(|d| {
+        let empty = |p: &str| std::fs::read_dir(dir.join(p)).is_ok_and(|mut e| e.next().is_none());
+        !d.strip_prefix("submodule not at its commit: ").is_some_and(empty)
+    });
+    if !dirty.is_empty() {
+        return Err(refuse(format!("not its commit: {}", dirty.join("; "))));
+    }
+    package_digest(dir, rev)
+}
+
 /// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them.
 ///
 /// NOTE: the `pins` document's `BinaryPin` has no fields for them yet, so they are read from
@@ -1389,5 +1632,83 @@ certify: error: cannot find the toolchain
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("clean_tree returns on a tree larger than a pipe holds");
         assert_eq!(got, Ok(vec!["changed: crates/c7/file-00007.rs".to_string()]));
+    }
+
+    /// A package checkout of one commit with a file, an executable, a link and a nested file.
+    fn package() -> (tempfile::TempDir, PathBuf, String) {
+        let (tmp, pkg) = repo();
+        put(&pkg.join("a.txt"), b"a\n");
+        put(&pkg.join("bin/x"), b"#!/bin/sh\n");
+        chmod(&pkg.join("bin/x"), 0o755);
+        symlink("a.txt", pkg.join("link")).unwrap();
+        put(&pkg.join(".gitignore"), b"__pycache__/\n");
+        let rev = commit(&pkg);
+        (tmp, pkg, rev)
+    }
+
+    /// The digest is the commit's tree's: it is fixed by the files' paths, kinds and bytes alone.
+    #[test]
+    fn package_digest_of_a_tree() {
+        let (_tmp, pkg, rev) = package();
+        let digest = package_state(&pkg, "p", &rev).unwrap();
+        snapbox::assert_data_eq!(
+            digest.to_string(),
+            snapbox::str!["4e4c2725c4202f8befb2874dae0fb812e97a8897235372eb914f7c611606aa25"]
+        );
+        assert!(package_state(&pkg, "p", &"0".repeat(40)).is_err());
+    }
+
+    /// A file git ignores in the checkout is not the revision's: its bytes never reach the digest.
+    #[test]
+    fn package_digest_skips_ignored_files() {
+        let (_tmp, pkg, rev) = package();
+        let clean = package_state(&pkg, "p", &rev).unwrap();
+        put(&pkg.join("__pycache__/a.cpython-312.pyc"), b"planted");
+        match package_state(&pkg, "p", &rev) {
+            Ok(d) => assert_eq!(d, clean, "an ignored file changed the digest"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// An edit inside a submodule's working tree is not the revision's: the digest holds the
+    /// submodule's recorded commit, never its files.
+    #[test]
+    fn package_digest_skips_submodule_edits() {
+        let (_sub_tmp, sub) = repo();
+        put(&sub.join("s.txt"), b"s\n");
+        commit(&sub);
+        let (_tmp, pkg, _) = package();
+        let sub_url = sub.to_str().unwrap();
+        g(
+            &pkg,
+            &["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub_url, "third/sub"],
+        );
+        let rev = commit(&pkg);
+        let clean = package_state(&pkg, "p", &rev).unwrap();
+        put(&pkg.join("third/sub/s.txt"), b"edited\n");
+        match package_state(&pkg, "p", &rev) {
+            Ok(d) => assert_eq!(d, clean, "a submodule edit changed the digest"),
+            Err(e) => panic!("{e}"),
+        }
+        // Lake's clone leaves the submodule empty: the same digest.
+        std::fs::remove_dir_all(pkg.join("third/sub")).unwrap();
+        std::fs::create_dir(pkg.join("third/sub")).unwrap();
+        assert_eq!(package_state(&pkg, "p", &rev).unwrap(), clean);
+    }
+
+    /// An object replaced with another's bytes is refused or read as stored: never as the other.
+    #[test]
+    fn package_digest_reads_objects_as_stored() {
+        let (_tmp, pkg, rev) = package();
+        let clean = package_state(&pkg, "p", &rev).unwrap();
+        let a = g(&pkg, &["rev-parse", "HEAD:a.txt"]);
+        put(&pkg.join("other"), b"other\n");
+        let b = g(&pkg, &["hash-object", "-w", "other"]);
+        std::fs::remove_file(pkg.join("other")).unwrap();
+        g(&pkg, &["replace", &a, &b]);
+        match package_digest(&pkg, &rev) {
+            Ok(d) => assert_eq!(d, clean),
+            Err(e) => assert!(e.to_string().contains("hashes to"), "{e}"),
+        }
     }
 }

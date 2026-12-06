@@ -535,7 +535,11 @@ pub(crate) fn example(kind: Kind) -> Document {
             }),
             solc: SolcPin { version: "0.8.35".into(), sha256: illustrative(0x35) },
             toolchain: ToolchainPin { name: "leanprover/lean4:v4.35.0".into(), digest: illustrative(0x95) },
-            packages: vec![PackagePin { name: "mathlib".into(), rev: "v4.35.0".into() }],
+            packages: vec![PackagePin {
+                name: "mathlib".into(),
+                rev: "v4.35.0".into(),
+                sha256: illustrative(0x4d),
+            }],
         }
         .into(),
         Kind::AsmCert => AsmCert {

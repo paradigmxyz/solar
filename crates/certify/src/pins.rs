@@ -170,9 +170,9 @@ pub fn parse_solc(gen_sh: &str) -> Result<SolcPin> {
     Ok(SolcPin { version: version.to_string(), sha256 })
 }
 
-/// The git packages solidity-lean's `lake-manifest.json` pins, in its order (path packages have
-/// no revision: they are part of the checkout).
-pub fn parse_packages(lake_manifest: &str) -> Result<Vec<PackagePin>> {
+/// The git packages solidity-lean's `lake-manifest.json` pins, each its name and revision, in its
+/// order (path packages have no revision: they are part of the checkout).
+pub fn parse_packages(lake_manifest: &str) -> Result<Vec<(String, String)>> {
     let bad = |what: String| Error::Other(format!("lake-manifest.json: {what}"));
     let v: serde_json::Value =
         serde_json::from_str(lake_manifest).map_err(|e| bad(format!("not JSON: {e}")))?;
@@ -191,7 +191,7 @@ pub fn parse_packages(lake_manifest: &str) -> Result<Vec<PackagePin>> {
                     .and_then(|r| r.as_str())
                     .filter(|r| is_commit(r))
                     .ok_or_else(|| bad(format!("package {name} has no full rev")))?;
-                out.push(PackagePin { name: name.to_string(), rev: rev.to_string() });
+                out.push((name.to_string(), rev.to_string()));
             }
             Some("path") => {}
             other => return Err(bad(format!("package {name} has type {other:?}"))),
@@ -215,6 +215,8 @@ pub struct PinSources<'a> {
     pub lean_toolchain: &'a str,
     /// solidity-lean's `lake-manifest.json` at the pin.
     pub lake_manifest: &'a str,
+    /// Each package's digest ([`crate::provenance::package_digest`]), by name.
+    pub package_digests: &'a BTreeMap<String, solar_certify_schema::Sha256>,
 }
 
 /// The pins made from their sources.
@@ -231,14 +233,27 @@ pub fn generate(sources: &PinSources<'_>) -> Result<Pins> {
         solar_verify: sources.solar_verify_pin.map(parse_solar_verify_pin).transpose()?,
         solc: parse_solc(sources.gen_sh)?,
         toolchain: ToolchainPin { name, digest: parse_toolchain_sha256(sources.toolchain_sha256)? },
-        packages: parse_packages(sources.lake_manifest)?,
+        packages: parse_packages(sources.lake_manifest)?
+            .into_iter()
+            .map(|(name, rev)| {
+                let sha256 = *sources
+                    .package_digests
+                    .get(&name)
+                    .ok_or_else(|| Error::Other(format!("lake package {name} has no digest")))?;
+                Ok(PackagePin { name, rev, sha256 })
+            })
+            .collect::<Result<_>>()?,
     };
     validate(&pins)?;
     Ok(pins)
 }
 
 /// The pins made from the solar checkout at `root` and solidity-lean's files at the pinned commit
-/// of the git checkout `solidity_lean` (read with `git show`, whatever its worktree holds).
+/// of the git checkout `solidity_lean` (read from its verified objects,
+/// [`crate::provenance::verified_file`], whatever its worktree holds), and
+/// the digest of each lake package its manifest pins, from its checkout
+/// `solidity_lean/.lake/packages/NAME`, which must be exactly the pinned revision
+/// ([`crate::provenance::package_state`]).
 pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins> {
     let rev = crate::util::read_to_string(&root.join(REV_PATH))?;
     let pin = parse_rev(&rev)?;
@@ -246,20 +261,21 @@ pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins>
     let verify =
         if verify_path.exists() { Some(crate::util::read_to_string(&verify_path)?) } else { None };
     let toolchain = crate::util::read_to_string(&root.join(TOOLCHAIN_SHA256_PATH))?;
+    // NOTE: every source is read through verified objects: the commit, each tree on its path and
+    // its blob hash to their IDs, so no object stored under another's ID chooses a pin.
     let show = |path: &str| -> Result<String> {
-        let out = git(solidity_lean, ["show", &format!("{pin}:{path}")])?;
-        if !out.status.success() {
-            return Err(Error::Other(format!(
-                "cannot read {pin}:{path} in {}",
-                solidity_lean.display()
-            )));
-        }
-        String::from_utf8(out.stdout)
-            .map_err(|_| Error::Other(format!("{pin}:{path} is not UTF-8")))
+        let bytes = crate::provenance::verified_file(solidity_lean, &pin, path)?;
+        String::from_utf8(bytes).map_err(|_| Error::Other(format!("{pin}:{path} is not UTF-8")))
     };
     let gen_sh = show("scripts/refinement/gen.sh")?;
     let lean_toolchain = show("lean-toolchain")?;
     let lake_manifest = show("lake-manifest.json")?;
+    let mut package_digests = BTreeMap::new();
+    for (name, rev) in parse_packages(&lake_manifest)? {
+        let dir = solidity_lean.join(".lake/packages").join(&name);
+        let digest = crate::provenance::package_state(&dir, &name, &rev)?;
+        package_digests.insert(name, digest);
+    }
     generate(&PinSources {
         solidity_lean_rev: &rev,
         solar_verify_pin: verify.as_deref(),
@@ -267,6 +283,7 @@ pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins>
         gen_sh: &gen_sh,
         lean_toolchain: &lean_toolchain,
         lake_manifest: &lake_manifest,
+        package_digests: &package_digests,
     })
 }
 
@@ -1200,6 +1217,12 @@ mod tests {
         manifest: &'a str,
         verify: &'a str,
     ) -> PinSources<'a> {
+        static DIGESTS: std::sync::LazyLock<BTreeMap<String, solar_certify_schema::Sha256>> =
+            std::sync::LazyLock::new(|| {
+                [("a", 0xaa), ("b", 0xbb)]
+                    .map(|(n, b)| (n.to_string(), solar_certify_schema::Sha256([b; 32])))
+                    .into()
+            });
         PinSources {
             solidity_lean_rev: rev,
             solar_verify_pin: Some(verify),
@@ -1207,6 +1230,7 @@ mod tests {
             gen_sh,
             lean_toolchain: "leanprover/lean4:v4.35.0\n",
             lake_manifest: manifest,
+            package_digests: &DIGESTS,
         }
     }
 
@@ -1221,17 +1245,19 @@ mod tests {
             snapbox::str![[r#"
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "pins",
   "body": {
     "packages": [
       {
         "name": "a",
-        "rev": "1111111111111111111111111111111111111111"
+        "rev": "1111111111111111111111111111111111111111",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       {
         "name": "b",
-        "rev": "2222222222222222222222222222222222222222"
+        "rev": "2222222222222222222222222222222222222222",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       }
     ],
     "solar_verify": {
@@ -1896,5 +1922,81 @@ certify: error: <repo> is at <two>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED
         ] {
             assert!(!starts_something(key), "{key}");
         }
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A manifest blob replaced in the object store under its own ID, naming another revision of
+    /// a package whose checkout is at that revision, is refused: the pin writer reads every
+    /// source through verified objects.
+    #[test]
+    fn a_substituted_manifest_blob_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = realpath(tmp.path()).unwrap();
+        let (root, lean, dep) = (top.join("solar"), top.join("lean"), top.join("dep"));
+        for d in [&lean, &dep] {
+            std::fs::create_dir_all(d).unwrap();
+            sh(d, &["init", "-q"]);
+        }
+        crate::util::write(&dep.join("a"), "1\n").unwrap();
+        sh(&dep, &["add", "-A"]);
+        sh(&dep, &["commit", "-q", "-m", "1"]);
+        let first = sh(&dep, &["rev-parse", "HEAD"]);
+        crate::util::write(&dep.join("a"), "2\n").unwrap();
+        sh(&dep, &["commit", "-q", "-am", "2"]);
+        let second = sh(&dep, &["rev-parse", "HEAD"]);
+        let manifest = |rev: &str| {
+            format!(
+                r#"{{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [{{"name": "dep", "type": "git", "url": "x", "rev": "{rev}"}}]}}"#
+            )
+        };
+        crate::util::write(&lean.join("scripts/refinement/gen.sh"), fixture("gen-solc.txt"))
+            .unwrap();
+        crate::util::write(&lean.join("lean-toolchain"), "leanprover/lean4:v4.35.0\n").unwrap();
+        crate::util::write(&lean.join("lake-manifest.json"), manifest(&first)).unwrap();
+        crate::util::write(&lean.join(".gitignore"), ".lake/\n").unwrap();
+        sh(&lean, &["add", "-A"]);
+        sh(&lean, &["commit", "-q", "-m", "pin"]);
+        let pin = sh(&lean, &["rev-parse", "HEAD"]);
+        let packages = lean.join(".lake/packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        sh(&packages, &["clone", "-q", dep.to_str().unwrap(), "dep"]);
+        crate::util::write(&root.join(REV_PATH), format!("{pin}\n")).unwrap();
+        crate::util::write(
+            &root.join(TOOLCHAIN_SHA256_PATH),
+            "953aa1e72283c07686567bb71eeb3fca202baafe2958a7e57987d3b8c4434c25\n",
+        )
+        .unwrap();
+        // The honest manifest names the first revision, which the checkout is not at.
+        assert!(generate_from_checkout(&root, &lean).is_err());
+        // The second revision's manifest, stored as the first's blob.
+        let honest = sh(&lean, &["rev-parse", &format!("{pin}:lake-manifest.json")]);
+        crate::util::write(&lean.join("forged.json"), manifest(&second)).unwrap();
+        let forged = sh(&lean, &["hash-object", "-w", "forged.json"]);
+        let object = |id: &str| lean.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        std::fs::remove_file(object(&honest)).unwrap();
+        std::fs::copy(object(&forged), object(&honest)).unwrap();
+        std::fs::remove_file(lean.join("forged.json")).unwrap();
+        let shown = sh(&lean, &["show", &format!("{pin}:lake-manifest.json")]);
+        assert!(shown.contains(&second), "git show reads the substituted blob");
+        let e = generate_from_checkout(&root, &lean).unwrap_err().to_string();
+        assert!(e.contains(&format!("the object stored as {honest}")), "{e}");
     }
 }
