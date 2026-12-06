@@ -224,6 +224,8 @@ class HeadlineReplay(unittest.TestCase):
             "replayed_count": 10,
             "trusted_count": 0,
             "unaccounted": [],
+            "statement_sha256": "1" * 64,
+            "closure_sha256": "2" * 64,
         }
         return {
             "end_to_end": f"proved (generic, from {self.NS}.final): {self.NS}.headline, {self.NS}.nonVacuous",
@@ -248,6 +250,10 @@ class HeadlineReplay(unittest.TestCase):
             ("partial", self.rec(replayed_count=9)),
             ("trusted", self.rec(trusted_count=1)),
             ("unaccounted", self.rec(unaccounted=["x"])),
+            ("no statement digest", self.rec(statement_sha256=None)),
+            ("short statement digest", self.rec(statement_sha256="1" * 63)),
+            ("no closure digest", self.rec(closure_sha256=None)),
+            ("upper-case closure digest", self.rec(closure_sha256="A" * 64)),
         ):
             self.assertIsNotNone(generic.headline_replay_problem(rec, "foo"), why)
 

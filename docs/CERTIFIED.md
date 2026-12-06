@@ -240,7 +240,8 @@ headline says something of the code. Both follow from `final` by `headline_of_ex
 headline and nonVacuous bind the fresh export. The kernel then replays the closure of `endToEnd`
 with its companion, as it replays final's, so every constant the end-to-end theorems reach is
 replayed in the run; the receipt is the record's `headline_replay`, and generic.py rejects a
-record that claims the generic headline without that receipt in full. Final's closure must be
+record that claims the generic headline without that receipt in full, its statement and closure
+sha256 included. `--replay` compares both digests with the fresh run's receipt. Final's closure must be
 unchanged after the build and the replay. The run records headline and nonVacuous as its
 end-to-end theorems (`generic, from` the final theorem) in place of a contract-specific
 `CERTIFIED/<name>/headline`. A contract that has its own headline keeps it.

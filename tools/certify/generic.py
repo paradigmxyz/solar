@@ -6443,6 +6443,13 @@ def headline_replay_problem(rec, name):
         )
     if not replay_full(rp):
         return "end_to_end: the kernel replay of the generic headline's closure is not accounted for in full"
+    # The digests --replay compares with the fresh run's (FRESH_KEYS): a receipt without them could
+    # not be told from one of another closure or statement.
+    for k in ("closure_sha256", "statement_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(rp.get(k))):
+            return (
+                f"end_to_end: the headline replay's {k} is {rp.get(k)!r}, not a sha256"
+            )
     return None
 
 
@@ -6558,6 +6565,12 @@ FRESH_KEYS = [
     ("headline_replay", "replayed_count"),
     ("headline_replay", "trusted_count"),
     ("headline_replay", "unaccounted"),
+    # The headline's theorem and statement, and the digests that bind them: its statement as the
+    # kernel elaborated it and the closure it replayed.
+    ("headline_replay", "theorem"),
+    ("headline_replay", "statement"),
+    ("headline_replay", "statement_sha256"),
+    ("headline_replay", "closure_sha256"),
 ]
 
 

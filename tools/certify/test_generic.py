@@ -335,6 +335,24 @@ def claims_record():
 BIN = "e" * 64
 
 
+def generic_headline(r):
+    """Make record R's end-to-end theorems the generic headline, with its full kernel replay."""
+    ns = f"Certified.{NAME}.Final"
+    r["end_to_end"] = (
+        f"proved (generic, from {ns}.final): {ns}.headline, {ns}.nonVacuous"
+    )
+    r["headline_replay"] = {
+        "theorem": f"{ns}.endToEnd",
+        "statement": f"{ns}.HeadlineStatement",
+        "closure": 12,
+        "replayed_count": 12,
+        "trusted_count": 0,
+        "unaccounted": [],
+        "statement_sha256": "1" * 64,
+        "closure_sha256": "2" * 64,
+    }
+
+
 # A lifecycle-tier record's provenance-bound inputs (generic.LIFECYCLE_PROVENANCE).
 LIFE_PROV = {
     "bind": {
@@ -972,7 +990,7 @@ class LifecycleRecordReplayArgs(LifecycleRecordReplay):
 class ReplayClaims(unittest.TestCase):
     """record.json is not hashed: --replay must hold its claims to certify-record.json and the fresh run."""
 
-    def make(self, root, edit=None):
+    def make(self, root, edit=None, cr_edit=None):
         cr, rec = claims_record()
         self.repo, base, self.cache = lean_fixture(root)
         d = root / "run"
@@ -1012,6 +1030,8 @@ class ReplayClaims(unittest.TestCase):
         rec["caveats"] = cr["caveats"] = [
             f"solidity-lean at {'a' * 40}, not the pinned {'b' * 40}"
         ]
+        if cr_edit:
+            cr_edit(cr)
         (d / "certify-record.json").write_text(json.dumps(cr))
         files["certify-record.json"] = sha(d / "certify-record.json")
         self.cr_sha = files["certify-record.json"]
@@ -1406,6 +1426,48 @@ class ReplayClaims(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             code, line = self.replay(self.make(pathlib.Path(t)), redigest)
             self.assertEqual(code, 0, line)
+
+    def test_generic_headline_replays(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.make(pathlib.Path(t), generic_headline, generic_headline)
+            code, line = self.replay(d)
+        self.assertEqual(code, 0, line)
+        self.assertTrue(line.startswith("CERTIFIED: replay of "), line)
+
+    def test_archived_headline_digest_edited(self):
+        """A headline digest edited in both archived records, with certify-record.json's run_files
+        digest updated: the fresh run's receipt still gives the digest the kernel computed."""
+        for k in ("statement_sha256", "closure_sha256"):
+
+            def forge(r, k=k):
+                generic_headline(r)
+                r["headline_replay"][k] = "9" * 64
+
+            with self.subTest(k), tempfile.TemporaryDirectory() as t:
+                d = self.make(pathlib.Path(t), forge, forge)
+                code, line = self.replay(d, generic_headline)
+                self.assertEqual(code, 1, line)
+                self.assertTrue(
+                    line.startswith(f"REJECTED: replay: headline_replay.{k} differs"),
+                    line,
+                )
+
+    def test_fresh_headline_differs(self):
+        cases = {
+            "headline_replay.statement_sha256": "statement_sha256",
+            "headline_replay.closure_sha256": "closure_sha256",
+        }
+        for field, k in cases.items():
+
+            def other(r, k=k):
+                generic_headline(r)
+                r["headline_replay"][k] = "8" * 64
+
+            with self.subTest(field), tempfile.TemporaryDirectory() as t:
+                d = self.make(pathlib.Path(t), generic_headline, generic_headline)
+                code, line = self.replay(d, other)
+                self.assertEqual(code, 1, line)
+                self.assertTrue(line.startswith(f"REJECTED: replay: {field}"), line)
 
 
 class ExecutedTree(unittest.TestCase):
