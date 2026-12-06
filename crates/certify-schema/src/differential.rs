@@ -41,6 +41,10 @@ const RESOURCE_HALTS: [&str; 3] = ["OutOfGas", "StackOverflow", "CallTooDeep"];
 
 /// The most lines of Lean's log a report keeps.
 const LOG_LINES: usize = 12;
+/// The most calls the reader regenerates for one report, across every number of draws the
+/// constructor's trials may take: each builds at most two schedules, each stopped within one
+/// argument list past the counted calls.
+const MAX_WORK: u64 = 1 << 18;
 
 /// What a check concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -688,6 +692,39 @@ impl Report {
         constructions: &[&Deploy],
     ) -> Result<(), String> {
         let params = self.function_params()?;
+        // Counts no number of draws can give are refused before any call is built: each
+        // function's within what the generator can make of its parameters, and all of them
+        // within what it makes in one check.
+        for (f, p) in self.functions.iter().zip(&params) {
+            let (fewest, most) = generator::call_bounds(p.as_deref(), storages.len());
+            if !(fewest..=most).contains(&f.calls) {
+                return Err(format!(
+                    "function {} has {} calls, where the generator makes {fewest} to {most} of \
+                     it on {} deployments",
+                    f.signature,
+                    f.calls,
+                    storages.len()
+                ));
+            }
+        }
+        let counted: u64 = self.functions.iter().map(|f| f.calls).sum();
+        if counted > generator::MAX_CALLS as u64 {
+            return Err(format!(
+                "the report counts {counted} calls, more than the {} the generator makes",
+                generator::MAX_CALLS
+            ));
+        }
+        // Each number of draws builds at most two schedules (without and with the payable
+        // functions), each stopped past the counted calls.
+        let work = (draws.len() as u64).saturating_mul(2 * counted);
+        if work > MAX_WORK {
+            return Err(format!(
+                "regenerating {counted} calls twice for each of the {} numbers of draws the \
+                 constructor's trials may take is more than the {MAX_WORK} calls the reader \
+                 builds",
+                draws.len()
+            ));
+        }
         // The refusal from the furthest stage: the counts, then the calls.
         let mut furthest: Option<(u8, String)> = None;
         for &taken in draws {
@@ -714,12 +751,15 @@ impl Report {
         storages: &[&BTreeMap<U256, U256>],
         constructions: &[&Deploy],
     ) -> Result<(), (u8, String)> {
+        // No schedule matching the counts makes more calls than they add up to.
+        let counted = self.functions.iter().map(|f| f.calls).sum::<u64>();
+        let limit = usize::try_from(counted).unwrap_or(usize::MAX);
         let plan = |payable: &[bool]| {
             let functions: Vec<(Option<&[Param]>, bool)> =
                 params.iter().zip(payable).map(|(p, pay)| (p.as_deref(), *pay)).collect();
             let mut rng = Rng(self.seed);
             rng.skip(taken);
-            generator::schedule(&functions, storages, &mut rng).map_err(|e| (0, e))
+            generator::schedule(&functions, storages, limit, &mut rng).map_err(|e| (0, e))
         };
         let plain = plan(&vec![false; params.len()])?;
         let mut made = vec![(0u64, 0u64); params.len()];

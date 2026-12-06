@@ -34,6 +34,8 @@ pub(crate) const PAYABLE_VALUE: u64 = 1000;
 pub(crate) const MAX_WORDS: usize = 32;
 /// The most calls the generator makes in one check.
 pub(crate) const MAX_CALLS: usize = 1 << 16;
+/// The calls of each sequence, all sequences together.
+pub(crate) const SEQUENCE_CALLS_IN_ALL: usize = SEQUENCES * SEQUENCE_CALLS;
 /// The random argument lists the constructor's trials are drawn from.
 const CONSTRUCTOR_RANDOM: usize = 1;
 /// The random argument lists a sequence call is drawn from.
@@ -470,13 +472,21 @@ pub(crate) struct Schedule {
 /// of is called on each of its argument lists from each of the four, once with value 1 on the
 /// all-zero list, and when payable once more with value 1000. The sequences follow, each from a
 /// deployment in turn, each call a random function on a random argument list. Refuses to make
-/// more than [`MAX_CALLS`] calls.
+/// more than `limit` calls, and more than [`MAX_CALLS`] whatever `limit` is.
 pub(crate) fn schedule(
     functions: &[(Option<&[Param]>, bool)],
     deployed: &[&BTreeMap<U256, U256>],
+    limit: usize,
     rng: &mut Rng,
 ) -> Result<Schedule, String> {
-    let too_many = || format!("the generator makes more than {MAX_CALLS} calls");
+    let limit = limit.min(MAX_CALLS);
+    let too_many = || {
+        if limit == MAX_CALLS {
+            format!("the generator makes more than {MAX_CALLS} calls")
+        } else {
+            format!("the generator makes more than the {limit} calls the report counts")
+        }
+    };
     let mut calls = vec![];
     for (d, storage) in deployed.iter().enumerate() {
         let s0: Rc<[(U256, U256)]> = storage.iter().map(|(k, v)| (*k, *v)).collect();
@@ -505,12 +515,15 @@ pub(crate) fn schedule(
                 for s in [&s0, &s_small, &s_wide, &s_high] {
                     calls.push(call(a, 0, s));
                 }
+                if calls.len() > limit {
+                    return Err(too_many());
+                }
             }
             calls.push(call(&lists[0], 1, &s0));
             if *payable {
                 calls.push(call(&lists[0], PAYABLE_VALUE, &s_small));
             }
-            if calls.len() > MAX_CALLS {
+            if calls.len() > limit {
                 return Err(too_many());
             }
         }
@@ -535,10 +548,30 @@ pub(crate) fn schedule(
             });
         }
     }
-    if calls.len() > MAX_CALLS {
+    if calls.len() > limit {
         return Err(too_many());
     }
     Ok(Schedule { calls, singles })
+}
+
+/// The fewest and the most calls [`schedule`] makes of a function with these parameters
+/// (`None` when it builds none) on `deployments` deployments, whatever the draws, without
+/// building any. On each deployment it calls each argument list from four storages, plus once
+/// with value 1 and, when payable, once more; the sequences call it at most
+/// [`SEQUENCE_CALLS_IN_ALL`] times. [`arg_lists`] always makes the all-zero list and one per
+/// dirty word, and at most one more per value of each parameter and per random list; the
+/// number of values and whether a word has a dirty one depend only on its type.
+pub(crate) fn call_bounds(params: Option<&[Param]>, deployments: usize) -> (u64, u64) {
+    let Some(params) = params else { return (0, 0) };
+    if deployments == 0 {
+        return (0, 0);
+    }
+    let mut rng = Rng(0);
+    let dirty = params.iter().filter(|p| dirty_arg(p, &mut rng).is_some()).count() as u64;
+    let values: u64 = params.iter().map(|p| values(p, &mut rng).len() as u64).sum();
+    let (fewest, most) = (1 + dirty, 1 + dirty + values + RANDOM as u64);
+    let d = deployments as u64;
+    (d * (4 * fewest + 1), d * (4 * most + 2) + SEQUENCE_CALLS_IN_ALL as u64)
 }
 
 /// How a list of constructor words is written in the Lean file and its output.

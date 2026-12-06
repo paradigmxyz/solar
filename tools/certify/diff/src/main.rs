@@ -497,7 +497,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         deployed.iter().map(|d| &d.1.storage).collect();
     let functions: Vec<(Option<&[abi::Param]>, bool)> =
         fns.iter().map(|f| (f.params.as_deref().ok(), f.payable)).collect();
-    let schedule = generator::schedule(&functions, &storages, &mut rng)?;
+    let schedule = generator::schedule(&functions, &storages, generator::MAX_CALLS, &mut rng)?;
     let mut calls: Vec<(String, Call, Option<Vec<U256>>)> = vec![];
     for p in &schedule.calls[..schedule.singles] {
         let f = &fns[p.function];

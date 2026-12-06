@@ -580,17 +580,24 @@ fn deployment_storage_is_rendered_as_written() {
 fn functions_have_the_generators_calls() {
     refused(
         &ran_edited(examples::example(Kind::SourceDifferential), |r| {
+            (r.functions[0].calls, r.functions[0].compared) = (7, 7);
+            (r.functions[1].calls, r.functions[1].compared) = (63, 63);
+        }),
+        "function get() has 7 calls, where the generator makes 5 single calls",
+    );
+    refused(
+        &ran_edited(examples::example(Kind::SourceDifferential), |r| {
             (r.calls, r.compared) = (57, 57);
             (r.functions[0].calls, r.functions[0].compared) = (4, 4);
         }),
-        "function get() has 4 calls, where the generator makes 5 single calls",
+        "function get() has 4 calls, where the generator makes 5 to 54 of it on 1 deployments",
     );
     refused(
         &ran_edited(examples::diverging_differential(), |r| {
-            (r.calls, r.compared) = (58, 58);
-            (r.functions[0].calls, r.functions[0].compared) = (14, 14);
+            (r.functions[0].calls, r.functions[0].compared) = (27, 27);
+            (r.functions[1].calls, r.functions[1].compared) = (22, 22);
         }),
-        "function a() has 14 calls, where the generator makes 15 single calls",
+        "function a() has 27 calls, where the generator makes 15 single calls",
     );
 }
 
@@ -864,21 +871,26 @@ fn a_constructor_of_too_many_words_is_refused() {
     }
 }
 
-/// The harness's report of a check with more functions than the generator makes calls of is
-/// refused before more than its most calls are built.
+/// The harness's report of a check with more functions than its counts add up to calls of is
+/// refused before more calls than they count are built, and one counting more calls than the
+/// generator makes before any is built.
 #[test]
 fn a_check_of_too_many_calls_is_refused() {
-    let edited = ran_edited(harness("agree"), |r| {
-        let template = r.functions[1].clone();
-        for n in 0..128 {
-            let mut f = template.clone();
-            f.signature = format!("f{n}(uint256[32])");
-            r.functions.push(f);
-            r.calls += template.calls;
-            r.compared += template.compared;
-        }
-    });
-    refused(&edited, "the generator makes more than 65536 calls");
+    let more_functions = |calls: Option<u64>| {
+        ran_edited(harness("agree"), |r| {
+            let template = r.functions[1].clone();
+            for n in 0..128 {
+                let mut f = template.clone();
+                f.signature = format!("f{n}(uint256[32])");
+                (f.calls, f.compared) = calls.map_or((f.calls, f.compared), |c| (c, c));
+                r.calls += f.calls;
+                r.compared += f.compared;
+                r.functions.push(f);
+            }
+        })
+    };
+    refused(&more_functions(None), "calls the report counts");
+    refused(&more_functions(Some(950)), "more than the 65536 the generator makes");
 }
 
 /// The harness's report of a constructor check whose call 45, a sequence call, shows solc's
@@ -961,4 +973,60 @@ fn malformed_reports_never_crash_the_reader() {
     }
     println!("{read_ok} read, {refused} refused");
     assert_eq!(read_ok + refused, 4000 + 120);
+}
+
+/// The harness's report of a constructor check with its three trials padded to 32 words (Lean's
+/// records matched) and 22 more functions of 32 words claiming one call each is refused from the
+/// counts alone, before any call is built for any number of draws the constructor may take.
+/// The constructor's trials padded to 32 words, so they may take any of 393 numbers of draws,
+/// and 22 functions of 32 words each claiming `calls` calls.
+fn padded_trials_and_wide_functions(calls: u64) -> String {
+    let pad = |hex: &str| format!("{hex}{}", "00".repeat(32 * 32 - (hex.len() - 2) / 2));
+    ran_edited(harness("ctor_agree"), |r| {
+        for run in &mut r.deployment.runs {
+            run.args = pad(&run.args);
+        }
+        let zeros = ",0".repeat(30);
+        for k in ["0", "1", "2"] {
+            r.lean.log = r.lean.log.replacen(
+                &format!("DEPLOYW {k},0 "),
+                &format!("DEPLOYW {k},0{zeros} "),
+                1,
+            );
+        }
+        let template = r.functions[0].clone();
+        for n in 0..22 {
+            let mut f = template.clone();
+            f.signature = format!("f{n}(uint256[32])");
+            f.calls = calls;
+            f.compared = calls;
+            r.functions.push(f);
+        }
+        r.calls += 22 * calls;
+        r.compared += 22 * calls;
+    })
+}
+
+#[test]
+fn impossible_counts_are_refused_before_any_call() {
+    let edited = padded_trials_and_wide_functions(1);
+    let start = std::time::Instant::now();
+    refused(
+        &edited,
+        "function f0(uint256[32]) has 1 calls, where the generator makes 15 to 2802 of it on 3 \
+         deployments",
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn possible_counts_too_costly_to_regenerate_are_refused() {
+    let edited = padded_trials_and_wide_functions(16);
+    let start = std::time::Instant::now();
+    refused(
+        &edited,
+        "regenerating 421 calls twice for each of the 393 numbers of draws the constructor's \
+         trials may take is more than the 262144 calls the reader builds",
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
 }
