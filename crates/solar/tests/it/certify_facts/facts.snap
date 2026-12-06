@@ -1,7 +1,7 @@
 == Base/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -107,7 +107,7 @@
 == Base/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "Base",
@@ -143,9 +143,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Base.times",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 727,
@@ -162,7 +164,7 @@
 == Child/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -222,7 +224,7 @@
 == Child/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "Child",
@@ -234,7 +236,7 @@
 == Facts/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -1166,7 +1168,7 @@
 == Facts/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "Facts",
@@ -1478,9 +1480,11 @@
         },
         "creation_only": true,
         "depth": 0,
+        "exits": [],
         "function": "Facts.constructor",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1311,
@@ -1507,11 +1511,13 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Facts.sum",
         "invariants": [
           "acc <= i * 10"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1758,
@@ -1528,9 +1534,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Facts.countdown",
         "invariants": [],
         "kind": "while",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1945,
@@ -1561,9 +1569,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Facts.nested",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 2182,
@@ -1593,9 +1603,22 @@
         },
         "creation_only": false,
         "depth": 1,
+        "exits": [
+          {
+            "kind": "break",
+            "span": {
+              "column": 29,
+              "end": 2136,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 90,
+              "start": 2131
+            }
+          }
+        ],
         "function": "Facts.nested",
         "invariants": [],
         "kind": "for",
+        "parent": 3,
         "span": {
           "column": 13,
           "end": 2172,
@@ -1622,9 +1645,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Base.times",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 727,
@@ -1669,7 +1694,7 @@
 == IVault/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -1756,7 +1781,7 @@
 == IVault/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "IVault",
@@ -1768,7 +1793,7 @@
 == Math/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -1832,7 +1857,7 @@
 == Math/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "Math",

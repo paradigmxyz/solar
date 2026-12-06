@@ -1069,14 +1069,17 @@ impl<'c, 'a> Facts<'c, 'a> {
                 Some(u) => format!("{}.{}", s(u, "name"), callable_name(holder)),
                 None => callable_name(holder).to_string(),
             };
-            let mut stack = vec![(body, 0u32, true)];
+            // Each node with its depth, whether it is checked arithmetic, and the index in
+            // `loops` of the innermost loop around it.
+            let base = loops.len();
+            let mut stack = vec![(body, 0u32, true, None)];
             let mut found = Vec::new();
-            while let Some((n, depth, checked)) = stack.pop() {
-                let inner = if is_loop(n) {
-                    found.push((n, depth, checked));
-                    depth + 1
+            while let Some((n, depth, checked, parent)) = stack.pop() {
+                let (inner, parent) = if is_loop(n) {
+                    found.push((n, depth, checked, parent));
+                    (depth + 1, Some((base + found.len() - 1) as u32))
                 } else {
-                    depth
+                    (depth, parent)
                 };
                 let checked = checked && nt(n) != "UncheckedBlock";
                 if let Value::Object(map) = n {
@@ -1084,23 +1087,24 @@ impl<'c, 'a> Facts<'c, 'a> {
                     keys.sort();
                     for k in keys.into_iter().rev() {
                         match &map[k] {
-                            v @ Value::Object(_) => stack.push((v, inner, checked)),
+                            v @ Value::Object(_) => stack.push((v, inner, checked, parent)),
                             Value::Array(items) => stack.extend(
                                 items
                                     .iter()
                                     .rev()
                                     .filter(|v| v.is_object())
-                                    .map(|v| (v, inner, checked)),
+                                    .map(|v| (v, inner, checked, parent)),
                             ),
                             _ => {}
                         }
                     }
                 }
             }
-            for (lp, depth, checked) in found {
+            for (lp, depth, checked, parent) in found {
                 let null = Value::Null;
                 let body = obj(lp, "body").unwrap_or(&null);
                 let update = obj(lp, "loopExpression").unwrap_or(&null);
+                let condition = obj(lp, "condition").unwrap_or(&null);
                 loops.push(SourceLoop {
                     function: fname.clone(),
                     kind: match nt(lp) {
@@ -1110,10 +1114,12 @@ impl<'c, 'a> Facts<'c, 'a> {
                     },
                     span: cx.span(lp),
                     depth,
+                    parent,
                     creation_only: creation_loops.contains(&key(lp)),
                     counter: counter(cx, lp, holder, self.slots, checked),
                     trip_count: unroll.get(&key(lp)).map(|&n| Int::from(n)),
                     body: body_words(&[body, update]),
+                    exits: loop_exits(cx, &[condition, body, update]),
                     invariants: invariants(cx, lp),
                 });
             }

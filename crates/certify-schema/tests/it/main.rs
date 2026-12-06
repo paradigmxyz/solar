@@ -1,6 +1,7 @@
 //! The interchange's schema, versions and examples.
 
 mod examples;
+mod loops;
 mod strict;
 
 use snapbox::assert_data_eq;
@@ -16,6 +17,7 @@ const RELEASED: &[(&str, &str)] = &[
     ("2.0", "0466be22cee6df88abdda7fc5d5b819dcb5f642c43b644398df900e64947a159"),
     ("2.1", "8a3304a64f36ac155c93e23a3942f5234daa7e91c6f5c358d3516797b1a88774"),
     ("2.2", "4b8d513015e3a0acf71d398b08a6ff2aa741f3657f00848494d5095e802ac50a"),
+    ("2.3", "eaeb1c826cce7fdd3962d4216313f3984a95cae4afc3c1f3a9d540ba52e41cef"),
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -375,19 +377,41 @@ fn binding_report_matches_its_inventory() {
 
 /// Documents Lean wrote at version 2.0 with its own `ToJson` on real Lean values (`tests/lean/`):
 /// each reads in Rust, and its body writes back byte for byte, at the current version for the
-/// kinds whose shape 2.1 kept and with the 2.0 types for `spec_export`, so the two sides agree on
-/// every shape they hold (nested frame calls and ghost assignments, the while header's exit
-/// list).
+/// kinds whose shape the current version kept and with the 2.0 types for `spec_export` and
+/// `loop_leaves`, so the two sides agree on every shape they hold (nested frame calls and ghost
+/// assignments, the while header's exit list). The 2.0 `loop_leaves` names no loop, so it is
+/// refused at its version.
 #[test]
 fn lean_written_documents_round_trip() {
-    for name in ["frames", "while_header"] {
-        let text = String::from_utf8(read(&format!("tests/lean/{name}.json"))).unwrap();
-        let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(doc.version.to_string(), "2.0");
-        let current =
-            text.replacen(r#""version": "2.0""#, &format!(r#""version": "{VERSION}""#), 1);
-        assert_eq!(doc.to_json(), current, "{name} does not write back as Lean wrote it");
-    }
+    let text = String::from_utf8(read("tests/lean/frames.json")).unwrap();
+    let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("frames: {e}"));
+    assert_eq!(doc.version.to_string(), "2.0");
+    let current = text.replacen(r#""version": "2.0""#, &format!(r#""version": "{VERSION}""#), 1);
+    assert_eq!(doc.to_json(), current, "frames does not write back as Lean wrote it");
+
+    let text = String::from_utf8(read("tests/lean/while_header.json")).unwrap();
+    let e = Envelope::from_json(&text).unwrap_err();
+    assert!(
+        matches!(e, ReadError::Json(_))
+            && e.to_string().contains("a version 2.0 loop_leaves names no loop"),
+        "{e}"
+    );
+    let lean: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let body = serde_json::to_string(&lean["body"]).unwrap();
+    let old: solar_certify_schema::invariant::v2_1::LoopLeaves =
+        solar_certify_schema::strict::from_str(&body).unwrap();
+    let mut again = serde_json::to_value(&old).unwrap();
+    solar_certify_schema::sort_keys(&mut again);
+    assert_eq!(
+        serde_json::to_string_pretty(&again).unwrap(),
+        serde_json::to_string_pretty(&lean["body"]).unwrap(),
+        "while_header does not write back as Lean wrote it"
+    );
+    // Named by the loop it is about, it is a current document.
+    let leaves = old.about(0);
+    assert_eq!(leaves.header.as_ref().unwrap().exits.len(), 2);
+    let current = Envelope::new(leaves.clone()).to_json();
+    assert_eq!(Envelope::from_json(&current).unwrap().document, leaves.into());
 
     let text = String::from_utf8(read("tests/lean/ghost_sets.json")).unwrap();
     let lean: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -490,8 +514,12 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     // The current shape is not 2.0's, and 2.0's is not the current one.
     let current = Envelope::new(examples::example(Kind::SpecExport)).to_json();
     assert!(
-        Envelope::from_json(&current.replacen(r#""version": "2.2""#, r#""version": "2.0""#, 1))
-            .is_err()
+        Envelope::from_json(&current.replacen(
+            &format!(r#""version": "{VERSION}""#),
+            r#""version": "2.0""#,
+            1
+        ))
+        .is_err()
     );
     assert!(
         Envelope::from_json(&text.replacen(r#""version": "2.0""#, r#""version": "2.1""#, 1))
@@ -499,20 +527,29 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     );
 }
 
-/// Every kind but `spec_export` and `pins` reads at 2.0 and 2.1 as the same document it is at
-/// the current version.
+/// Every kind whose shape 2.3 kept (all but `spec_export`, `pins`, `certify_request`, `record` and
+/// the loop kinds `source_facts`, `loop_leaves` and `loop_candidate`, whose earlier versions their
+/// own tests read) reads at 2.0, 2.1 and 2.2 as the same document it is at the current version.
 #[test]
-fn other_kinds_read_at_2_0_and_2_1_as_now() {
+fn other_kinds_read_at_earlier_versions() {
     let mut examples: Vec<Document> = Kind::ALL.iter().map(|&k| examples::example(k)).collect();
     examples.extend([
         examples::evm_stage(),
         examples::recursive_asm_cert(),
         examples::blocked_verdict(),
     ]);
-    let kept = |d: &Document| d.kind() != Kind::SpecExport && d.kind() != Kind::Pins;
-    for document in examples.into_iter().filter(kept) {
+    let changed = [
+        Kind::SpecExport,
+        Kind::Pins,
+        Kind::CertifyRequest,
+        Kind::Record,
+        Kind::SourceFacts,
+        Kind::LoopLeaves,
+        Kind::LoopCandidate,
+    ];
+    for document in examples.into_iter().filter(|d| !changed.contains(&d.kind())) {
         let text = Envelope::new(document.clone()).to_json();
-        for version in ["2.0", "2.1"] {
+        for version in ["2.0", "2.1", "2.2"] {
             let current = format!(r#""version": "{VERSION}""#);
             let old = text.replacen(&current, &format!(r#""version": "{version}""#), 1);
             assert_ne!(old, text);
@@ -552,12 +589,59 @@ fn pins_before_2_2_read_without_packages() {
     // The current shape is not 2.1's: a 2.1 pins with a digest is refused.
     let current = Envelope::new(examples::example(Kind::Pins)).to_json();
     assert!(
-        Envelope::from_json(&current.replacen(r#""version": "2.2""#, r#""version": "2.1""#, 1))
-            .is_err()
+        Envelope::from_json(&current.replacen(
+            &format!(r#""version": "{VERSION}""#),
+            r#""version": "2.1""#,
+            1
+        ))
+        .is_err()
     );
     // And a 2.2 pins without one is refused.
     v["version"] = "2.2".into();
     assert!(Envelope::from_json(&v.to_string()).is_err());
+}
+
+/// A `certify_request` or `record` written at 2.0, 2.1 or 2.2, which has no
+/// `source_closure_sha256`, reads as a run without a frozen closure; the current shape, which has
+/// one, is refused at those versions, and the old shape at the current one.
+#[test]
+fn requests_and_records_before_closures_read_without_one() {
+    use solar_certify_schema::{request::CertifyRequest, run::Record};
+    let without = |document: Document| -> Document {
+        match document {
+            Document::CertifyRequest(r) => {
+                CertifyRequest { source_closure_sha256: None, ..r }.into()
+            }
+            Document::Record(r) => Record { source_closure_sha256: None, ..r }.into(),
+            other => other,
+        }
+    };
+    for kind in [Kind::CertifyRequest, Kind::Record] {
+        let document = without(examples::example(kind));
+        let text = Envelope::new(document.clone()).to_json();
+        let field = "  \"source_closure_sha256\": null,\n";
+        assert_eq!(text.matches(field).count(), 1, "{kind}");
+        let old = text.replacen(field, "", 1);
+        for version in ["2.0", "2.1", "2.2"] {
+            let at = |t: &str| {
+                t.replacen(
+                    &format!(r#""version": "{VERSION}""#),
+                    &format!(r#""version": "{version}""#),
+                    1,
+                )
+            };
+            let read = Envelope::from_json(&at(&old)).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert_eq!(read.version.to_string(), version);
+            assert_eq!(read.document, document, "{kind} at {version}");
+            let current = Envelope::new(examples::example(kind)).to_json();
+            let err = Envelope::from_json(&at(&current)).unwrap_err().to_string();
+            assert!(err.contains("unknown field `source_closure_sha256`"), "{kind}: {err}");
+        }
+        if VERSION.to_string() != "2.1" {
+            let err = Envelope::from_json(&old).unwrap_err().to_string();
+            assert!(err.contains("missing field `source_closure_sha256`"), "{kind}: {err}");
+        }
+    }
 }
 
 /// The compact writer keeps the envelope's fixed key order and sorted body keys, and holds the
@@ -582,7 +666,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.2","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.3","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"

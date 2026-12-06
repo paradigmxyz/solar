@@ -1203,20 +1203,56 @@ fn no_candidate(reason: impl Into<String>, outcome: Option<Outcome>) -> NoCandid
     NoCandidate { reason: reason.into(), outcome: outcome.map(Box::new) }
 }
 
-/// The MIR loop's candidate (`GenInfer.emit`'s one invariant) for `function` (`Contract.f`).
+/// The loop a candidate is about: its function (`Contract.f`), that function's selector (which
+/// tells apart overloads that share the label) and the loop's index in the contract's
+/// `source_facts.loops` (all its loops, not only the function's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopRef {
+    /// The function.
+    pub function: String,
+    /// The function's selector.
+    pub selector: u32,
+    /// The loop's index in the contract's `source_facts.loops`.
+    pub r#loop: u32,
+}
+
+impl LoopRef {
+    /// Refuses `leaves` (the `what` leaves) unless they name this loop: its function, its
+    /// selector and its index. Leaves that name no function or loop, as the positional format's
+    /// may, back no candidate.
+    fn check(&self, what: &str, leaves: &LoopLeaves) -> Result<(), NoCandidate> {
+        let (f, sel, l) = (&self.function, self.selector, self.r#loop);
+        match (leaves.function.as_deref(), leaves.selector, leaves.r#loop) {
+            (Some(lf), ls, Some(ll)) if lf == f && ls == sel && ll == l => Ok(()),
+            (lf, ls, ll) => Err(no_candidate(
+                format!(
+                    "the {what} leaves are about {} ({ls:#010x}) loop {}, not {f}'s ({sel:#010x}) loop {l}",
+                    lf.unwrap_or("an unnamed function"),
+                    ll.map_or("(unnamed)".to_string(), |ll| ll.to_string()),
+                ),
+                None,
+            )),
+        }
+    }
+}
+
+/// The MIR loop's candidate (`GenInfer.emit`'s one invariant) for the loop `at`, from leaves
+/// that name it ([`LoopRef::check`]).
 pub fn mir_candidate(
-    function: &str,
+    at: &LoopRef,
     leaves: &LoopLeaves,
     opts: &Options,
 ) -> Result<LoopCandidate, NoCandidate> {
+    at.check("MIR", leaves)?;
     let out = infer(leaves, opts).map_err(|e| no_candidate(e.to_string(), None))?;
     let Some(invariant) = out.invariant() else {
         let d = out.report["discovery"].clone();
         return Err(no_candidate(format!("no invariant ({d})"), Some(out)));
     };
     Ok(LoopCandidate {
-        function: function.into(),
-        selector: leaves.selector,
+        function: at.function.clone(),
+        r#loop: at.r#loop,
+        selector: at.selector,
         source: CandidateSource::Inferred,
         source_invariant: None,
         invariant,
@@ -1225,14 +1261,17 @@ pub fn mir_candidate(
 
 /// The while route's candidates (`GenWhile.emit`'s source and target invariants): the source loop's
 /// invariant from its `@custom:invariant` annotations when they check, else inferred; the MIR
-/// loop's inferred.
+/// loop's inferred, for the loop `at`: the source and the MIR leaves must both name it
+/// ([`LoopRef::check`]), so no candidate pairs one function's or loop's source with another's MIR.
 pub fn while_candidate(
-    function: &str,
+    at: &LoopRef,
     source: &LoopLeaves,
     mir: &LoopLeaves,
     annotations: &[String],
     opts: &Options,
 ) -> Result<LoopCandidate, NoCandidate> {
+    at.check("source", source)?;
+    at.check("MIR", mir)?;
     let given = (!annotations.is_empty())
         .then(|| {
             source
@@ -1268,8 +1307,9 @@ pub fn while_candidate(
         return Err(no_candidate("no MIR invariant for the while erasure's tree", Some(out)));
     };
     Ok(LoopCandidate {
-        function: function.into(),
-        selector: mir.selector,
+        function: at.function.clone(),
+        r#loop: at.r#loop,
+        selector: at.selector,
         source: from,
         source_invariant: src_inv,
         invariant,

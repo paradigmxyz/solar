@@ -72,7 +72,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = V2_2;
+pub const VERSION: Version = V2_3;
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -338,42 +338,127 @@ fn decode_pins_2_1(body: &str) -> serde_json::Result<Document> {
     Ok(pins.into())
 }
 
+/// A 2.0, 2.1 or 2.2 `certify_request`, read as the current version states it
+/// ([`request::v2_1::upgrade`]): a run without a frozen source closure.
+fn decode_certify_request_2_1(body: &str) -> serde_json::Result<Document> {
+    Ok(request::v2_1::upgrade(strict::from_str(body)?).into())
+}
+
+/// A 2.0, 2.1 or 2.2 `record`, read as the current version states it ([`run::v2_1::upgrade`]): a
+/// run without a frozen source closure.
+fn decode_record_2_1(body: &str) -> serde_json::Result<Document> {
+    Ok(run::v2_1::upgrade(strict::from_str(body)?).into())
+}
+
+/// A `source_facts` at the current version, refused when it does not hold for its loops
+/// ([`source::SourceFacts::validate`]).
+fn decode_source_facts(body: &str) -> serde_json::Result<Document> {
+    let facts = strict::from_str::<source::SourceFacts>(body)?;
+    facts.validate().map_err(|e| {
+        serde_json::Error::custom(format_args!(
+            "a source_facts whose loops do not hold: {}",
+            e.join("; ")
+        ))
+    })?;
+    Ok(facts.into())
+}
+
+/// A 2.0, 2.1 or 2.2 `source_facts`, read as the current version states it
+/// ([`source::v2_1::upgrade`]): one without loops; one with loops is refused, with why.
+fn decode_source_facts_2_1(body: &str, version: Version) -> serde_json::Result<Document> {
+    let facts = strict::from_str::<source::v2_1::SourceFacts>(body)?;
+    let facts = source::v2_1::upgrade(facts).map_err(|e| {
+        serde_json::Error::custom(format_args!(
+            "a version {version} source_facts that the current version cannot state: {e}"
+        ))
+    })?;
+    Ok(facts.into())
+}
+
+/// A 2.0, 2.1 or 2.2 document of a shape `T` that names no loop (`loop_leaves`, `loop_candidate`):
+/// read, to refuse a malformed one as such, then refused, since only the contract's source facts
+/// and routes can tell which loop it is about.
+fn refuse_unnamed_loop<T: de::DeserializeOwned>(
+    body: &str,
+    kind: Kind,
+    version: Version,
+) -> serde_json::Result<Document> {
+    strict::from_str::<T>(body)?;
+    Err(serde_json::Error::custom(format_args!(
+        "a version {version} {kind} names no loop, and the current version names it by its index in the contract's source_facts.loops; write it again"
+    )))
+}
+
 const V2_0: Version = Version { major: 2, minor: 0 };
 const V2_1: Version = Version { major: 2, minor: 1 };
 const V2_2: Version = Version { major: 2, minor: 2 };
+const V2_3: Version = Version { major: 2, minor: 3 };
 
 /// Every document this crate reads: its kind, the version it was written at, and the decoder of
 /// that version's wire shape. A version is read only by its own row; a kind at a version without
 /// a row is refused.
 ///
-/// 2.2 added `pins`' `PackagePin::sha256`, so a 2.0 or 2.1 `pins` reads only when it pins no
-/// package; every other kind's 2.1 shape is its 2.2 shape. 2.1 added `spec_export`'s
-/// `ContractExport.ghost_sets` and `FnFacts.unclassified`, and moved the ghost assignments out of
-/// the bundle; every other kind's 2.0 shape is its 2.1 shape.
+/// 2.3 added `certify_request`'s and `record`'s `source_closure_sha256`, which a 2.0, 2.1 or 2.2
+/// one reads as null (a run without a frozen closure), each `source_facts` loop's `parent` and
+/// `exits`, and the `loop` that `loop_leaves` and `loop_candidate` are about: at 2.0, 2.1 and 2.2 a
+/// `source_facts` without loops reads as 2.3 states it, and any other document of these kinds is
+/// refused, with why. Every other kind's 2.2 shape is its 2.3 shape. 2.2 added `pins`'
+/// `PackagePin::sha256`, so a 2.0 or 2.1 `pins` reads only when it pins no package; every other
+/// kind's 2.1 shape is its 2.2 shape. 2.1 added `spec_export`'s `ContractExport.ghost_sets` and
+/// `FnFacts.unclassified`, and moved the ghost assignments out of the bundle; every other kind's
+/// 2.0 shape is its 2.1 shape.
 pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_3, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_3, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_3, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_3, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_3, decode::<spec::SpecExport>),
+    (Kind::LoopHeads, V2_3, decode::<loops::LoopHeads>),
+    (Kind::SourceFacts, V2_3, decode_source_facts),
+    (Kind::Pins, V2_3, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_3, decode::<cert::AsmCert>),
+    (Kind::LeanReport, V2_3, decode::<lean::LeanReport>),
+    (Kind::ReplayReceipt, V2_3, decode::<lean::ReplayReceipt>),
+    (Kind::Admission, V2_3, decode::<run::Admission>),
+    (Kind::Verdict, V2_3, decode::<run::Verdict>),
+    (Kind::Record, V2_3, decode::<run::Record>),
+    (Kind::RunManifest, V2_3, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_3, decode::<request::CertifyRequest>),
+    (Kind::SolcAst, V2_3, decode::<source::SolcAst>),
+    (Kind::BindingInventory, V2_3, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_3, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_3, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_3, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_3, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_3, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_3, decode::<spec_apply::SpecApplication>),
     (Kind::Stage, V2_2, decode::<stage::Stage>),
     (Kind::StageManifest, V2_2, decode::<manifest::StageManifest>),
     (Kind::Schedule, V2_2, decode::<manifest::Schedule>),
     (Kind::Interface, V2_2, decode::<interface::Interface>),
     (Kind::SpecExport, V2_2, decode::<spec::SpecExport>),
     (Kind::LoopHeads, V2_2, decode::<loops::LoopHeads>),
-    (Kind::SourceFacts, V2_2, decode::<source::SourceFacts>),
+    (Kind::SourceFacts, V2_2, |b| decode_source_facts_2_1(b, V2_2)),
     (Kind::Pins, V2_2, decode::<pins::Pins>),
     (Kind::AsmCert, V2_2, decode::<cert::AsmCert>),
     (Kind::LeanReport, V2_2, decode::<lean::LeanReport>),
     (Kind::ReplayReceipt, V2_2, decode::<lean::ReplayReceipt>),
     (Kind::Admission, V2_2, decode::<run::Admission>),
     (Kind::Verdict, V2_2, decode::<run::Verdict>),
-    (Kind::Record, V2_2, decode::<run::Record>),
+    (Kind::Record, V2_2, decode_record_2_1),
     (Kind::RunManifest, V2_2, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_2, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_2, decode_certify_request_2_1),
     (Kind::SolcAst, V2_2, decode::<source::SolcAst>),
     (Kind::BindingInventory, V2_2, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_2, decode::<binding::BindingReport>),
     (Kind::LoopFuel, V2_2, decode::<cert::LoopFuel>),
-    (Kind::LoopCandidate, V2_2, decode::<invariant::LoopCandidate>),
+    (Kind::LoopCandidate, V2_2, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopCandidate>(b, Kind::LoopCandidate, V2_2)
+    }),
     (Kind::BackendOutput, V2_2, decode::<request::BackendOutput>),
-    (Kind::LoopLeaves, V2_2, decode::<invariant::LoopLeaves>),
+    (Kind::LoopLeaves, V2_2, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopLeaves>(b, Kind::LoopLeaves, V2_2)
+    }),
     (Kind::SpecApplication, V2_2, decode::<spec_apply::SpecApplication>),
     (Kind::Stage, V2_1, decode::<stage::Stage>),
     (Kind::StageManifest, V2_1, decode::<manifest::StageManifest>),
@@ -381,23 +466,27 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Interface, V2_1, decode::<interface::Interface>),
     (Kind::SpecExport, V2_1, decode::<spec::SpecExport>),
     (Kind::LoopHeads, V2_1, decode::<loops::LoopHeads>),
-    (Kind::SourceFacts, V2_1, decode::<source::SourceFacts>),
+    (Kind::SourceFacts, V2_1, |b| decode_source_facts_2_1(b, V2_1)),
     (Kind::Pins, V2_1, decode_pins_2_1),
     (Kind::AsmCert, V2_1, decode::<cert::AsmCert>),
     (Kind::LeanReport, V2_1, decode::<lean::LeanReport>),
     (Kind::ReplayReceipt, V2_1, decode::<lean::ReplayReceipt>),
     (Kind::Admission, V2_1, decode::<run::Admission>),
     (Kind::Verdict, V2_1, decode::<run::Verdict>),
-    (Kind::Record, V2_1, decode::<run::Record>),
+    (Kind::Record, V2_1, decode_record_2_1),
     (Kind::RunManifest, V2_1, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_1, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_1, decode_certify_request_2_1),
     (Kind::SolcAst, V2_1, decode::<source::SolcAst>),
     (Kind::BindingInventory, V2_1, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_1, decode::<binding::BindingReport>),
     (Kind::LoopFuel, V2_1, decode::<cert::LoopFuel>),
-    (Kind::LoopCandidate, V2_1, decode::<invariant::LoopCandidate>),
+    (Kind::LoopCandidate, V2_1, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopCandidate>(b, Kind::LoopCandidate, V2_1)
+    }),
     (Kind::BackendOutput, V2_1, decode::<request::BackendOutput>),
-    (Kind::LoopLeaves, V2_1, decode::<invariant::LoopLeaves>),
+    (Kind::LoopLeaves, V2_1, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopLeaves>(b, Kind::LoopLeaves, V2_1)
+    }),
     (Kind::SpecApplication, V2_1, decode::<spec_apply::SpecApplication>),
     (Kind::Stage, V2_0, decode::<stage::Stage>),
     (Kind::StageManifest, V2_0, decode::<manifest::StageManifest>),
@@ -405,23 +494,27 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Interface, V2_0, decode::<interface::Interface>),
     (Kind::SpecExport, V2_0, decode_spec_export_2_0),
     (Kind::LoopHeads, V2_0, decode::<loops::LoopHeads>),
-    (Kind::SourceFacts, V2_0, decode::<source::SourceFacts>),
+    (Kind::SourceFacts, V2_0, |b| decode_source_facts_2_1(b, V2_0)),
     (Kind::Pins, V2_0, decode_pins_2_1),
     (Kind::AsmCert, V2_0, decode::<cert::AsmCert>),
     (Kind::LeanReport, V2_0, decode::<lean::LeanReport>),
     (Kind::ReplayReceipt, V2_0, decode::<lean::ReplayReceipt>),
     (Kind::Admission, V2_0, decode::<run::Admission>),
     (Kind::Verdict, V2_0, decode::<run::Verdict>),
-    (Kind::Record, V2_0, decode::<run::Record>),
+    (Kind::Record, V2_0, decode_record_2_1),
     (Kind::RunManifest, V2_0, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_0, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_0, decode_certify_request_2_1),
     (Kind::SolcAst, V2_0, decode::<source::SolcAst>),
     (Kind::BindingInventory, V2_0, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_0, decode::<binding::BindingReport>),
     (Kind::LoopFuel, V2_0, decode::<cert::LoopFuel>),
-    (Kind::LoopCandidate, V2_0, decode::<invariant::LoopCandidate>),
+    (Kind::LoopCandidate, V2_0, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopCandidate>(b, Kind::LoopCandidate, V2_0)
+    }),
     (Kind::BackendOutput, V2_0, decode::<request::BackendOutput>),
-    (Kind::LoopLeaves, V2_0, decode::<invariant::LoopLeaves>),
+    (Kind::LoopLeaves, V2_0, |b| {
+        refuse_unnamed_loop::<invariant::v2_1::LoopLeaves>(b, Kind::LoopLeaves, V2_0)
+    }),
     (Kind::SpecApplication, V2_0, decode::<spec_apply::SpecApplication>),
 ];
 

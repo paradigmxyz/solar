@@ -1,7 +1,7 @@
 == SumTen/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -79,7 +79,7 @@
 == SumTen/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "SumTen",
@@ -102,9 +102,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "SumTen.run",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 301,

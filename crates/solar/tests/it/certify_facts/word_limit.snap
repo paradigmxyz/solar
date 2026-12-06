@@ -1,7 +1,7 @@
 == SumTo/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -91,7 +91,7 @@
 == SumTo/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "SumTo",
@@ -127,9 +127,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "SumTo.run",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 311,

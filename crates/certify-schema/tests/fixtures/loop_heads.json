@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "loop_heads",
   "body": {
     "compiler": "0.8.35",

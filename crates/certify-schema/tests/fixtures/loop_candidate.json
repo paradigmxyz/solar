@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "loop_candidate",
   "body": {
     "function": "Bump.bump",
@@ -37,6 +37,7 @@
         }
       }
     },
+    "loop": 0,
     "selector": 1807200729,
     "source": "annotation",
     "source_invariant": {

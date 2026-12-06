@@ -1,7 +1,7 @@
 == A/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -30,7 +30,7 @@
 == A/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "A",
@@ -55,7 +55,7 @@
 == B/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -371,7 +371,7 @@
 == B/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "B",
@@ -419,11 +419,13 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "B.ok_base_loop",
         "invariants": [
           "i <= m && n == old(n) + i"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1461,
@@ -450,11 +452,13 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "B.bad_override_loop",
         "invariants": [
           "i <= m && n == old(n) + i"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1728,

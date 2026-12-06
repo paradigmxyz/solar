@@ -27,7 +27,10 @@ use solar_certify_schema::{
         Tier,
     },
     run::{Admission, Blocked, Code, Hashes, Record, RunManifest, Status, Verdict},
-    source::{Bound, Cmp, Counter, Feature, LoopKind, Recursion, SourceFacts, SourceLoop, Step},
+    source::{
+        Bound, Cmp, Counter, ExitKind, Feature, LoopExit, LoopKind, Recursion, SourceFacts,
+        SourceLoop, Step,
+    },
     spec::{
         BinOp, Bundle, ContractExport, ContractSpec, EnvVar, FnFacts, FnSpec, MappingSlots, Place,
         SpecExport, SpecManifest, Term, Ty,
@@ -279,10 +282,7 @@ pub(crate) fn example(kind: Kind) -> Document {
             immutables: vec![],
             remappings: vec![],
             // Derived from Entry's source digest, as the documented closure digest.
-            source_closure_sha256: Some(solar_certify_schema::manifest::closure_sha256(
-                &[entry_source()],
-                &[],
-            ).unwrap()),
+            source_closure_sha256: Some(entry_closure()),
         }
         .into(),
         Kind::Schedule => Schedule {
@@ -491,25 +491,77 @@ pub(crate) fn example(kind: Kind) -> Document {
         .into(),
         Kind::SourceFacts => SourceFacts {
             contract: "Bump".into(),
-            loops: vec![SourceLoop {
-                function: "Bump.bump".into(),
-                kind: LoopKind::For,
-                span: Span { file: "Bump.sol".into(), start: 120, end: 180, line: 7, column: 9 },
-                depth: 0,
-                creation_only: false,
-                counter: Some(Counter {
-                    var: "i".into(),
-                    bits: 256,
-                    init: Bound::Literal(Int::from(0)),
-                    step: Step::Increment,
-                    cmp: Cmp::Lt,
-                    limit: Bound::Arg(0),
-                    checked: false,
-                }),
-                trip_count: None,
-                body: vec![],
-                invariants: vec![],
-            }],
+            loops: vec![
+                SourceLoop {
+                    function: "Bump.bump".into(),
+                    kind: LoopKind::For,
+                    span: Span { file: "Bump.sol".into(), start: 120, end: 180, line: 7, column: 9 },
+                    depth: 0,
+                    parent: None,
+                    creation_only: false,
+                    counter: Some(Counter {
+                        var: "i".into(),
+                        bits: 256,
+                        init: Bound::Literal(Int::from(0)),
+                        step: Step::Increment,
+                        cmp: Cmp::Lt,
+                        limit: Bound::Arg(0),
+                        checked: false,
+                    }),
+                    trip_count: None,
+                    body: vec![],
+                    exits: vec![],
+                    invariants: vec![],
+                },
+                // A loop nested in another: the inner loop's `break` leaves only the inner loop,
+                // and its `return` both.
+                SourceLoop {
+                    function: "Bump.find".into(),
+                    kind: LoopKind::For,
+                    span: Span { file: "Bump.sol".into(), start: 200, end: 290, line: 10, column: 9 },
+                    depth: 0,
+                    parent: None,
+                    creation_only: false,
+                    counter: Some(Counter {
+                        var: "i".into(),
+                        bits: 256,
+                        init: Bound::Literal(Int::from(0)),
+                        step: Step::Increment,
+                        cmp: Cmp::Lt,
+                        limit: Bound::Literal(Int::from(4)),
+                        checked: true,
+                    }),
+                    trip_count: Some(Int::from(4)),
+                    body: vec!["loop".into(), "break".into(), "return".into()],
+                    exits: vec![LoopExit {
+                        kind: ExitKind::Return,
+                        span: Span { file: "Bump.sol".into(), start: 262, end: 271, line: 12, column: 46 },
+                    }],
+                    invariants: vec![],
+                },
+                SourceLoop {
+                    function: "Bump.find".into(),
+                    kind: LoopKind::While,
+                    span: Span { file: "Bump.sol".into(), start: 230, end: 280, line: 11, column: 13 },
+                    depth: 1,
+                    parent: Some(1),
+                    creation_only: false,
+                    counter: None,
+                    trip_count: None,
+                    body: vec!["break".into(), "return".into()],
+                    exits: vec![
+                        LoopExit {
+                            kind: ExitKind::Break,
+                            span: Span { file: "Bump.sol".into(), start: 250, end: 256, line: 12, column: 34 },
+                        },
+                        LoopExit {
+                            kind: ExitKind::Return,
+                            span: Span { file: "Bump.sol".into(), start: 262, end: 271, line: 12, column: 46 },
+                        },
+                    ],
+                    invariants: vec![],
+                },
+            ],
             recursion: vec![Recursion {
                 functions: vec!["Bump.sum".into()],
                 decreases: Some("n".into()),
@@ -638,6 +690,8 @@ pub(crate) fn example(kind: Kind) -> Document {
             let k = || WExpr::Arg { i: 0 };
             LoopLeaves {
                 function: Some("Bump.bump".into()),
+                // Bump.bump's loop, the first of Bump's source facts.
+                r#loop: 0,
                 selector: 0x6bb7b1d9,
                 nargs: 1,
                 nhw: 2,
@@ -692,6 +746,7 @@ pub(crate) fn example(kind: Kind) -> Document {
             let k = || WExpr::Arg { i: 0 };
             LoopCandidate {
                 function: "Bump.bump".into(),
+                r#loop: 0,
                 selector: 0x6bb7b1d9,
                 source: CandidateSource::Annotation,
                 source_invariant: Some(Invariant {
@@ -754,6 +809,8 @@ pub(crate) fn example(kind: Kind) -> Document {
             replay: Some(replay()),
             // Illustrative: the stage manifest's digest.
             stage_manifest_sha256: Some(illustrative(0x5a)),
+            // The stage manifest's closure digest, as a run of a frozen closure records it.
+            source_closure_sha256: Some(entry_closure()),
             caveats: vec![],
             rest: [("requested_tier".to_string(), serde_json::json!("certified"))].into(),
         }
@@ -806,6 +863,8 @@ fn request() -> Document {
             path: "entry_f4f02513.sol".into(),
             sha256: digest(ENTRY_SOURCE_SHA256),
         },
+        // The stage manifest's closure digest, as a run of a frozen closure carries it.
+        source_closure_sha256: Some(entry_closure()),
         documents: vec![
             doc(Kind::StageManifest, "gen/Entry/stages.json", 0x5a),
             doc(Kind::Interface, "interface.json", 0x1f),
@@ -1045,4 +1104,9 @@ pub(crate) fn blocked_verdict() -> Document {
         exit: 3,
     }
     .into()
+}
+
+/// The digest of Entry's closure: its one source, without remappings.
+fn entry_closure() -> Sha256 {
+    solar_certify_schema::manifest::closure_sha256(&[entry_source()], &[]).unwrap()
 }

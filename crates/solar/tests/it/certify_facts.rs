@@ -42,6 +42,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("crates/solar/tests/it/certify_facts/abicoder_v1.sol", "abicoder_v1"),
     ("crates/solar/tests/it/certify_facts/no_common_version.sol", "no_common_version"),
     ("crates/solar/tests/it/certify_facts/environment.sol", "environment"),
+    ("crates/solar/tests/it/certify_facts/exit_builtins.sol", "exit_builtins"),
+    ("crates/solar/tests/it/certify_facts/overload_loops.sol", "overload_loops"),
 ];
 
 fn solar(source: &str, extra: &[&str]) -> Vec<u8> {
@@ -97,6 +99,9 @@ fn documents(dir: &Path) -> String {
         assert_eq!(read.contract, name);
         assert_eq!(read.write(), interface, "{name}: interface.json is not canonical");
         let read = SourceFacts::read(&facts).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let wire: serde_json::Value = serde_json::from_str(&facts).unwrap();
+        let off = lean_shape(&wire["body"]);
+        assert!(off.is_empty(), "{name}: source_facts.json is not the checker's shape: {off:?}");
         assert_eq!(read.contract, name);
         assert_eq!(read.write(), facts, "{name}: source_facts.json is not canonical");
         out +=
@@ -339,4 +344,67 @@ fn certify_facts_closure_inheritance() {
     assert!(!mixed.iter().any(|f| f.starts_with("inheritance: ")), "{mixed:#?}");
     assert!(mixed.iter().any(|f| f.starts_with("external call: ")), "{mixed:#?}");
     assert!(mixed.iter().any(|f| f.starts_with("inline assembly: ")), "{mixed:#?}");
+}
+
+/// Where a `source_facts` body leaves the shape the pinned checker's strict reader takes:
+/// solidity-lean 46492dc3e, `Certify/Schema/Form.lean` lines 163-164 (`span`) and 254-266
+/// (`sourceFacts`), whose objects name every key they allow and refuse any other.
+fn lean_shape(body: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    fn keys(v: &Value, want: &[&str], at: &str, off: &mut Vec<String>) {
+        let Some(o) = v.as_object() else { return off.push(format!("{at}: not an object")) };
+        let have: Vec<&str> = o.keys().map(String::as_str).collect();
+        let mut want = want.to_vec();
+        want.sort_unstable();
+        let mut have_sorted = have.clone();
+        have_sorted.sort_unstable();
+        if have_sorted != want {
+            off.push(format!("{at}: keys {have_sorted:?}, the checker's {want:?}"));
+        }
+    }
+    const SPAN: &[&str] = &["column", "end", "file", "line", "start"];
+    let mut off = Vec::new();
+    keys(body, &["contract", "features", "loops", "recursion"], "body", &mut off);
+    for (i, l) in body["loops"].as_array().into_iter().flatten().enumerate() {
+        let at = format!("loops[{i}]");
+        keys(
+            l,
+            &[
+                "body",
+                "counter",
+                "creation_only",
+                "depth",
+                "exits",
+                "function",
+                "invariants",
+                "kind",
+                "parent",
+                "span",
+                "trip_count",
+            ],
+            &at,
+            &mut off,
+        );
+        keys(&l["span"], SPAN, &format!("{at}.span"), &mut off);
+        if !l["counter"].is_null() {
+            let counter = ["bits", "checked", "cmp", "init", "limit", "step", "var"];
+            keys(&l["counter"], &counter, &format!("{at}.counter"), &mut off);
+        }
+        for (k, e) in l["exits"].as_array().into_iter().flatten().enumerate() {
+            keys(e, &["kind", "span"], &format!("{at}.exits[{k}]"), &mut off);
+            keys(&e["span"], SPAN, &format!("{at}.exits[{k}].span"), &mut off);
+        }
+    }
+    for (i, f) in body["features"].as_array().into_iter().flatten().enumerate() {
+        keys(
+            f,
+            &["creation_only", "detail", "feature", "span"],
+            &format!("features[{i}]"),
+            &mut off,
+        );
+    }
+    for (i, r) in body["recursion"].as_array().into_iter().flatten().enumerate() {
+        keys(r, &["decreases", "functions", "span"], &format!("recursion[{i}]"), &mut off);
+    }
+    off
 }

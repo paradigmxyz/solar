@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "certify_request",
   "body": {
     "any_caller": true,
@@ -61,6 +61,7 @@
       "path": "entry_f4f02513.sol",
       "sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1"
     },
+    "source_closure_sha256": "5d2d9e11b8fe1fa64f3db07e4f36703f41f05f25a180329ce99818e175cf10e9",
     "succeeds_witness": {
       "args": [
         "1",

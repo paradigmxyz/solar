@@ -944,6 +944,15 @@ pub fn run_prepare(
     // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
     let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;
     let iface: Interface = read_doc(&dir.join(layout.interface(&export.contract)))?;
+    // The facts and the interface are the exported contract's, or nothing joins them.
+    for (doc, named) in [("source_facts", &facts.contract), ("interface", &iface.contract)] {
+        if *named != export.contract {
+            return Err(Error::refused(format!(
+                "the {doc} document is {named}'s, not the exported contract {}'s",
+                export.contract
+            )));
+        }
+    }
     let tier_req: Tier = args.tier.into();
     let generic_opts = generic::Options {
         natspec: matches!(tier_req, Tier::Functional | Tier::Certified),

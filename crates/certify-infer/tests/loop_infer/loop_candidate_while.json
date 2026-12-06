@@ -1,5 +1,6 @@
 {
   "function": "C.f",
+  "loop": 0,
   "selector": 4244640165,
   "source": "annotation",
   "source_invariant": {

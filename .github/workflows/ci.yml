@@ -241,6 +241,18 @@ jobs:
           # interpreter, which must agree with the EVM. The check does not depend on the host, so
           # one job runs it.
           SOLAR_RUN_CALL_EVM_IR: ${{ matrix.os == 'ubuntu-latest' && matrix.rust == 'stable' && '1' || '' }}
+      # The invariant inference's tests that need z3 skip without it; here z3 is installed and
+      # they fail rather than skip.
+      - name: Install z3
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: test solar-certify-infer with z3
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: cargo nextest run --profile ci -p solar-certify-infer
+        env:
+          SOLAR_VERIFY_REQUIRE_Z3: 1
       - name: test C API
         if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
         run: ./crates/capi/test

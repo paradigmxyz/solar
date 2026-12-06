@@ -1,7 +1,7 @@
 == LoopInitializer/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -144,7 +144,7 @@
 == LoopInitializer/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "LoopInitializer",
@@ -167,9 +167,11 @@
         },
         "creation_only": true,
         "depth": 0,
+        "exits": [],
         "function": "LoopInitializer.sum",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 339,

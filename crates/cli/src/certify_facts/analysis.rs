@@ -469,6 +469,31 @@ fn callee(n: &Value) -> &str {
     obj(n, "expression").filter(|e| nt(e) == "Identifier").map_or("", |e| s(e, "name"))
 }
 
+/// The builtin a call invokes (`require`, `assert` or `revert`), by the kind of function sema
+/// resolved its callee to (the type of the call's expression, which parentheses keep), never by
+/// its spelling: a user function named `require` is no builtin, and `(require)(c)` is one.
+fn builtin_call(n: &Value) -> Option<&'static str> {
+    if nt(n) != "FunctionCall" {
+        return None;
+    }
+    let e = obj(n, "expression")?;
+    let id = e.get("typeDescriptions").map_or("", |t| s(t, "typeIdentifier"));
+    ["require", "assert", "revert"].into_iter().find(|b| {
+        id.strip_prefix("t_function_")
+            .and_then(|r| r.strip_prefix(b))
+            .is_some_and(|r| r.starts_with('_'))
+    })
+}
+
+/// The builtin or the function of that name a call invokes, for the checks that refuse either
+/// (the builtin by [`builtin_call`], else the callee's spelling).
+fn exit_like(n: &Value) -> Option<&str> {
+    builtin_call(n).or_else(|| {
+        let c = callee(n);
+        (nt(n) == "FunctionCall" && matches!(c, "require" | "revert" | "assert")).then_some(c)
+    })
+}
+
 /// What a loop's iteration (its body, and a for loop's update) contains that matters to the loop
 /// routes, each named once, in the order the driver checks them.
 pub(super) fn body_words(parts: &[&Value]) -> Vec<String> {
@@ -488,9 +513,7 @@ pub(super) fn body_words(parts: &[&Value]) -> Vec<String> {
                 "Return" => add("return"),
                 "EmitStatement" => add("log"),
                 "RevertStatement" => add("revert"),
-                "FunctionCall" if matches!(callee(n), "require" | "revert" | "assert") => {
-                    add(callee(n))
-                }
+                "FunctionCall" if exit_like(n).is_some() => add(exit_like(n).unwrap_or_default()),
                 "UnaryOperation" => match s(n, "operator") {
                     "delete" => add("delete"),
                     "--" => {
@@ -521,6 +544,43 @@ pub(super) fn body_words(parts: &[&Value]) -> Vec<String> {
     out
 }
 
+/// Where a loop's own source (`parts`: its condition, body and update) leaves an iteration early
+/// or the loop, in source order: its own `break`s and `continue`s (not those of a loop nested in
+/// it), and every `return`, `revert`, `require` and `assert`, nested loops included.
+// NOTE: inline assembly's halts (`return`, `revert`, `stop`) are not listed: the assembly
+// block is a feature outside the subset, which the source facts report on their own.
+pub(super) fn loop_exits(cx: &Cx<'_>, parts: &[&Value]) -> Vec<LoopExit> {
+    let nodes: Vec<&Value> = parts.iter().flat_map(|p| walk(p)).collect();
+    // The `break`s and `continue`s of the loops nested in this one, which leave those.
+    let nested: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| is_loop(n))
+        .flat_map(|l| walk(l))
+        .filter(|n| matches!(nt(n), "Break" | "Continue"))
+        .collect();
+    let own = |n: &Value| !nested.iter().any(|m| std::ptr::eq(*m, n));
+    let mut out: Vec<LoopExit> = nodes
+        .into_iter()
+        .filter_map(|n| {
+            let kind = match nt(n) {
+                "Break" if own(n) => ExitKind::Break,
+                "Continue" if own(n) => ExitKind::Continue,
+                "Return" => ExitKind::Return,
+                "RevertStatement" => ExitKind::Revert,
+                "FunctionCall" => match builtin_call(n)? {
+                    "revert" => ExitKind::Revert,
+                    "require" => ExitKind::Require,
+                    _ => ExitKind::Assert,
+                },
+                _ => return None,
+            };
+            Some(LoopExit { kind, span: cx.span(n) })
+        })
+        .collect();
+    out.sort_by_key(|e| (e.span.start, e.span.end));
+    out
+}
+
 /// Why an iteration made of `parts` is certainly outside the counted loop's erasure.
 fn iteration_refusal(parts: &[&Value], while_loop: bool) -> Option<String> {
     for top in parts {
@@ -548,13 +608,12 @@ fn iteration_refusal(parts: &[&Value], while_loop: bool) -> Option<String> {
                     "revert in the loop: an iteration may only fail with Panic(0x11)".into(),
                 );
             }
-            if t == "FunctionCall" && matches!(callee(n), "require" | "revert") {
+            if let Some(c @ ("require" | "revert")) = exit_like(n) {
                 return Some(format!(
-                    "{} in the loop: an iteration may only fail with Panic(0x11)",
-                    callee(n)
+                    "{c} in the loop: an iteration may only fail with Panic(0x11)"
                 ));
             }
-            if t == "FunctionCall" && callee(n) == "assert" {
+            if exit_like(n) == Some("assert") {
                 return Some("assert in the loop: it fails with Panic(0x01), and an iteration may only fail with Panic(0x11)".into());
             }
             let op = s(n, "operator");

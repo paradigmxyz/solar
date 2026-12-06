@@ -2,7 +2,11 @@
 //! `WExpr` (`SolidCore/Refinement/Generic/Tree.lean`) and `F` (`Verify/LoopSource/Equiv/Inv.lean`),
 //! constructor for constructor.
 
-use crate::Int;
+use crate::{
+    Int,
+    interface::Interface,
+    source::{SourceFacts, SourceLoop, check_loop_ref},
+};
 use serde::{Deserialize, Serialize};
 
 /// `UnOp`.
@@ -121,6 +125,10 @@ pub enum CandidateSource {
 pub struct LoopCandidate {
     /// The function (`Contract.f`).
     pub function: String,
+    /// The loop the candidates are about, by its index in the contract's `source_facts.loops`
+    /// (all its loops, not only the function's), as a route's `loop` names it; that loop is in
+    /// `function` ([`LoopCandidate::check_loop`]).
+    pub r#loop: u32,
     /// Its selector.
     pub selector: u32,
     /// Where the candidates come from.
@@ -229,6 +237,10 @@ pub struct WhileHeader {
 pub struct LoopLeaves {
     /// The function (`Contract.f`), when known.
     pub function: Option<String>,
+    /// The loop whose cut-point leaves these are, by its index in the contract's
+    /// `source_facts.loops` (all its loops, not only the function's), as a route's `loop` names
+    /// it; that loop is in `function`, when given ([`LoopLeaves::check_loop`]).
+    pub r#loop: u32,
     /// Its selector.
     pub selector: u32,
     /// Its argument words.
@@ -247,4 +259,107 @@ pub struct LoopLeaves {
     pub tree_source: Option<String>,
     /// The while route's header.
     pub header: Option<WhileHeader>,
+}
+
+impl LoopCandidate {
+    /// The loop the candidates are about, in their contract's source facts and interface:
+    /// refused when `loop` is not one of its loops, or one outside `function` or its `selector`.
+    pub fn check_loop<'a>(
+        &self,
+        facts: &'a SourceFacts,
+        iface: &Interface,
+    ) -> Result<&'a SourceLoop, String> {
+        check_loop_ref(facts, iface, Some(&self.function), Some(self.selector), self.r#loop)
+    }
+}
+
+impl LoopLeaves {
+    /// The loop whose leaves these are, in their contract's source facts and interface: refused
+    /// when `loop` is not one of its loops, one outside `selector`'s function, or one outside
+    /// `function` when that is given.
+    pub fn check_loop<'a>(
+        &self,
+        facts: &'a SourceFacts,
+        iface: &Interface,
+    ) -> Result<&'a SourceLoop, String> {
+        check_loop_ref(facts, iface, self.function.as_deref(), Some(self.selector), self.r#loop)
+    }
+}
+
+/// The shapes of `loop_leaves` and `loop_candidate` at versions 2.0 and 2.1, which name no loop:
+/// only the contract's source facts and the function's routes can tell which loop one is about,
+/// so a document of these shapes is refused rather than read as the current version.
+pub mod v2_1 {
+    use super::{CandidateSource, Fact, Invariant, Leaf, Tree, WhileHeader};
+    use serde::{Deserialize, Serialize};
+
+    /// `LoopCandidate` at 2.1: without `loop`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct LoopCandidate {
+        pub function: String,
+        pub selector: u32,
+        pub source: CandidateSource,
+        pub source_invariant: Option<Invariant>,
+        pub invariant: Invariant,
+    }
+
+    /// `LoopLeaves` at 2.1: without `loop`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct LoopLeaves {
+        pub function: Option<String>,
+        pub selector: u32,
+        pub nargs: u32,
+        pub nhw: u32,
+        pub cases: Vec<Vec<Fact>>,
+        pub entry: Vec<Leaf>,
+        pub iteration: Vec<Leaf>,
+        pub tree: Option<Tree>,
+        pub tree_source: Option<String>,
+        pub header: Option<WhileHeader>,
+    }
+
+    impl LoopCandidate {
+        /// The candidates at the current version, about `loop` (an index in the contract's
+        /// `source_facts.loops`), which the caller must know from elsewhere.
+        pub fn about(self, r#loop: u32) -> super::LoopCandidate {
+            let Self { function, selector, source, source_invariant, invariant } = self;
+            super::LoopCandidate { function, r#loop, selector, source, source_invariant, invariant }
+        }
+    }
+
+    impl LoopLeaves {
+        /// The leaves at the current version, of `loop` (an index in the contract's
+        /// `source_facts.loops`), which the caller must know from elsewhere.
+        pub fn about(self, r#loop: u32) -> super::LoopLeaves {
+            let Self {
+                function,
+                selector,
+                nargs,
+                nhw,
+                cases,
+                entry,
+                iteration,
+                tree,
+                tree_source,
+                header,
+            } = self;
+            super::LoopLeaves {
+                function,
+                r#loop,
+                selector,
+                nargs,
+                nhw,
+                cases,
+                entry,
+                iteration,
+                tree,
+                tree_source,
+                header,
+            }
+        }
+    }
 }

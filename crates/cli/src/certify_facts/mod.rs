@@ -31,7 +31,10 @@ use solar_certify_schema::{
         Constructor, EntryKind, Event, Function, Immutable, Interface, Mutability, Param, Span,
         StorageVar, Tag, WordType,
     },
-    source::{Bound, Cmp, Counter, Feature, LoopKind, Recursion, SourceFacts, SourceLoop, Step},
+    source::{
+        Bound, Cmp, Counter, ExitKind, Feature, LoopExit, LoopKind, Recursion, SourceFacts,
+        SourceLoop, Step,
+    },
 };
 use solar_data_structures::map::{FxHashMap, FxHashSet};
 use solar_interface::Result;

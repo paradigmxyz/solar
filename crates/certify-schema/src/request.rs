@@ -65,6 +65,10 @@ pub struct CertifyRequest {
     pub tier: Tier,
     /// The source, relative to the request.
     pub source: crate::manifest::SourceFile,
+    /// The digest of the source's frozen import closure (`manifest::closure_sha256` of every
+    /// file the compile read and its remappings), which the stage manifest's
+    /// `source_closure_sha256` equals; `null` for a run of a single source without one.
+    pub source_closure_sha256: Option<Sha256>,
     /// The run's documents: one `stage_manifest` (whose stages are relative to it), one
     /// `interface`, one `source_facts`, one `pins`, and, when the run has them, one
     /// `spec_export`, `loop_heads`, `asm_cert` and `loop_fuel` per loop function.
@@ -177,4 +181,53 @@ pub struct BackendOutput {
     pub fork: String,
     /// The modules, in build order.
     pub modules: Vec<BackendModule>,
+}
+
+/// The 2.0 and 2.1 shape of a [`CertifyRequest`], which has no `source_closure_sha256`.
+pub mod v2_1 {
+    use super::{FunctionRoute, LeanOptions, Negative, SucceedsWitness, Tier};
+    use crate::{Int, request::DocumentRef};
+    use serde::Deserialize;
+
+    /// A [`super::CertifyRequest`] as 2.0 and 2.1 wrote it.
+    #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct CertifyRequest {
+        pub name: String,
+        pub contract: String,
+        pub module: String,
+        pub tier: Tier,
+        pub source: crate::manifest::SourceFile,
+        pub documents: Vec<DocumentRef>,
+        pub constructor_args: Vec<Int>,
+        pub lean: LeanOptions,
+        pub report: String,
+        pub succeeds_witness: Option<SucceedsWitness>,
+        pub routes: Vec<FunctionRoute>,
+        pub any_caller: bool,
+        pub constructor_widths: Vec<u16>,
+        pub negative: Option<Negative>,
+    }
+
+    /// The request as the current version states it: a run without a frozen closure.
+    pub fn upgrade(r: CertifyRequest) -> super::CertifyRequest {
+        super::CertifyRequest {
+            name: r.name,
+            contract: r.contract,
+            module: r.module,
+            tier: r.tier,
+            source: r.source,
+            source_closure_sha256: None,
+            documents: r.documents,
+            constructor_args: r.constructor_args,
+            lean: r.lean,
+            report: r.report,
+            succeeds_witness: r.succeeds_witness,
+            routes: r.routes,
+            any_caller: r.any_caller,
+            constructor_widths: r.constructor_widths,
+            negative: r.negative,
+        }
+    }
 }

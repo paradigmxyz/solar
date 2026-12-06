@@ -350,6 +350,11 @@ pub struct WhileHeader {
 pub struct LoopLeaves {
     /// The function's name, when the exporter gives it (`fn`).
     pub function: Option<String>,
+    /// The loop these leaves are about, by its index in the contract's `source_facts.loops`
+    /// (`loop`): required in the schema-style document, which states it, and absent from the
+    /// positional format, which does not.
+    #[serde(rename = "loop")]
+    pub r#loop: Option<u32>,
     /// Its selector (`sel`).
     pub selector: u32,
     /// The number of call words (`n`): header word `k` is argument `nargs + k`.
@@ -395,7 +400,12 @@ impl LoopLeaves {
         let j = json::parse(text).map_err(LeavesError)?;
         let is_legacy = matches!(j.get("format"), Some(json::J::Str(s)) if s == LEGACY_FORMAT);
         if !is_legacy {
-            return serde_json::from_str(text).map_err(|e| LeavesError(e.to_string()));
+            let leaves: Self =
+                serde_json::from_str(text).map_err(|e| LeavesError(e.to_string()))?;
+            if leaves.r#loop.is_none() {
+                return err("no loop: a loop_leaves document names the loop it is about");
+            }
+            return Ok(leaves);
         }
         Self::from_legacy(&j)
     }
@@ -420,6 +430,7 @@ impl LoopLeaves {
         };
         Ok(Self {
             function: opt_str("fn"),
+            r#loop: None,
             selector: num(field("sel")?)?,
             nargs: num(field("n")?)?,
             nhw: num(field("nhw")?)?,

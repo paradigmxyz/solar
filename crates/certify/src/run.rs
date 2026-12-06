@@ -654,6 +654,7 @@ pub fn request(
         module: inputs.module.clone(),
         tier: inputs.tier,
         source: SourceFile { path: inputs.source.into(), sha256: sha256(source_bytes) },
+        source_closure_sha256: None,
         documents,
         constructor_args: Vec::new(),
         lean: LeanOptions { heartbeats: inputs.heartbeats, max_rec_depth: inputs.max_rec_depth },
@@ -922,6 +923,7 @@ pub fn record(
         end_to_end_statement,
         replay,
         stage_manifest_sha256: Some(stage_manifest_sha256),
+        source_closure_sha256: request.source_closure_sha256,
         caveats,
         rest,
     }

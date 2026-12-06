@@ -10,7 +10,7 @@ use solar_certify_schema::{
     interface::{Interface, Param, WordType},
     request::{FunctionRoute, Route, Tier},
     run::Blocked,
-    source::{Cmp, LoopKind, SourceFacts, SourceLoop, Step},
+    source::{Cmp, LoopKind, SourceFacts, SourceLoop, Step, loop_label, loop_owner, same_contract},
 };
 use std::collections::BTreeMap;
 
@@ -132,10 +132,18 @@ fn cmp_op(c: Cmp) -> &'static str {
 
 /// Why a loop is certainly outside the counted-loop erasure, or `None` when only the erasure can
 /// tell (tools/certify/loop_cuts.py `_loop_refusal`, the parts `source_facts` decides).
-fn loop_refusal(loops: &[SourceLoop], i: usize, external: bool) -> Option<String> {
+fn loop_refusal(
+    loops: &[SourceLoop],
+    iface: &Interface,
+    i: usize,
+    external: bool,
+) -> Option<String> {
     let l = &loops[i];
     let name = bare(&l.function);
-    let count = loops.iter().filter(|m| m.function == l.function).count();
+    // NOTE: overloads share a label; the external function that holds each loop (its selector,
+    // from the interface) tells their loops apart.
+    let owner = |m: &SourceLoop| loop_owner(iface, m).map(|f| f.selector);
+    let count = loops.iter().filter(|m| m.function == l.function && owner(m) == owner(l)).count();
     if !external {
         // loop_cuts.py: a loop in a modifier, the constructor or a callee; source_facts does not
         // say which kind of function holds it, beyond its name.
@@ -273,6 +281,12 @@ fn block(env: &mut Envelope, feature: &str, location: String, detail: String, cr
 /// `no functions` and `constructor parameters` from the interface.
 pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envelope {
     let mut env = Envelope::default();
+    // Facts and an interface of two contracts join nothing: every loop and constructor decision
+    // below reads both.
+    if let Err(why) = same_contract(facts, iface) {
+        block(&mut env, "contract", String::new(), why, false);
+        return env;
+    }
 
     // The features in source order. A recursion feature at a cycle's span is that cycle,
     // decided below; any other is a call through an internal function value (generic.py 1242).
@@ -355,8 +369,10 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
             });
         } else {
             let fname = bare(&l.function);
-            let external = iface.functions.iter().any(|f| f.name == fname);
-            let mut detail = match loop_refusal(&facts.loops, i, external) {
+            // The external function that holds the loop (its name, declaring contract and span):
+            // an internal function that shares an external one's name is not it.
+            let external = loop_owner(iface, l).is_some();
+            let mut detail = match loop_refusal(&facts.loops, iface, i, external) {
                 Some(why) => format!("{fname}: outside the source erasure's counted loop: {why}"),
                 None if l.kind == LoopKind::While => format!(
                     "{fname}: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
@@ -891,44 +907,33 @@ pub fn decide_route(
 /// (loop_cuts.py `loop_shapes`, `while_functions`). Only external functions holding a loop in
 /// their own body are routed; a loop function the envelope blocks has no route.
 ///
-/// A loop belongs to the function of its name whose definition's span holds it, so an override
-/// that holds no loop takes no route from the definition it overrides. A loop that more than one
-/// external function of its name holds is refused: the facts name a loop's function `Contract.f`
-/// without its signature, and a route by that name would be every such overload's. Overloads
-/// that do not hold the loop, such as those beside an overridden base definition's, are not.
+/// A loop belongs to the external function that holds it ([`loop_owner`]: its name, declaring
+/// contract and span), so an override that holds no loop takes no route from the definition it
+/// overrides, and an overload, which shares the name, takes none from another's loop. The route
+/// names the function by the contract's label (`Contract.f`, [`loop_label`]), whichever base
+/// declares it, as the checker's loop parts look it up; the source facts name it by its declaring
+/// contract.
 pub fn routes(
     facts: &SourceFacts,
     iface: &Interface,
     env: &Envelope,
 ) -> Result<Vec<FunctionRoute>, String> {
-    for l in facts.loops.iter().filter(|l| !l.creation_only) {
-        let name = bare(&l.function);
-        let mut owners =
-            iface.functions.iter().filter(|f| f.name == name && within(&l.span, &f.span));
-        if let (Some(a), Some(b)) = (owners.next(), owners.next()) {
-            return Err(format!(
-                "the loop at {} is in `{name}`, which names more than one external function ({}, {}): the route cannot tell which one holds it",
-                line_of(&l.span),
-                a.signature,
-                b.signature
-            ));
-        }
-    }
+    same_contract(facts, iface)?;
     let mut out = Vec::new();
     for f in &iface.functions {
-        let function = format!("{}.{}", iface.contract, f.name);
         let mine: Vec<(usize, &SourceLoop)> = facts
             .loops
             .iter()
             .enumerate()
             .filter(|(_, l)| {
-                !l.creation_only && bare(&l.function) == f.name && within(&l.span, &f.span)
+                !l.creation_only && loop_owner(iface, l).is_some_and(|o| o.selector == f.selector)
             })
             .collect();
         let Some(&(first, l)) = mine.first() else { continue };
+        let function = loop_label(iface, l);
         let route = if let Some(u) = env.unrolled.iter().find(|u| u.index == first) {
             Route::Unrolled { r#loop: first as u32, iterations: u.iterations.clone() }
-        } else if loop_refusal(&facts.loops, first, true).is_some() {
+        } else if loop_refusal(&facts.loops, iface, first, true).is_some() {
             continue;
         } else if l.kind == LoopKind::While {
             Route::While { r#loop: first as u32 }
@@ -938,14 +943,6 @@ pub fn routes(
         out.push(FunctionRoute { function, selector: f.selector, route });
     }
     Ok(out)
-}
-
-/// Whether the span `inner` lies within `outer`, in the same file.
-fn within(
-    inner: &solar_certify_schema::interface::Span,
-    outer: &solar_certify_schema::interface::Span,
-) -> bool {
-    inner.file == outer.file && outer.start <= inner.start && inner.end <= outer.end
 }
 
 /// The constructor's argument widths in bits, when it takes word arguments.
@@ -964,7 +961,11 @@ mod tests {
             "../../certify-schema/tests/fixtures/source_facts.json"
         ))
         .unwrap();
-        serde_json::from_value(doc["body"].clone()).unwrap()
+        let mut facts: SourceFacts = serde_json::from_value(doc["body"].clone()).unwrap();
+        // These tests are about Bump.bump's counted loop, the example's first; its other loops,
+        // nested in Bump.find, illustrate the schema.
+        facts.loops.retain(|l| l.function == "Bump.bump");
+        facts
     }
 
     fn iface() -> Interface {
@@ -1076,6 +1077,33 @@ unsupported: a call through an internal function value, so the call graph is not
                 "bump: outside the source erasure's counted loop: 2 loops in bump: the cut certificate covers one loop per function"
             ]
         );
+        // A loop of an internal function that shares the external one's name: no external
+        // function's definition holds it.
+        let mut internal = iface();
+        internal.functions[0].span.end = 110;
+        let f = facts();
+        assert_data_eq!(
+            envelope(&f, &internal, &Options::default()).reasons[0].reason.detail.clone(),
+            str![
+                "bump: outside the source erasure's counted loop: a loop in internal function bump: the erasure covers a loop in an external function's own body, not in a callee"
+            ]
+        );
+        // An overload's loop is not a second loop of this function: bump(bytes32) holds the
+        // second loop.
+        let two = with(|v| {
+            let mut l = v["loops"][0].clone();
+            l["span"] =
+                json!({"file": "Bump.sol", "start": 520, "end": 560, "line": 30, "column": 9});
+            v["loops"] = json!([v["loops"][0].clone(), l]);
+        });
+        let mut overloads = iface();
+        let mut overload = overloads.functions[0].clone();
+        overload.signature = "bump(bytes32)".into();
+        overload.selector = 9;
+        (overload.span.start, overload.span.end) = (500, 600);
+        overloads.functions.push(overload);
+        let reasons = envelope(&two, &overloads, &Options::default()).reasons;
+        assert!(reasons.iter().all(|r| !r.reason.detail.contains("2 loops")), "{reasons:?}");
         assert_data_eq!(
             refused(&|v| {
                 v["loops"][0]["kind"] = json!("while");
@@ -1100,14 +1128,17 @@ unsupported: a call through an internal function value, so the call graph is not
             refused(&|v| v["loops"][0]["body"] = json!(["log"])),
             refused(&|v| v["loops"][0]["counter"]["step"] = json!("decrement")),
             refused(&|v| v["loops"][0]["function"] = json!("Bump.constructor")),
-            refused(&|v| {
-                let mut inner = v["loops"][0].clone();
-                inner["depth"] = json!(1);
-                inner["span"]["start"] = json!(130);
-                inner["span"]["end"] = json!(170);
-                inner["span"]["line"] = json!(8);
-                v["loops"] = json!([v["loops"][0].clone(), inner]);
-            }),
+            {
+                let mut f = facts();
+                let mut inner = f.loops[0].clone();
+                inner.depth = 1;
+                inner.parent = Some(0);
+                inner.span.start = 130;
+                inner.span.end = 170;
+                inner.span.line = 8;
+                f.loops.push(inner);
+                envelope(&f, &iface(), &Options::default()).reasons[0].reason.detail.clone()
+            },
         ];
         assert_data_eq!(
             lines.join("\n"),
@@ -1280,16 +1311,141 @@ BLOCKED: constructor parameters (1x, first parameter value of type contract D: o
         let mut other = iface();
         other.functions[0].span.file = "Other.sol".into();
         assert!(routes(&f, &other, &env).unwrap().is_empty());
-        // Two overloads of the loop's function: the facts cannot tell which holds it.
+        // Two overloads of the loop's function: the one whose definition holds the loop routes it,
+        // under its selector, and the other takes no route from it.
         let mut two = iface();
         let mut overload = two.functions[0].clone();
         overload.signature = "bump(bytes32)".into();
         overload.selector = 9;
+        (overload.span.start, overload.span.end) = (500, 600);
         two.functions.push(overload);
         assert_data_eq!(
-            routes(&f, &two, &env).unwrap_err(),
+            serde_json::to_string(&routes(&f, &two, &env).unwrap()).unwrap(),
+            str![[
+                r#"[{"function":"Bump.bump","selector":1,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
+            ]]
+        );
+        // The other way round: bump(bytes32)'s definition holds the loop.
+        let n = two.functions.len() - 1;
+        (two.functions[0].span.start, two.functions[0].span.end) = (500, 600);
+        (two.functions[n].span.start, two.functions[n].span.end) = (100, 200);
+        assert_data_eq!(
+            serde_json::to_string(&routes(&f, &two, &env).unwrap()).unwrap(),
+            str![[
+                r#"[{"function":"Bump.bump","selector":9,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
+            ]]
+        );
+        // An internal function that shares the external one's name holds no routed loop.
+        let mut internal = iface();
+        internal.functions[0].span.end = 110;
+        assert!(routes(&f, &internal, &env).unwrap().is_empty());
+    }
+
+    /// A loop a base declares and the contract inherits: the facts name it `Base.bump`, the route
+    /// names it by the contract's label, `Child.bump`, as the checker looks it up, and a
+    /// candidate built from the route passes the schema's loop check against the same facts and
+    /// interface.
+    #[test]
+    fn an_inherited_loop_routes_under_the_contract_s_label() {
+        let f = with(|v| {
+            v["contract"] = json!("Child");
+            v["loops"][0]["function"] = json!("Base.bump");
+            v["loops"][0]["trip_count"] = json!("4");
+        });
+        let mut child = iface();
+        child.contract = "Child".into();
+        for g in &mut child.functions {
+            g.declared_in = "Base".into();
+        }
+        let env = envelope(&f, &child, &Options::default());
+        let routes = routes(&f, &child, &env).unwrap();
+        assert_data_eq!(
+            serde_json::to_string(&routes).unwrap(),
+            str![[
+                r#"[{"function":"Child.bump","selector":1,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
+            ]]
+        );
+        let r = &routes[0];
+        let Route::Unrolled { r#loop, .. } = &r.route else { panic!("{r:?}") };
+        let check = solar_certify_schema::source::check_loop_ref(
+            &f,
+            &child,
+            Some(&r.function),
+            Some(r.selector),
+            *r#loop,
+        );
+        assert_eq!(check.unwrap().function, "Base.bump");
+    }
+
+    /// Child declares g, whose loop its facts list first, and inherits Base's f, whose loop they
+    /// list second; Base's own facts list only f's loop, at index 0.
+    fn child_and_base() -> (SourceFacts, SourceFacts, Interface) {
+        let f_loop = |function: &str| {
+            json!({"function": function, "kind": "for", "depth": 0, "parent": null,
+                "creation_only": false, "counter": null, "trip_count": "4", "body": [],
+                "exits": [], "invariants": [],
+                "span": {"file": "Bump.sol", "start": 120, "end": 180, "line": 7, "column": 9}})
+        };
+        let mut g_loop = f_loop("Child.g");
+        g_loop["span"] =
+            json!({"file": "Bump.sol", "start": 520, "end": 560, "line": 30, "column": 9});
+        let child = with(|v| {
+            v["contract"] = json!("Child");
+            v["loops"] = json!([g_loop, f_loop("Base.f")]);
+        });
+        let base = with(|v| {
+            v["contract"] = json!("Base");
+            v["loops"] = json!([f_loop("Base.f")]);
+        });
+        let mut i = iface();
+        i.contract = "Child".into();
+        i.functions.truncate(1);
+        let mut f = i.functions[0].clone();
+        (f.name, f.signature, f.declared_in) = ("f".into(), "f(uint256)".into(), "Base".into());
+        let mut g = f.clone();
+        (g.name, g.signature, g.declared_in, g.selector) =
+            ("g".into(), "g(uint256)".into(), "Child".into(), 7);
+        (g.span.start, g.span.end) = (500, 600);
+        i.functions = vec![f, g];
+        (child, base, i)
+    }
+
+    /// Base's facts paired with Child's interface join nothing: the routes and the envelope
+    /// refuse them before reading any loop index, and Child's own facts route both loops.
+    #[test]
+    fn facts_of_another_contract_are_refused() {
+        let (child, base, i) = child_and_base();
+        let env = envelope(&child, &i, &Options::default());
+        assert_data_eq!(
+            serde_json::to_string(&routes(&child, &i, &env).unwrap()).unwrap(),
+            str![[
+                r#"[{"function":"Child.f","selector":1,"route":{"unrolled":{"loop":1,"iterations":"4"}}},{"function":"Child.g","selector":7,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
+            ]]
+        );
+        assert_data_eq!(
+            routes(&base, &i, &env).unwrap_err(),
             str![
-                "the loop at line 7 is in `bump`, which names more than one external function (bump(uint256), bump(bytes32)): the route cannot tell which one holds it"
+                "the source facts are Base's and the interface Child's: they describe two contracts"
+            ]
+        );
+        let mixed = envelope(&base, &i, &Options::default());
+        assert_data_eq!(
+            mixed.reasons[0].reason.detail.clone(),
+            str![
+                "the source facts are Base's and the interface Child's: they describe two contracts"
+            ]
+        );
+        assert!(mixed.blocked().is_some());
+        let check = |facts: &SourceFacts, index| {
+            solar_certify_schema::source::check_loop_ref(facts, &i, Some("Child.f"), Some(1), index)
+                .map(|l| l.function.clone())
+        };
+        assert_eq!(check(&child, 1).unwrap(), "Base.f");
+        assert!(check(&child, 0).is_err());
+        assert_data_eq!(
+            check(&base, 0).unwrap_err(),
+            str![
+                "the source facts are Base's and the interface Child's: they describe two contracts"
             ]
         );
     }

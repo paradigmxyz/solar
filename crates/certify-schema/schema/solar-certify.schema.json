@@ -962,6 +962,17 @@
           "$ref": "#/$defs/SourceFile",
           "description": "The source, relative to the request."
         },
+        "source_closure_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The digest of the source's frozen import closure (`manifest::closure_sha256` of every\nfile the compile read and its remappings), which the stage manifest's\n`source_closure_sha256` equals; `null` for a run of a single source without one."
+        },
         "succeeds_witness": {
           "anyOf": [
             {
@@ -991,6 +1002,7 @@
         "report",
         "routes",
         "source",
+        "source_closure_sha256",
         "succeeds_witness",
         "tier"
       ],
@@ -1925,6 +1937,41 @@
         "topic"
       ],
       "type": "object"
+    },
+    "ExitKind": {
+      "description": "How a loop's own source leaves an iteration early, or the loop.",
+      "oneOf": [
+        {
+          "const": "break",
+          "description": "`break`: out of the loop.",
+          "type": "string"
+        },
+        {
+          "const": "continue",
+          "description": "`continue`: on to the loop's next iteration.",
+          "type": "string"
+        },
+        {
+          "const": "return",
+          "description": "`return`: out of the function, and every loop around it.",
+          "type": "string"
+        },
+        {
+          "const": "revert",
+          "description": "`revert(...)` or `revert E(...)`: out of the call.",
+          "type": "string"
+        },
+        {
+          "const": "require",
+          "description": "`require(...)`: out of the call when its condition is false.",
+          "type": "string"
+        },
+        {
+          "const": "assert",
+          "description": "`assert(...)`: out of the call, with a panic, when its condition is false.",
+          "type": "string"
+        }
+      ]
     },
     "Expect": {
       "description": "What a job's compile must do.",
@@ -4207,6 +4254,12 @@
           "$ref": "#/$defs/Invariant",
           "description": "The invariant over the MIR loop."
         },
+        "loop": {
+          "description": "The loop the candidates are about, by its index in the contract's `source_facts.loops`\n(all its loops, not only the function's), as a route's `loop` names it; that loop is in\n`function` ([`LoopCandidate::check_loop`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "selector": {
           "description": "Its selector.",
           "format": "uint32",
@@ -4232,9 +4285,29 @@
       "required": [
         "function",
         "invariant",
+        "loop",
         "selector",
         "source",
         "source_invariant"
+      ],
+      "type": "object"
+    },
+    "LoopExit": {
+      "additionalProperties": false,
+      "description": "A statement or call that leaves a loop's iteration early, or the loop.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ExitKind",
+          "description": "What it is."
+        },
+        "span": {
+          "$ref": "#/$defs/Span",
+          "description": "Where it is: the statement, or the call for `require`, `assert` and `revert(...)`."
+        }
+      },
+      "required": [
+        "kind",
+        "span"
       ],
       "type": "object"
     },
@@ -4371,6 +4444,12 @@
           },
           "type": "array"
         },
+        "loop": {
+          "description": "The loop whose cut-point leaves these are, by its index in the contract's\n`source_facts.loops` (all its loops, not only the function's), as a route's `loop` names\nit; that loop is in `function`, when given ([`LoopLeaves::check_loop`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "nargs": {
           "description": "Its argument words.",
           "format": "uint32",
@@ -4414,6 +4493,7 @@
         "function",
         "header",
         "iteration",
+        "loop",
         "nargs",
         "nhw",
         "selector",
@@ -5371,6 +5451,17 @@
           "description": "Everything else the route records, nested under its own key so that no route key can\nshadow a typed field.",
           "type": "object"
         },
+        "source_closure_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The digest of the source's frozen import closure the run compiled, as its request carries\nit; `null` for a run of a single source without one."
+        },
         "stage_manifest_sha256": {
           "anyOf": [
             {
@@ -5399,6 +5490,7 @@
         "name",
         "replay",
         "rest",
+        "source_closure_sha256",
         "stage_manifest_sha256",
         "status",
         "statuses"
@@ -6200,6 +6292,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "exits": {
+          "description": "Where its own source (its condition, body and update) leaves an iteration early or the\nloop, in source order: every `break` and `continue` that belongs to this loop (not those\nof a loop nested in it, which leave only that one), and every `return`, `revert`,\n`require` and `assert`, nested loops included, since each of those leaves this loop too.\nCalls are not followed: an exit in a function the loop calls is not listed. Each starts\nafter the one before, inside the loop's span.",
+          "items": {
+            "$ref": "#/$defs/LoopExit"
+          },
+          "type": "array"
+        },
         "function": {
           "description": "The function, modifier or constructor it is in (`Contract.f`).",
           "type": "string"
@@ -6214,6 +6313,15 @@
         "kind": {
           "$ref": "#/$defs/LoopKind",
           "description": "Its kind."
+        },
+        "parent": {
+          "description": "The innermost loop that encloses it, by its index in the same [`SourceFacts::loops`];\n`null` at depth 0. The parent is a loop of the same function listed before it, one level\nshallower, whose span holds this one's.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "span": {
           "$ref": "#/$defs/Span",
@@ -6236,9 +6344,11 @@
         "counter",
         "creation_only",
         "depth",
+        "exits",
         "function",
         "invariants",
         "kind",
+        "parent",
         "span",
         "trip_count"
       ],
@@ -8437,7 +8547,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.2. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.3. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8452,7 +8562,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8476,7 +8586,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8500,7 +8610,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8524,7 +8634,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8548,7 +8658,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8572,7 +8682,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8596,7 +8706,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8620,7 +8730,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8644,7 +8754,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8668,7 +8778,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8692,7 +8802,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8716,7 +8826,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8740,7 +8850,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8764,7 +8874,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8788,7 +8898,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8812,7 +8922,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8836,7 +8946,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8860,7 +8970,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8884,7 +8994,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8908,7 +9018,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8932,7 +9042,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8956,7 +9066,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -8980,7 +9090,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [
@@ -9004,7 +9114,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.2"
+          "const": "2.3"
         }
       },
       "required": [

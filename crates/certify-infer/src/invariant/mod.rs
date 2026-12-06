@@ -25,7 +25,9 @@ use alloy_primitives::{Signed, U256};
 use solar_certify_schema::invariant::{BinOp, F, UnOp};
 use std::{collections::HashSet, fmt};
 
-pub use engine::{Engine, Options, Outcome, Target, infer, mir_candidate, while_candidate};
+pub use engine::{
+    Engine, LoopRef, Options, Outcome, Target, infer, mir_candidate, while_candidate,
+};
 
 /// A signed integer wide enough for the linear terms of a model over words.
 pub type Z = Signed<512, 8>;

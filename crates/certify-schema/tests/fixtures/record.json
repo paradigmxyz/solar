@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "record",
   "body": {
     "caveats": [],
@@ -68,6 +68,7 @@
     "rest": {
       "requested_tier": "certified"
     },
+    "source_closure_sha256": "5d2d9e11b8fe1fa64f3db07e4f36703f41f05f25a180329ce99818e175cf10e9",
     "stage_manifest_sha256": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
     "status": "CERTIFIED",
     "statuses": {

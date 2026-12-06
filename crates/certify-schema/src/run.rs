@@ -118,6 +118,9 @@ pub struct Record {
     pub replay: Option<ReplayReceipt>,
     /// The SHA-256 of the stage manifest the run checked.
     pub stage_manifest_sha256: Option<Sha256>,
+    /// The digest of the source's frozen import closure the run compiled, as its request carries
+    /// it; `null` for a run of a single source without one.
+    pub source_closure_sha256: Option<Sha256>,
     /// What the claim leaves out or depends on, in words.
     pub caveats: Vec<String>,
     /// Everything else the route records, nested under its own key so that no route key can
@@ -195,4 +198,45 @@ pub struct RunManifest {
     /// Every receipt file, relative to the manifest, and its SHA-256.
     #[serde(deserialize_with = "crate::strict::map")]
     pub receipts: BTreeMap<String, Sha256>,
+}
+
+/// The 2.0 and 2.1 shape of a [`Record`], which has no `source_closure_sha256`.
+pub mod v2_1 {
+    use super::{BTreeMap, ReplayReceipt, Sha256, Status};
+    use serde::Deserialize;
+
+    /// A [`super::Record`] as 2.0 and 2.1 wrote it.
+    #[derive(Clone, Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct Record {
+        pub name: String,
+        pub contract: String,
+        pub status: Status,
+        #[serde(deserialize_with = "crate::strict::value_map")]
+        pub statuses: BTreeMap<String, serde_json::Value>,
+        #[serde(deserialize_with = "crate::strict::map")]
+        pub end_to_end_statement: BTreeMap<String, Option<String>>,
+        pub replay: Option<ReplayReceipt>,
+        pub stage_manifest_sha256: Option<Sha256>,
+        pub caveats: Vec<String>,
+        #[serde(deserialize_with = "crate::strict::value_map")]
+        pub rest: BTreeMap<String, serde_json::Value>,
+    }
+
+    /// The record as the current version states it: a run without a frozen closure.
+    pub fn upgrade(r: Record) -> super::Record {
+        super::Record {
+            name: r.name,
+            contract: r.contract,
+            status: r.status,
+            statuses: r.statuses,
+            end_to_end_statement: r.end_to_end_statement,
+            replay: r.replay,
+            stage_manifest_sha256: r.stage_manifest_sha256,
+            source_closure_sha256: None,
+            caveats: r.caveats,
+            rest: r.rest,
+        }
+    }
 }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "solc_ast",
   "body": {
     "ast": {

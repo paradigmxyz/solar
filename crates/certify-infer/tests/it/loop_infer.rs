@@ -11,9 +11,9 @@ use snapbox::{Data, assert_data_eq, str};
 use solar_certify_infer::{
     MAX_DEPTH, MAX_NODES,
     invariant::{
-        Engine, Fm, Options, Outcome, Target, all_seqs, annotation, bnorm, engine, fmt_f,
-        halt_goals, halt_goals_w, hyp, infer, lean_f, lean_w, parse_legacy_f, smt, translate,
-        weval, while_candidate,
+        Engine, Fm, LoopRef, Options, Outcome, Target, all_seqs, annotation, bnorm, engine, fmt_f,
+        halt_goals, halt_goals_w, hyp, infer, lean_f, lean_w, mir_candidate, parse_legacy_f, smt,
+        translate, weval, while_candidate,
     },
     leaves::{LoopLeaves, OByte, Out, Tree, WhileHeader, Word, json, word},
 };
@@ -24,8 +24,16 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/loop_infer/cases")
 }
 
+/// Whether z3 runs (`SOLAR_VERIFY_Z3`, else `z3`); the tests that need it skip without it,
+/// unless `SOLAR_VERIFY_REQUIRE_Z3` is set, as in CI, where they fail instead.
 fn have_z3() -> bool {
-    smt::Z3::default().available()
+    let z3 = smt::Z3::default();
+    let found = z3.available();
+    assert!(
+        found || std::env::var_os("SOLAR_VERIFY_REQUIRE_Z3").is_none(),
+        "z3 not found and SOLAR_VERIFY_REQUIRE_Z3 is set"
+    );
+    found
 }
 
 fn a(i: u32) -> Word {
@@ -103,13 +111,21 @@ fn differential() {
     }
 }
 
-/// The positional leaves and the schema-style document read the same.
+/// The positional leaves and the schema-style document read the same; the schema-style
+/// document names the loop its leaves are about, and one that does not is refused.
 #[test]
 fn leaves_round_trip() {
     let l = transfer();
-    assert_eq!((l.nargs, l.nhw, l.selector), (1, 5, 4244640165));
+    assert_eq!((l.nargs, l.nhw, l.selector, l.r#loop), (1, 5, 4244640165, None));
+    let l = LoopLeaves { r#loop: Some(2), ..l };
     let text = serde_json::to_string(&l).unwrap();
+    assert!(text.contains(r#""loop":2"#), "{text}");
     assert_eq!(LoopLeaves::parse(&text).unwrap(), l);
+    let unnamed = serde_json::to_string(&LoopLeaves { r#loop: None, ..l }).unwrap();
+    assert_data_eq!(
+        LoopLeaves::parse(&unnamed).unwrap_err().to_string(),
+        str!["loop leaves: no loop: a loop_leaves document names the loop it is about"]
+    );
     let big = r#"{"format":"loop leaves 1","sel":1,"n":0,"nhw":0,"cases":[],"le":[[[],["back",[["lit",115792089237316195423570985008687907853269984665640564039457584007913129639935]]]]],"li":[]}"#;
     let l = LoopLeaves::parse(big).unwrap();
     assert_eq!(l.entry[0].out, Out::Back { words: vec![Word::lit(U256::MAX)] });
@@ -576,17 +592,92 @@ fn while_route_candidate() {
         LoopLeaves::parse(&std::fs::read_to_string(dir.join("leaves.json")).unwrap()).unwrap();
     let mir = transfer();
     let opts = Options { target: None, ..Options::default() };
+    let sel = mir.selector;
     let mir = LoopLeaves {
         tree: Some(Target::ReturnsArg(0).tree()),
         tree_source: Some("erasure".into()),
-        ..mir
+        ..named(mir, "C.f", sel, 0)
     };
-    let c = while_candidate("C.f", &src, &mir, &["i <= n".into()], &opts).unwrap();
+    let src = named(src, "C.f", sel, 0);
+    // C.f's loop is its contract's only one.
+    let at = LoopRef { function: "C.f".into(), selector: sel, r#loop: 0 };
+    let c = while_candidate(&at, &src, &mir, &["i <= n".into()], &opts).unwrap();
     assert_eq!(c.source, CandidateSource::Annotation);
-    let text = serde_json::to_string_pretty(&c).unwrap() + "\n";
+    let text = serde_json::to_string_pretty(&c).unwrap()
+        + "
+";
     assert_same_up_to_z3(&text, &fixtures().join("../loop_candidate_while.json"));
-    let none = while_candidate("C.f", &src, &mir, &["i <= m".into()], &opts).unwrap();
+    let none = while_candidate(&at, &src, &mir, &["i <= m".into()], &opts).unwrap();
     assert_eq!(none.source, CandidateSource::Inferred);
+}
+
+/// `leaves` as the leaves of the loop `r#loop` of `function`, whose selector is `selector`.
+fn named(leaves: LoopLeaves, function: &str, selector: u32, r#loop: u32) -> LoopLeaves {
+    LoopLeaves { function: Some(function.into()), selector, r#loop: Some(r#loop), ..leaves }
+}
+
+/// The same leaves back no candidate for another loop of their function, nor for leaves that
+/// name no loop: each candidate is about the loop its leaves name.
+#[test]
+fn a_candidate_refuses_leaves_of_another_loop() {
+    let opts = Options::default();
+    let leaves = named(transfer(), "C.f", 0x11, 0);
+    let other = LoopRef { function: "C.f".into(), selector: 0x11, r#loop: 1 };
+    assert_data_eq!(
+        mir_candidate(&other, &leaves, &opts).unwrap_err().reason,
+        str!["the MIR leaves are about C.f (0x00000011) loop 0, not C.f's (0x00000011) loop 1"]
+    );
+    assert_data_eq!(
+        while_candidate(&other, &leaves, &leaves, &[], &opts).unwrap_err().reason,
+        str!["the source leaves are about C.f (0x00000011) loop 0, not C.f's (0x00000011) loop 1"]
+    );
+    let at = LoopRef { function: "C.f".into(), selector: 0x11, r#loop: 0 };
+    let unnamed = LoopLeaves { function: None, selector: 0x11, ..transfer() };
+    assert_data_eq!(
+        mir_candidate(&at, &unnamed, &opts).unwrap_err().reason,
+        str![
+            "the MIR leaves are about an unnamed function (0x00000011) loop (unnamed), not C.f's (0x00000011) loop 0"
+        ]
+    );
+}
+
+/// A while candidate pairs no function's source loop with another function's MIR loop.
+#[test]
+fn a_while_candidate_refuses_cross_function_leaves() {
+    let opts = Options::default();
+    let at = LoopRef { function: "C.f".into(), selector: 0x11, r#loop: 0 };
+    let src = named(transfer(), "C.f", 0x11, 0);
+    let mir = named(transfer(), "C.g", 0x11, 0);
+    assert_data_eq!(
+        while_candidate(&at, &src, &mir, &[], &opts).unwrap_err().reason,
+        str!["the MIR leaves are about C.g (0x00000011) loop 0, not C.f's (0x00000011) loop 0"]
+    );
+    assert_data_eq!(
+        while_candidate(&at, &mir, &src, &[], &opts).unwrap_err().reason,
+        str!["the source leaves are about C.g (0x00000011) loop 0, not C.f's (0x00000011) loop 0"]
+    );
+}
+
+/// Overloads share a label: leaves with the same function label and loop index but another
+/// selector are another function's, and back no candidate, for either input.
+#[test]
+fn a_candidate_refuses_an_overload_s_leaves() {
+    let opts = Options::default();
+    let at = LoopRef { function: "C.f".into(), selector: 0x11, r#loop: 0 };
+    let src = named(transfer(), "C.f", 0x11, 0);
+    let mir = named(transfer(), "C.f", 0x22, 0);
+    assert_data_eq!(
+        while_candidate(&at, &src, &mir, &[], &opts).unwrap_err().reason,
+        str!["the MIR leaves are about C.f (0x00000022) loop 0, not C.f's (0x00000011) loop 0"]
+    );
+    assert_data_eq!(
+        while_candidate(&at, &mir, &src, &[], &opts).unwrap_err().reason,
+        str!["the source leaves are about C.f (0x00000022) loop 0, not C.f's (0x00000011) loop 0"]
+    );
+    assert_data_eq!(
+        mir_candidate(&at, &mir, &opts).unwrap_err().reason,
+        str!["the MIR leaves are about C.f (0x00000022) loop 0, not C.f's (0x00000011) loop 0"]
+    );
 }
 
 /// Asserts that `actual` is the document recorded at `path` up to what z3 chooses, and shows the

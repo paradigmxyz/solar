@@ -1,7 +1,7 @@
 == Control/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -578,7 +578,7 @@
 == Control/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "Control",
@@ -686,11 +686,13 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Control.ok_while",
         "invariants": [
           "i <= n"
         ],
         "kind": "while",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 235,
@@ -705,9 +707,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Control.ok_no_invariant",
         "invariants": [],
         "kind": "while",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 480,
@@ -722,9 +726,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Control.bad_no_invariant",
         "invariants": [],
         "kind": "while",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 755,
@@ -751,9 +757,11 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Control.bad_noninductive_candidate",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1096,
@@ -782,11 +790,24 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "break",
+            "span": {
+              "column": 26,
+              "end": 1309,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 34,
+              "start": 1304
+            }
+          }
+        ],
         "function": "Control.ok_break",
         "invariants": [
           "i <= 10"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1320,
@@ -815,11 +836,24 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "break",
+            "span": {
+              "column": 26,
+              "end": 1533,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 41,
+              "start": 1528
+            }
+          }
+        ],
         "function": "Control.bad_break",
         "invariants": [
           "i <= 10"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1544,
@@ -848,11 +882,24 @@
         },
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "continue",
+            "span": {
+              "column": 29,
+              "end": 1777,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 48,
+              "start": 1769
+            }
+          }
+        ],
         "function": "Control.ok_continue",
         "invariants": [
           "i <= n && s <= i"
         ],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1805,
@@ -867,11 +914,13 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "Control.bad_decreases",
         "invariants": [
           "i <= n"
         ],
         "kind": "while",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 2165,

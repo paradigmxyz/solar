@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.2", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.3", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -29,7 +29,7 @@ Every file is an envelope:
 | `stage_manifest` | `solar -Zemit-lean-stages` | driver, Lean | what binds the stages to the source, the compiler build, the options and the bytecode; each stage's digest, pass invocation and predecessor |
 | `schedule` | `solar -Zemit-lean-stages` | driver | where stack scheduling put each MIR block and value |
 | `interface` | `solar -Zemit-certify-facts` | driver, Lean | selectors, signatures, ABI words, events, constructor, immutables, storage layout, linearization, NatSpec |
-| `source_facts` | `solar -Zemit-certify-facts` | driver | loops (counters, bounds, trip counts), recursion, features outside the subset |
+| `source_facts` | `solar -Zemit-certify-facts` | driver | loops (nesting, exits, counters, bounds, trip counts), recursion, features outside the subset |
 | `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, and the constructor's spec |
 | `loop_heads` | `solar-verify --emit-loop-heads-doc` | driver | what each SSA term at every loop head denotes |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
@@ -86,7 +86,12 @@ body, a map such as a record's statuses, or a free-form value such as solc's AST
 or a constructor's fields are written as an array, when a constructor without fields is written
 as anything but its name, or one with fields as anything but an object whose only key is its
 name, and when a field is missing or unknown. The envelope's body is decoded straight from its
-text, never through an intermediate JSON value that would merge duplicate keys.
+text, never through an intermediate JSON value that would merge duplicate keys. A `source_facts`
+is also refused when its loops do not hold together (`SourceFacts::validate`): a loop's or an
+exit's span is empty, a parent is not an earlier loop of the same function one level shallower
+that holds it, a loop at depth 0 has a parent or a deeper one none, or exits are out of source
+order or outside their loop. A `loop_leaves` or `loop_candidate` names its loop by its index in
+the contract's `source_facts.loops`; readers that hold both check it with `check_loop`.
 
 ## Versioning
 
@@ -119,6 +124,18 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   states it; one that pins a package is refused, with why, since 2.2 cannot state a package
   without its digest (regenerate it with `solar-certify pins --write`). Every other kind's 2.1
   shape is its 2.2 shape, and reads with the same types.
+- **2.3**: `certify_request` and `record` add `source_closure_sha256`, the digest of the frozen
+  import closure a run compiled (`manifest::closure_sha256`, the stage manifest's), or null for a
+  run of one source; a 2.0, 2.1 or 2.2 one reads with null (`request::v2_1`, `run::v2_1`). Each
+  `source_facts` loop adds `parent`, the index of the innermost loop around it (null at depth 0),
+  and `exits` (`break`, `continue`, `return`, `revert`, `require`,
+  `assert` with their spans, in source order), which the reader validates; `loop_leaves` and `loop_candidate` add `loop`, the
+  index in the contract's `source_facts.loops` of the loop they are about, which must be in their
+  label and in their selector's external function, which the contract's `interface` gives
+  (`source::check_loop_ref`, `loop_owner`; the facts carry no selector). A 2.0, 2.1 or 2.2
+  `source_facts` without loops reads as 2.3 states it; one with loops, and any 2.0, 2.1 or 2.2
+  `loop_leaves` or `loop_candidate`, is refused with why (`source::v2_1`, `invariant::v2_1`).
+  Every other kind's 2.2 shape is its 2.3 shape, and reads with the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

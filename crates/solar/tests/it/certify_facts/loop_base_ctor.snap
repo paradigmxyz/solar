@@ -1,7 +1,7 @@
 == LoopBase/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -77,7 +77,7 @@
 == LoopBase/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "LoopBase",
@@ -100,9 +100,11 @@
         },
         "creation_only": true,
         "depth": 0,
+        "exits": [],
         "function": "LoopBase.constructor",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 215,
@@ -119,7 +121,7 @@
 == LoopBaseCtor/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -226,7 +228,7 @@
 == LoopBaseCtor/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "LoopBaseCtor",
@@ -262,9 +264,11 @@
         },
         "creation_only": true,
         "depth": 0,
+        "exits": [],
         "function": "LoopBase.constructor",
         "invariants": [],
         "kind": "for",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 215,

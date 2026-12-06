@@ -1,7 +1,7 @@
 == DoWhile/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -399,7 +399,7 @@
 == DoWhile/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.2",
+  "version": "2.3",
   "kind": "source_facts",
   "body": {
     "contract": "DoWhile",
@@ -510,9 +510,32 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "return",
+            "span": {
+              "column": 24,
+              "end": 332,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 9,
+              "start": 324
+            }
+          },
+          {
+            "kind": "continue",
+            "span": {
+              "column": 13,
+              "end": 371,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 11,
+              "start": 363
+            }
+          }
+        ],
         "function": "DoWhile.ok_continue",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 397,
@@ -530,9 +553,32 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "return",
+            "span": {
+              "column": 24,
+              "end": 586,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 20,
+              "start": 578
+            }
+          },
+          {
+            "kind": "continue",
+            "span": {
+              "column": 13,
+              "end": 625,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 22,
+              "start": 617
+            }
+          }
+        ],
         "function": "DoWhile.bad_continue",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 651,
@@ -547,9 +593,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "DoWhile.ok_runs_once",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 841,
@@ -564,9 +612,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "DoWhile.bad_runs_once",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1013,
@@ -581,9 +631,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "DoWhile.ok_count",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1227,
@@ -598,9 +650,11 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [],
         "function": "DoWhile.bad_count",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1420,
@@ -617,9 +671,22 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "break",
+            "span": {
+              "column": 25,
+              "end": 1581,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 61,
+              "start": 1576
+            }
+          }
+        ],
         "function": "DoWhile.ok_break",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1606,
@@ -636,9 +703,22 @@
         "counter": null,
         "creation_only": false,
         "depth": 0,
+        "exits": [
+          {
+            "kind": "break",
+            "span": {
+              "column": 25,
+              "end": 1768,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 69,
+              "start": 1763
+            }
+          }
+        ],
         "function": "DoWhile.bad_break",
         "invariants": [],
         "kind": "doWhile",
+        "parent": null,
         "span": {
           "column": 9,
           "end": 1793,

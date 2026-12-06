@@ -1702,6 +1702,7 @@ mod tests {
             module: "Certified.entry_1".into(),
             tier: Tier::Compiled,
             source: SourceFile { path: "C.sol".into(), sha256: Sha256::default() },
+            source_closure_sha256: None,
             documents: vec![DocumentRef {
                 kind: Kind::StageManifest,
                 path: "gen/stages.json".into(),
