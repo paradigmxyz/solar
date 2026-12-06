@@ -364,12 +364,13 @@ jobs:
         with:
           cache-on-failure: true
           cache-targets: false
-      # `forge equivalence` needs a Forge built after
-      # foundry-rs/foundry#18065, that is, a nightly from 2026-11-12 on.
+      # The smoke expectations follow Forge's symbolic engine, which changes
+      # between nightlies, so pin one. `forge equivalence` needs
+      # foundry-rs/foundry#18065 and the Vault expectation needs #18936.
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
-          version: nightly
+          version: nightly-288a331648e7e5e330927cecdbdd4e22ed4eacb0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
@@ -428,12 +429,13 @@ jobs:
         with:
           cache-on-failure: true
           cache-targets: false
-      # `forge equivalence` needs a Forge built after
-      # foundry-rs/foundry#18065, that is, a nightly from 2026-11-12 on.
+      # The smoke expectations follow Forge's symbolic engine, which changes
+      # between nightlies, so pin one. `forge equivalence` needs
+      # foundry-rs/foundry#18065 and the Vault expectation needs #18936.
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
-          version: nightly
+          version: nightly-288a331648e7e5e330927cecdbdd4e22ed4eacb0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
