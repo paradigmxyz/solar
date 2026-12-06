@@ -31,6 +31,7 @@ Terms used below:
 |---|---|
 | Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c` for the legacy runs below, `942b3668d90457c2c7796833169846b27180a2b9` for the whilesum run |
 | solidity-lean, the Lean side | `0751c3cc4a99ca775628d758be813af85921ab66`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev) |
+| solidity-lean for the generic driver | `46492dc3e4eb4f99f45b7f8e33af72d56d01bd49`, from [solidity-lean.shell.rev](../tools/certify/solidity-lean.shell.rev), read by [generic.py](../tools/certify/generic.py) and [scripts/certify](../scripts/certify) only |
 | Lean | `leanprover/lean4:v4.35.0` ([lean-toolchain](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/lean-toolchain)) |
 | Mathlib | `v4.35.0`, `56a005855ea17e0b0958f73ec801ae140b0a1679` |
 | EthLib | `2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a` |

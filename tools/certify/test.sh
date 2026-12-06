@@ -26,7 +26,7 @@ solar="$(realpath "${SOLAR:-$root/target/debug/solar}")"
 [[ -x "$solar" ]] || { echo "error: no solar binary at $solar" >&2; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-pin="$(tr -d '[:space:]' < "$root/tools/certify/solidity-lean.rev")"
+pin="$(tr -d '[:space:]' < "$root/tools/certify/solidity-lean.shell.rev")"
 failures=0
 
 # The driver admits its lake builds only inside a capped cgroup (tools/certify/admit.sh, on the

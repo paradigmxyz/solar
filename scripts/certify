@@ -17,7 +17,8 @@
 #
 # Steps:
 # 1. The solidity-lean checkout: SOLIDITY_LEAN_DIR, which must be at the commit in
-#    tools/certify/solidity-lean.rev, else a checkout of that commit in
+#    tools/certify/solidity-lean.shell.rev (this driver's pin; the Rust driver and the other
+#    tools keep tools/certify/solidity-lean.rev), else a checkout of that commit in
 #    target/certify/solidity-lean that the driver owns.
 # 2. solar: SOLAR names the binary, else cargo builds this checkout's (CERTIFY_SKIP_BUILD=1
 #    uses target/debug/solar as it is). Its version must name a commit whose compiler sources
@@ -288,8 +289,8 @@ done
 cap="$(python3 -c 'import sys; print("".join(p[:1].upper() + p[1:] for p in sys.argv[1].split("_")))' "$name")"
 
 echo "== 1. the pinned solidity-lean checkout"
-pin="$(tr -d '[:space:]' < "$here/solidity-lean.rev")"
-lean_dir="$(bash "$here/checkout.sh" "$examples/$name")" || exit 1
+pin="$(tr -d '[:space:]' < "$here/solidity-lean.shell.rev")"
+lean_dir="$(CERTIFY_PIN_REV=solidity-lean.shell.rev bash "$here/checkout.sh" "$examples/$name")" || exit 1
 head="$(git -C "$lean_dir" rev-parse HEAD)"
 # With CERTIFY_PIN_BASE, checkout.sh accepted HEAD only as one clean commit on the pin touching
 # nothing but $examples/$name: that is provenance, not a caveat. Any other commit is a caveat.

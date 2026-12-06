@@ -263,7 +263,7 @@ class SourceModuleImport(unittest.TestCase):
 
 class ComposedPinnedApi(unittest.TestCase):
     """Every externally qualified constant the Composed template itself writes (not the binding's
-    names) is a declaration of the pinned solidity-lean (tools/certify/solidity-lean.rev), at the
+    names) is a declaration of the pinned solidity-lean (tools/certify/solidity-lean.shell.rev), at the
     file and namespace below; the smoke box at 822e0c6c failed on Verify.Lifecycle.Deploys, which
     does not exist (Deploys is SolidCore.Refinement's)."""
 
@@ -316,8 +316,8 @@ class ComposedPinnedApi(unittest.TestCase):
         template = names - bound
         self.assertEqual(template, set(self.PINNED), sorted(template))
         self.assertEqual(
-            (HERE / "solidity-lean.rev").read_text().strip(),
-            "0751c3cc4a99ca775628d758be813af85921ab66",
+            (HERE / "solidity-lean.shell.rev").read_text().strip(),
+            "46492dc3e4eb4f99f45b7f8e33af72d56d01bd49",
         )
 
     def test_reachable_through_imports(self):

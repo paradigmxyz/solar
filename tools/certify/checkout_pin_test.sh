@@ -80,6 +80,17 @@ else ok "an unpinned HEAD without CERTIFY_PIN_BASE is refused"; fi
 if co CERTIFY_PIN_BASE="$pin" bash "$tmp/root/tools/certify/checkout.sh"; then bad "CERTIFY_PIN_BASE without an inputs directory is accepted"
 else ok "CERTIFY_PIN_BASE without an inputs directory is refused"; fi
 
+# CERTIFY_PIN_REV selects the shell driver's pin file, and no other; without it the pin stays
+# tools/certify/solidity-lean.rev's.
+echo "$pin" > "$tmp/root/tools/certify/solidity-lean.shell.rev"; echo "$other" > "$tmp/root/tools/certify/solidity-lean.rev"
+if co CERTIFY_PIN_BASE="$pin" CERTIFY_PIN_REV=solidity-lean.shell.rev bash "$tmp/root/tools/certify/checkout.sh" Certified/foo; then ok "CERTIFY_PIN_REV reads the shell pin"
+else cat "$tmp/out" >&2; bad "CERTIFY_PIN_REV does not read the shell pin"; fi
+if co CERTIFY_PIN_BASE="$pin" bash "$tmp/root/tools/certify/checkout.sh" Certified/foo; then bad "the shell pin is read without CERTIFY_PIN_REV"
+elif grep -q "is not the pin $other of tools/certify/solidity-lean.rev" "$tmp/out"; then ok "without CERTIFY_PIN_REV the pin is solidity-lean.rev's"; else cat "$tmp/out" >&2; bad "the default pin file is not named"; fi
+if co CERTIFY_PIN_BASE="$pin" CERTIFY_PIN_REV=../solidity-lean.rev bash "$tmp/root/tools/certify/checkout.sh" Certified/foo; then bad "another CERTIFY_PIN_REV is accepted"
+elif grep -q "CERTIFY_PIN_REV ../solidity-lean.rev is not solidity-lean.rev or solidity-lean.shell.rev" "$tmp/out"; then ok "another CERTIFY_PIN_REV is refused"; else cat "$tmp/out" >&2; bad "another CERTIFY_PIN_REV is not named"; fi
+echo "$pin" > "$tmp/root/tools/certify/solidity-lean.rev"; rm "$tmp/root/tools/certify/solidity-lean.shell.rev"
+
 # lakefile.lean in the inputs commit: only the base's bytes plus the canonical stanza for the NAME of
 # Certified/NAME, which the base does not declare (tools/certify/lakefile_inputs.py).
 n=ab_0000abcd

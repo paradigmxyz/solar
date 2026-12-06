@@ -152,6 +152,11 @@ def any_caller_spec(ast, fns):
     return True, None
 
 
+# The solidity-lean commit this driver and scripts/certify run against: the shell driver's own pin,
+# which may lead tools/certify/solidity-lean.rev (the Rust driver's, the ERC20 runner's and the
+# other tools'); checkout.sh reads it under CERTIFY_PIN_REV.
+PIN_FILE = "solidity-lean.shell.rev"
+
 OPTIONS = ["-Ogas", "--evm-version", "osaka"]
 # Lean's per-process memory cap for scripts/certify's builds, pinned to CI's: its own default (3000
 # MB) is too small for a clean build of some base modules, whose kernel then reports excessive
@@ -4401,7 +4406,7 @@ def lifecycle_run(
     base = git(
         lean_src,
         "rev-parse",
-        (a.base or (HERE / "solidity-lean.rev").read_text().strip()) + "^{commit}",
+        (a.base or (HERE / PIN_FILE).read_text().strip()) + "^{commit}",
     )
     record["solidity_lean"] = {"base": base}
     lean_dir = work / "solidity-lean"
@@ -6351,7 +6356,7 @@ def clone_base(a, work):
     """The run's clone of the solidity-lean base (--base, else the pin) in WORK/solidity-lean,
     checked out detached with its submodules: (source repository, base commit, clone)."""
     lean_src = pathlib.Path(a.solidity_lean).resolve()
-    base = a.base or (HERE / "solidity-lean.rev").read_text().strip()
+    base = a.base or (HERE / PIN_FILE).read_text().strip()
     base = git(lean_src, "rev-parse", base + "^{commit}")
     lean_dir = work / "solidity-lean"
     if lean_dir.exists():
@@ -7285,7 +7290,7 @@ def main():
     )
     ap.add_argument(
         "--base",
-        help="the solidity-lean base commit (default tools/certify/solidity-lean.rev)",
+        help=f"the solidity-lean base commit (default tools/certify/{PIN_FILE})",
     )
     ap.add_argument(
         "--constructor-args",
@@ -7745,15 +7750,16 @@ def main():
         # The clone is the pin plus one inputs commit under Certified/<name>/: CERTIFY_PIN_BASE has
         # checkout.sh check exactly that, never the CERTIFY_ALLOW_UNPINNED hatch.
         # pin_rev is the pinned commit; pin stays the pinned package set the post-run check needs.
-        pin_rev = (HERE / "solidity-lean.rev").read_text().strip()
+        pin_rev = (HERE / PIN_FILE).read_text().strip()
         if base != pin_rev:
             raise Failed(
-                f"the base {base} is not the pin {pin_rev} of tools/certify/solidity-lean.rev"
+                f"the base {base} is not the pin {pin_rev} of tools/certify/{PIN_FILE}"
             )
         env = dict(
             os.environ,
             SOLIDITY_LEAN_DIR=str(lean_dir),
             CERTIFY_PIN_BASE=pin_rev,
+            CERTIFY_PIN_REV=PIN_FILE,
             CERTIFY_CLEAN_BUILD="1",
             SOLC=a.solc,
             CERTIFY_SOLAR_SHA256=record["solar"]["binary_sha256"],
@@ -7786,6 +7792,7 @@ def main():
                 for k in (
                     "SOLIDITY_LEAN_DIR",
                     "CERTIFY_PIN_BASE",
+                    "CERTIFY_PIN_REV",
                     "CERTIFY_CLEAN_BUILD",
                     "SOLC",
                     "CERTIFY_SOLAR_SHA256",

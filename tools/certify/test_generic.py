@@ -4883,7 +4883,7 @@ class InputsFilterAgrees(unittest.TestCase):
         self.g("add", "-A")
         self.g("commit", "-qm", "pin")
         self.pin = self.g("rev-parse", "HEAD")
-        (self.root / "solar" / "tools" / "certify" / "solidity-lean.rev").write_text(
+        (self.root / "solar" / "tools" / "certify" / generic.PIN_FILE).write_text(
             self.pin + "\n"
         )
         (self.repo / "Certified" / "n_0000abcd").mkdir()
@@ -4928,7 +4928,11 @@ class InputsFilterAgrees(unittest.TestCase):
             for k, v in os.environ.items()
             if k not in ("CI", "GITHUB_ACTIONS", "CERTIFY_ALLOW_UNPINNED")
         }
-        env.update(SOLIDITY_LEAN_DIR=str(self.repo), CERTIFY_PIN_BASE=self.pin)
+        env.update(
+            SOLIDITY_LEAN_DIR=str(self.repo),
+            CERTIFY_PIN_BASE=self.pin,
+            CERTIFY_PIN_REV=generic.PIN_FILE,
+        )
         r = subprocess.run(
             [
                 "bash",

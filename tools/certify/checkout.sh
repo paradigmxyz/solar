@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Prints the path of the solidity-lean checkout at the commit tools/certify/solidity-lean.rev
 # pins, which holds all of the Lean that solar's certification and validator use.
+# CERTIFY_PIN_REV=solidity-lean.shell.rev takes the pin from tools/certify/solidity-lean.shell.rev
+# instead, the shell driver's (scripts/certify and generic.py set it); no other value is accepted.
 #
 #   dir="$(tools/certify/checkout.sh [INPUTS_DIR])"
 #
@@ -54,12 +56,15 @@ if [[ "${CI:-}" == true || -n "${GITHUB_ACTIONS:-}" ]] && [[ -n "${CERTIFY_ALLOW
     exit 1
 fi
 root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.." && pwd)"
-pin="$(tr -d '[:space:]' < "$root/tools/certify/solidity-lean.rev")"
-[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "tools/certify/solidity-lean.rev does not hold a full commit sha"
+rev_file="${CERTIFY_PIN_REV:-solidity-lean.rev}"
+[[ "$rev_file" == solidity-lean.rev || "$rev_file" == solidity-lean.shell.rev ]] ||
+    die "CERTIFY_PIN_REV $rev_file is not solidity-lean.rev or solidity-lean.shell.rev"
+pin="$(tr -d '[:space:]' < "$root/tools/certify/$rev_file")"
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "tools/certify/$rev_file does not hold a full commit sha"
 inputs_dir=${1:-}
 if [[ -n "${CERTIFY_PIN_BASE:-}" ]]; then
     [[ "$CERTIFY_PIN_BASE" == "$pin" ]] ||
-        die "CERTIFY_PIN_BASE $CERTIFY_PIN_BASE is not the pin $pin of tools/certify/solidity-lean.rev"
+        die "CERTIFY_PIN_BASE $CERTIFY_PIN_BASE is not the pin $pin of tools/certify/$rev_file"
     [[ -z "${CERTIFY_ALLOW_UNPINNED:-}" ]] || die "CERTIFY_ALLOW_UNPINNED is refused with CERTIFY_PIN_BASE"
     [[ -n "${SOLIDITY_LEAN_DIR:-}" ]] || die "CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR"
 fi
