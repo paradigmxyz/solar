@@ -138,9 +138,17 @@ class Shape(unittest.TestCase):
         self.assertNotIn("spec", s["any_caller"])
 
     def test_any_caller_spec_decision(self):
+        # The pinned checker's walk has no instance for the spec from every caller, so the route
+        # states it nowhere (generic.any_caller_spec's last reason).
         self.assertEqual(
             generic.any_caller_spec(unit(("x", "ElementaryTypeName")), generic.Fns()),
-            (True, None),
+            (
+                False,
+                (
+                    "the pinned checker builds no non-vacuity instance for the every-caller spec: "
+                    "its allowed statuses are a disjunction with a hypothesis inside"
+                ),
+            ),
         )
         self.assertEqual(
             generic.any_caller_spec(unit(("m", "Mapping")), generic.Fns()), (False, WHY)

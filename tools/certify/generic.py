@@ -130,8 +130,9 @@ def callers_any(any_gas, unstated=None):
 
 def any_caller_spec(ast, fns):
     """Whether the caller route "any" also states the exported spec from every caller: (True, None),
-    or (False, why). tools/certify/spec_connect.py --any-caller proves each function's spec of
-    SolidCore's run from every caller (_holds_from, Verify/AnyCaller/Spec.lean) for a nonpayable
+    or (False, why), at the pinned checker always (False, why), the last reason below.
+    tools/certify/spec_connect.py --any-caller proves each function's spec of SolidCore's run
+    from every caller (_holds_from, Verify/AnyCaller/Spec.lean) for a nonpayable
     function that reads no mapping, outside the unrolled-loop route; a contract outside that keeps
     the equivalence from every caller and the spec in the fixed frame. Only a refusal is decided
     here: the kernel checks every _holds_from the run then states."""
@@ -149,7 +150,14 @@ def any_caller_spec(ast, fns):
         return False, (
             f"mapping state ({', '.join(maps)}): the every-caller spec does not cover mapping reads"
         )
-    return True, None
+    # The statement's non-vacuity companion (final.py) is the instance of every hypothesis its
+    # conclusions reach, and the every-caller spec conjunct's allowed statuses (bundleAllowed) are a
+    # disjunction with a hypothesis inside, which the pinned checker's walk refuses
+    # (Certify/Audit/Premises.lean): with it the statement could have no companion.
+    return False, (
+        "the pinned checker builds no non-vacuity instance for the every-caller spec: its allowed "
+        "statuses are a disjunction with a hypothesis inside"
+    )
 
 
 # The solidity-lean commit this driver and scripts/certify run against: the shell driver's own pin,
