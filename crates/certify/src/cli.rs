@@ -242,8 +242,9 @@ pub struct BindArgs {
     /// `lean-toolchain` names.
     #[arg(long, value_name = "DIR")]
     pub lean_toolchain: Option<PathBuf>,
-    /// Runs the compiles and Lean without the read-only-home sandbox.
-    #[arg(long)]
+    /// Runs the compiles without the read-only-home sandbox; refused with --wp-dir, since the
+    /// Lean check runs only in the sandbox.
+    #[arg(long, conflicts_with = "wp_dir")]
     pub no_sandbox: bool,
     /// The solar checkout whose HEAD the bases check; default: this one.
     #[arg(long, value_name = "DIR", hide = true)]
@@ -302,8 +303,8 @@ pub struct DiscoverArgs {
     /// Runs this many compiles at a time.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub parallel: u64,
-    /// Runs the compiles without the read-only-home sandbox.
-    #[arg(long)]
+    /// Refused: discover's probe runs wpgate, which runs only in the read-only-home sandbox.
+    #[arg(long, conflicts_with = "wp_dir")]
     pub no_sandbox: bool,
     /// The Lean package with the `wpgate` executable, which a probe run on the first pair pins.
     #[arg(long, value_name = "DIR")]
@@ -1925,6 +1926,61 @@ work: <cwd>/work
 ./wpg: <cwd>/wpg
 work/run: <cwd>/work/run
 /abs/x: /abs/x
+"#]]
+        );
+    }
+
+    /// `--no-sandbox` is refused as the arguments are parsed whenever a Lean check runs: wpgate
+    /// runs only in the sandbox, so `bind` with `--wp-dir` and every `bind discover` refuse it,
+    /// and only a `bind` without a checker runs its compiles without the sandbox.
+    #[test]
+    fn no_sandbox_is_refused_with_a_lean_check() {
+        let bind = ["solar-certify", "bind", "inv.json", "--report", "r.json", "--solar", "s"];
+        let bind = |extra: &[&str]| {
+            Cli::try_parse_from(bind.iter().chain(["--inventory-sha256", "0"].iter()).chain(extra))
+        };
+        let discover = |extra: &[&str]| {
+            let argv = [
+                "solar-certify",
+                "bind",
+                "discover",
+                "--jobs",
+                "j.json",
+                "--solar",
+                "s",
+                "--base",
+                "b",
+                "--work",
+                "w",
+                "--out",
+                "b/i.json",
+                "--base-commit",
+                "c",
+                "--checker-repository",
+                "r",
+                "--checker-commit",
+                "c",
+            ];
+            Cli::try_parse_from(argv.iter().chain(extra))
+        };
+        let first_line = |e: clap::Error| e.to_string().lines().next().unwrap().to_string();
+        let Cmd::Bind(args) = bind(&["--no-sandbox"]).unwrap().command else { unreachable!() };
+        assert!(args.no_sandbox && args.wp_dir.is_none());
+        assert!(bind(&["--wp-dir", "wpg"]).is_ok());
+        assert!(discover(&["--wp-dir", "wpg"]).is_ok());
+        let refused = [
+            first_line(bind(&["--wp-dir", "wpg", "--no-sandbox"]).unwrap_err()),
+            first_line(bind(&["--no-sandbox", "--wp-dir", "wpg"]).unwrap_err()),
+            first_line(discover(&["--wp-dir", "wpg", "--no-sandbox"]).unwrap_err()),
+            first_line(discover(&["--no-sandbox"]).unwrap_err()),
+        ];
+        snapbox::assert_data_eq!(
+            refused.join("\n"),
+            snapbox::str![[r#"
+error: the argument '--wp-dir <DIR>' cannot be used with '--no-sandbox'
+error: the argument '--no-sandbox' cannot be used with '--wp-dir <DIR>'
+error: the argument '--wp-dir <DIR>' cannot be used with '--no-sandbox'
+error: the following required argument was not provided: wp_dir
 "#]]
         );
     }
