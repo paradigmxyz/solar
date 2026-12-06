@@ -249,6 +249,8 @@ pub fn is_generated_output(path: &str) -> bool {
         file,
         "Statement.lean"
             | "Final.lean"
+            | "Satisfiable.lean"
+            | "Companion.lean"
             | "record.json"
             | "options"
             | "loops"
@@ -1060,6 +1062,8 @@ solar 0badc0de, not built from this checkout's compiler sources
     fn generated_outputs() {
         let yes = [
             "Certified/foo/Statement.lean",
+            "Certified/foo/Satisfiable.lean",
+            "Certified/foo/Companion.lean",
             "Certified/foo_1/Proofs/A/B.lean",
             "Certified/f/VC/x",
             "Certified/f/.compile.log",
@@ -1073,6 +1077,7 @@ solar 0badc0de, not built from this checkout's compiler sources
             "Certified/foo/gen/a\nb",
             "Certified//Final.lean",
             "Certified/foo/VC.leanx",
+            "Certified/foo/Companion.leanx",
         ];
         for p in yes {
             assert!(is_generated_output(p), "{p:?}");

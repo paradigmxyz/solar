@@ -37,8 +37,6 @@ ANY_SPEC_GENERIC = dict(
     ANY_GENERIC, spec_connect=dict(BASE["generic"]["spec_connect"], any_caller=True)
 )
 ANY_SPEC_PROOF = dict(ANY_PROOF, spec="Certified.c_1.AnyCaller.published_any_spec")
-CTX_FROM = "(_root_.SolidCore.Verify.AnyCaller.ctxOfCallFrom ctx.caller)"
-B = "_root_.Certified.c_1.gen.C.Spec.C"
 
 
 def run(shape):
@@ -74,6 +72,8 @@ def run(shape):
                 ("final", "Final.lean"),
                 ("statement", "Statement.lean"),
                 ("record", "record.json"),
+                ("satisfiable", "Satisfiable.lean"),
+                ("companion", "Companion.lean"),
             )
         }
         return p.returncode, p.stdout + p.stderr, out
@@ -91,7 +91,6 @@ class Route(unittest.TestCase):
         cls.fixed = run(shape(generic=FIXED_GENERIC))
         cls.absent = run(shape())  # no generic.caller: the fixed route
         cls.anyr = run(shape(generic=ANY_GENERIC, any_caller=ANY_PROOF))
-        cls.anys = run(shape(generic=ANY_SPEC_GENERIC, any_caller=ANY_SPEC_PROOF))
 
     def test_inputs_accepted(self):
         for rc, log, _ in (self.fixed, self.absent, self.anyr):
@@ -112,15 +111,48 @@ class Route(unittest.TestCase):
     def test_fixed_route_is_the_base_output(self):
         # The pinned fixed-route output: every caller-free shape emits these bytes.
         _, _, out = self.fixed
-        for k, f in (("statement", "Statement.lean"), ("final", "Final.lean")):
+        for k, f in (
+            ("statement", "Statement.lean"),
+            ("final", "Final.lean"),
+            ("satisfiable", "Satisfiable.lean"),
+            ("companion", "Companion.lean"),
+        ):
             self.assertEqual(
                 out[k], (HERE / "testdata" / f"final_caller_fixed.{f}").read_text()
             )
 
     def test_fixed_route_is_the_absent_route(self):
         # generic.caller 0x2000 and no caller at all emit the same files, byte for byte.
-        self.assertEqual(self.fixed[2]["statement"], self.absent[2]["statement"])
-        self.assertEqual(self.fixed[2]["final"], self.absent[2]["final"])
+        for k in ("statement", "final", "satisfiable", "companion"):
+            self.assertEqual(self.fixed[2][k], self.absent[2][k])
+
+    def test_companion_modules(self):
+        # The instance is defined apart from the proof: Satisfiable imports only the statement and
+        # the walk, and Companion, which proves it, is what Final imports.
+        for _, _, out in (self.fixed, self.anyr):
+            sat, comp, fin = out["satisfiable"], out["companion"], out["final"]
+            self.assertEqual(
+                [ln for ln in sat.splitlines() if ln.startswith("import ")],
+                ["import c_1.Statement", "import Certify.Audit.NonVacuity"],
+            )
+            self.assertIn(
+                f"def {NS}.Satisfiable : Prop := certify_sat% _root_.{NS}.Statement\n",
+                sat,
+            )
+            self.assertIn(
+                "import c_1.Satisfiable\nimport Certify.Statement.Companion\n", comp
+            )
+            self.assertIn(
+                f"theorem {NS}.satisfiable : _root_.{NS}.Satisfiable := by\n", comp
+            )
+            self.assertIn(f"#print axioms {NS}.satisfiable\n", comp)
+            self.assertIn("import c_1.Companion\n", fin)
+        # The any route's companion also has every caller's claim at the default context.
+        g = "_root_.SolidCore.Verify.Generic"
+        any_fact = f"(Certified.c_1.AnyCaller.published_any) {g}.Context.default {g}.Context.default_ok"
+        self.assertIn("import c_1.AnyCaller\n", self.anyr[2]["companion"])
+        self.assertIn(any_fact, self.anyr[2]["companion"])
+        self.assertNotIn("AnyCaller", self.fixed[2]["companion"])
 
     def test_any_route_adds_the_claim(self):
         _, _, out = self.anyr
@@ -154,40 +186,6 @@ class Route(unittest.TestCase):
         self.assertIn(
             "in the Expected conjunct's fixed frame only (caller 0x2000)",
             json.loads(out["record"])["statuses"]["spec"],
-        )
-
-    def test_any_spec_route_adds_the_spec_claim(self):
-        rc, log, out = self.anys
-        self.assertEqual(rc, 0, log)
-        st, an = out["statement"], self.anyr[2]["statement"]
-        claim = (
-            f" ∧\n    {FORALL}\n"
-            f"      ∀ call, _root_.{NS}.spec.Valid ctx call → ∀ gas, (fun _ => 2000) call ≤ gas → ∀ obs,\n"
-            f"        _root_.SolidCore.Verify.Generic.runAt ctx gas (_root_.SolidCore.Verify.Generic.runtimeCode _root_.{NS}.runtimeBytes) call = some obs →\n"
-            f"          _root_.SolidCore.Refinement.Shapes.bundlePost {B} {CTX_FROM} (SolidCore.Refinement.Shapes.idStep) call obs ∧\n"
-            f"          _root_.SolidCore.Refinement.Shapes.bundleAllowed {B} {CTX_FROM} call obs\n"
-        )
-        self.assertIn(claim, st)
-        # The equivalence claim stays, word for word but parenthesized (its binders would take in
-        # the spec claim), and the spec claim follows it.
-        eq = (
-            an.split("def Statement : Prop :=", 1)[1]
-            .split("\n\nset_option", 1)[0]
-            .rstrip()
-        )
-        head, tail = eq.split(f" ∧\n    {FORALL}", 1)
-        self.assertIn(head + f" ∧\n    ({FORALL}" + tail + ")" + claim.rstrip("\n"), st)
-        self.assertIn("import Verify.AnyCaller.Context\n", st)
-        self.assertNotIn("AnyCaller.Spec", st)
-        self.assertIn(
-            "exact (Certified.c_1.AnyCaller.published_any_spec) ctx hctx call hv gas hg obs hrun",
-            out["final"],
-        )
-        rec = json.loads(out["record"])
-        self.assertIn("ctxOfCallFrom", rec["statement"])
-        self.assertIn(
-            "from every caller below 2^160 other than the contract too",
-            rec["statuses"]["spec"],
         )
 
     def test_any_route_keeps_the_fixed_proof(self):
@@ -238,6 +236,14 @@ class FailsClosed(unittest.TestCase):
         self.refused(
             shape(generic=ANY_GENERIC, any_caller=p),
             "needs any_caller {module, proof, gas}",
+        )
+
+    def test_any_spec_route(self):
+        # The spec from every caller has no non-vacuity companion at the pinned checker
+        # (bundleAllowed, a disjunction with a hypothesis inside): refused, nothing written.
+        self.refused(
+            shape(generic=ANY_SPEC_GENERIC, any_caller=ANY_SPEC_PROOF),
+            "for which the pinned checker builds no non-vacuity instance",
         )
 
     def test_any_spec_without_its_theorems(self):

@@ -379,7 +379,7 @@ echo "solar $version"
 # replacement objects off, replace refs and grafts refused, index flags reported, every committed
 # file hashed from disk, untracked and ignored files counted), except for the outputs the driver
 # writes under Certified/*/; final's closure is checked again below against this contract's own.
-generated='^Certified/[a-z][a-z0-9_]*/(Statement\.lean|Final\.lean|record\.json|options|loops|\.compile\.log|Shape\.lean|VC\.lean|VC/.*|Discharge\.lean|Discharge/.*|SpecConnect\.lean|gen/.*|Proofs/.*)$'
+generated='^Certified/[a-z][a-z0-9_]*/(Statement\.lean|Final\.lean|Satisfiable\.lean|Companion\.lean|record\.json|options|loops|\.compile\.log|Shape\.lean|VC\.lean|VC/.*|Discharge\.lean|Discharge/.*|SpecConnect\.lean|gen/.*|Proofs/.*)$'
 tree_diff dirty "clean_tree.py on the solidity-lean checkout" python3 "$here/clean_tree.py" "$lean_dir" --allow "$generated"
 [[ -z "$dirty" ]] ||
     caveats+=("provenance: the solidity-lean checkout is not its commit: $(head -5 <<<"$dirty" | tr '\n' ';')")
@@ -910,13 +910,18 @@ if [[ -f "$dir/shape.json" ]]; then
         fi
         printf '%s\n' "$lin_line" > "$lean_dir/.lake/certify-$name.json.linearization"
     fi
-    rm -f "$dir/Final.lean" "$dir/Statement.lean"
+    rm -f "$dir/Final.lean" "$dir/Statement.lean" "$dir/Satisfiable.lean" "$dir/Companion.lean"
     final_thm="$(python3 "$here/final.py" "$dir/shape.json" --name "$name" --contract "$contract" \
         --hex "$plain" --out "$dir/Final.lean" --statement-out "$dir/Statement.lean" --record "$final_record")" ||
         die "final.py cannot write the published statement"
     # Its record is where the statuses come from: missing, empty or malformed fails the run.
     check_final_record "$final_record"
-    bash "$here/audit.sh" scan "$dir/Final.lean" "$dir/Statement.lean" || die "the published statement fails the scan"
+    # With its non-vacuity companion's modules when final.py writes them (statement expected).
+    published=("$dir/Final.lean" "$dir/Statement.lean")
+    for f in Satisfiable Companion; do
+        if [[ -f "$dir/$f.lean" ]]; then published+=("$dir/$f.lean"); fi
+    done
+    bash "$here/audit.sh" scan "${published[@]}" || die "the published statement fails the scan"
     capture_nonempty fmods "the modules $dir/shape.json names" \
         python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(d.get("spec_modules",[])+[d["proof_module"]]))' "$dir/shape.json"
     for module in "${fmods[@]}"; do [[ -n "$module" ]] || die "$dir/shape.json names an empty module"; done
