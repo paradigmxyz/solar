@@ -219,6 +219,14 @@ empty environment in memory-capped workers, refusing `sorryAx`, `Lean.ofReduceBo
 the loop route and `scripts/certify` pass the bytes, and `scripts/certify` stops unless the checker
 reports that the gate ran.
 
+At the pinned checker `check-final` and `certify replay` also require the statement's non-vacuity
+companion: `Certified.<name>.Final.Satisfiable`, the instance of every hypothesis of the statement
+together (`certify_sat%`), defined in a module that imports neither the proof nor `Final.lean`, and
+a theorem `satisfiable` proving it with only the three axioms
+([NonVacuity.lean](https://github.com/paradigmxyz/solidity-lean/blob/46492dc3e4eb4f99f45b7f8e33af72d56d01bd49/Certify/Audit/NonVacuity.lean)).
+For the generic driver's expected statement, [final.py](../tools/certify/final.py) writes both as
+`Satisfiable.lean` and `Companion.lean`, and `Final.lean` imports the companion.
+
 The negative controls below are part of the [scripts/certify](../scripts/certify) gate, which the
 legacy runs used. There, negative controls run unless a run passes `--no-negatives`, which records the caveat
 `negative tests skipped`. Any caveat, that one included, keeps a run below `CERTIFIED`: it prints
@@ -374,6 +382,14 @@ These hold for every result above, and each record lists its own:
   and is far above what a call costs.
 - **One call.** Nothing composes calls into a transaction sequence, and no statement covers
   re-entry.
+- **No specification from every caller.** On the generic driver's caller route `any` the
+  statement claims the equivalence from every caller below `2 ^ 160` other than the contract, but
+  the exported specification only in the fixed frame (caller `0x2000`). The conjunct that would
+  state it from every caller cannot have a non-vacuity companion at the pinned checker: its
+  allowed statuses (`bundleAllowed`) are a disjunction with a hypothesis inside, and
+  `certify_sat%` refuses them with "a disjunction has a hypothesis inside: which branch must be
+  satisfiable is unknown". The driver therefore never states it, the record's excluded entry for
+  callers says so, and [final.py](../tools/certify/final.py) refuses a shape that asks for it.
 - **The source subset.** A contract outside it is refused with `BLOCKED: <feature>` before any
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
   [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external

@@ -111,6 +111,18 @@ def unit(*state):
 
 
 class Shape(unittest.TestCase):
+    def test_every_caller_spec_reason(self):
+        # The record names the checker's refusal of the every-caller spec, word for word.
+        self.assertEqual(
+            generic.NO_EVERY_CALLER_SPEC,
+            "the pinned checker builds no non-vacuity instance for the every-caller spec: "
+            "certify_sat% refuses its allowed statuses (bundleAllowed), a disjunction with a "
+            "hypothesis inside (a disjunction has a hypothesis inside: which branch must be "
+            "satisfiable is unknown)",
+        )
+        s = shape(3845403, (False, generic.NO_EVERY_CALLER_SPEC))
+        self.assertTrue(s["excluded"][-1].endswith(generic.NO_EVERY_CALLER_SPEC))
+
     def test_any_caller_calls_and_callers(self):
         s = shape(3845403)
         ex = s["excluded"]
@@ -142,13 +154,7 @@ class Shape(unittest.TestCase):
         # states it nowhere (generic.any_caller_spec's last reason).
         self.assertEqual(
             generic.any_caller_spec(unit(("x", "ElementaryTypeName")), generic.Fns()),
-            (
-                False,
-                (
-                    "the pinned checker builds no non-vacuity instance for the every-caller spec: "
-                    "its allowed statuses are a disjunction with a hypothesis inside"
-                ),
-            ),
+            (False, generic.NO_EVERY_CALLER_SPEC),
         )
         self.assertEqual(
             generic.any_caller_spec(unit(("m", "Mapping")), generic.Fns()), (False, WHY)

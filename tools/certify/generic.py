@@ -106,6 +106,15 @@ CALLS_ANY_EQ = (
 )
 
 
+# Why the caller route "any" states no spec from every caller at the pinned checker
+# (any_caller_spec): the companion's walk refuses that conjunct, with the error quoted.
+NO_EVERY_CALLER_SPEC = (
+    "the pinned checker builds no non-vacuity instance for the every-caller spec: certify_sat% "
+    "refuses its allowed statuses (bundleAllowed), a disjunction with a hypothesis inside "
+    "(a disjunction has a hypothesis inside: which branch must be satisfiable is unknown)"
+)
+
+
 def callers_any(any_gas, unstated=None):
     """The excluded "callers" entry on the caller route "any", at the checker's gas bound: the
     equivalence conjunct and the spec conjunct (AnyCaller.published_any, published_any_spec), or,
@@ -154,10 +163,7 @@ def any_caller_spec(ast, fns):
     # conclusions reach, and the every-caller spec conjunct's allowed statuses (bundleAllowed) are a
     # disjunction with a hypothesis inside, which the pinned checker's walk refuses
     # (Certify/Audit/Premises.lean): with it the statement could have no companion.
-    return False, (
-        "the pinned checker builds no non-vacuity instance for the every-caller spec: its allowed "
-        "statuses are a disjunction with a hypothesis inside"
-    )
+    return False, NO_EVERY_CALLER_SPEC
 
 
 # The solidity-lean commit this driver and scripts/certify run against: the shell driver's own pin,
