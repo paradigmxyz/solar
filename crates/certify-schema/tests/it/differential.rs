@@ -128,10 +128,11 @@ fn source_differential_refuses_unprefixed_arguments() {
     );
 }
 
-/// The kind is new at its version: no earlier version reads it.
+/// The kind is new at 2.4: no earlier version reads it.
 #[test]
 fn source_differential_reads_only_at_its_version() {
-    assert_eq!(readable_versions(Kind::SourceDifferential).collect::<Vec<_>>(), [VERSION]);
+    let versions: Vec<_> = readable_versions(Kind::SourceDifferential).collect();
+    assert_eq!(versions, [VERSION, "2.4".parse().unwrap()]);
 }
 
 /// The committed stopped example, its verdict replaced by `verdict`.

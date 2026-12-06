@@ -93,6 +93,7 @@
       1,
       2
     ],
+    "mem": null,
     "route": "contexts",
     "skipped": [],
     "stage": "Evm5.json",
@@ -100,5 +101,5 @@
   },
   "kind": "asm_cert",
   "schema": "solar-certify",
-  "version": "2.4"
+  "version": "2.5"
 }

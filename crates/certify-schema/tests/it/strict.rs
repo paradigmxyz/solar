@@ -1,7 +1,10 @@
 //! Strict reading: duplicate keys and shapes the interchange does not write are refused, at
 //! every depth.
 
-use super::examples;
+use super::{
+    examples,
+    written::{Array, Object, Written, decode, edit_array, edit_object, member, raw, raw_text},
+};
 use solar_certify_schema::{Envelope, Kind, spec::Term};
 
 /// The compact text of the example of `kind`.
@@ -25,11 +28,11 @@ fn refused(text: &str, why: &str) {
     }
 }
 
-/// `text` edited as JSON: the result of `f` on its value.
-fn edit_value(text: &str, f: impl FnOnce(&mut serde_json::Value)) -> String {
-    let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
-    f(&mut value);
-    value.to_string()
+/// `text` with its body edited by `f`.
+fn edit_body(text: &str, f: impl FnOnce(&mut Object)) -> String {
+    let mut written: Written = Written::read(text);
+    f(&mut written.body);
+    written.to_json()
 }
 
 #[test]
@@ -40,7 +43,7 @@ fn duplicate_envelope_key() {
         "duplicate key `kind`",
     );
     refused(
-        &edit(&text, r#""version":"2.4""#, r#""version":"2.4","version":"2.4""#),
+        &edit(&text, r#""version":"2.5""#, r#""version":"2.5","version":"2.5""#),
         "duplicate key `version`",
     );
     let body = text.find(r#""body":"#).unwrap();
@@ -110,25 +113,23 @@ fn duplicate_key_inside_a_free_form_value() {
 fn array_where_a_struct_belongs() {
     // The body.
     let text = compact(Kind::Admission);
-    let as_array = edit_value(&text, |v| {
-        let body = v["body"].as_object().unwrap();
-        // The fields in declaration order, as plain serde_json would read them.
-        let fields =
-            ["unit", "cgroup", "memory_max", "swap_max", "pid", "processes", "memory_peak"];
-        let array: Vec<_> = fields.iter().map(|f| body[*f].clone()).collect();
-        v["body"] = array.into();
-    });
+    let Written { schema, version, kind, body } = Written::<Object>::read(&text);
+    // The fields in declaration order, as plain serde_json would read them.
+    let fields = ["unit", "cgroup", "memory_max", "swap_max", "pid", "processes", "memory_peak"];
+    let array: Array = fields.iter().map(|f| body[*f].clone()).collect();
+    let as_array = Written { schema, version, kind, body: array }.to_json();
     refused(&as_array, "invalid type: sequence, expected");
 
     // Nested: the stage manifest's compiler.
     let text = compact(Kind::StageManifest);
-    let nested = edit_value(&text, |v| {
-        let c = v["body"]["compiler"].as_object().unwrap();
-        let array: Vec<_> = ["version", "commit", "tree_clean", "binary_sha256", "profile"]
+    let nested = edit_body(&text, |body| {
+        let compiler = member(body, "compiler");
+        let c: Object = decode(compiler);
+        let array: Array = ["version", "commit", "tree_clean", "binary_sha256", "profile"]
             .iter()
             .map(|f| c[*f].clone())
             .collect();
-        v["body"]["compiler"] = array.into();
+        *compiler = raw(&array);
     });
     refused(&nested, "invalid type: sequence, expected");
 }
@@ -141,9 +142,22 @@ fn array_for_a_constructor_with_fields() {
     assert!(solar_certify_schema::strict::from_str::<Term>(as_array).is_err());
 
     let text = compact(Kind::SpecExport);
-    let in_document = edit_value(&text, |v| {
-        v["body"]["contracts"][0]["bundle"]["spec"]["specs"][0]["ensures"][0] =
-            serde_json::from_str(as_array).unwrap();
+    let in_document = edit_body(&text, |body| {
+        edit_array(member(body, "contracts"), |contracts| {
+            edit_object(&mut contracts[0], |contract| {
+                edit_object(member(contract, "bundle"), |bundle| {
+                    edit_object(member(bundle, "spec"), |spec| {
+                        edit_array(member(spec, "specs"), |specs| {
+                            edit_object(&mut specs[0], |s| {
+                                edit_array(member(s, "ensures"), |ensures| {
+                                    ensures[0] = raw_text(as_array);
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        })
     });
     refused(&in_document, "invalid type: sequence, expected");
 }
@@ -166,8 +180,8 @@ fn constructors_in_other_shapes() {
 fn every_field_is_required() {
     // An `Option` field plain serde would read as `None` when missing.
     let text = compact(Kind::Verdict);
-    let missing = edit_value(&text, |v| {
-        v["body"].as_object_mut().unwrap().remove("tier");
+    let missing = edit_body(&text, |body| {
+        body.remove("tier");
     });
     refused(&missing, "missing field `tier`");
     // In a constructor's fields.
@@ -175,8 +189,8 @@ fn every_field_is_required() {
     refused(&edit(&text, r#""dst":null,"#, ""), "missing field `dst`");
     // In the record, whose rest is free-form.
     let text = compact(Kind::Record);
-    let missing = edit_value(&text, |v| {
-        v["body"].as_object_mut().unwrap().remove("replay");
+    let missing = edit_body(&text, |body| {
+        body.remove("replay");
     });
     refused(&missing, "missing field `replay`");
 }

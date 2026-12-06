@@ -1,7 +1,7 @@
 == K/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -78,7 +78,7 @@
 == K/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "source_facts",
   "body": {
     "contract": "K",
@@ -90,7 +90,7 @@
 == L/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -299,7 +299,7 @@
 == L/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "source_facts",
   "body": {
     "contract": "L",

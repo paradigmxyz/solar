@@ -1,7 +1,7 @@
 //! The closure a `solc_ast` of a closure run carries: its listing, root and units, what the
 //! reader refuses of them, the document against its request, and the shape before the closure.
 
-use super::examples;
+use super::{examples, v2_4};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, Sha256, VERSION,
     manifest::{SourceFile, closure_sha256},
@@ -237,7 +237,7 @@ fn solc_ast_before_closures_reads_without_one() {
     let at = |t: &str, version: &str| {
         t.replacen(&format!(r#""version": "{VERSION}""#), &format!(r#""version": "{version}""#), 1)
     };
-    let earlier: Vec<_> = readable_versions(Kind::SolcAst).filter(|v| *v != VERSION).collect();
+    let earlier: Vec<_> = readable_versions(Kind::SolcAst).filter(|v| *v < v2_4()).collect();
     assert!(!earlier.is_empty());
     for version in earlier.iter().map(ToString::to_string) {
         let read = Envelope::from_json(&at(&old, &version)).unwrap_or_else(|e| panic!("{e}"));

@@ -93,6 +93,7 @@
       1,
       2
     ],
+    "mem": null,
     "route": "contexts",
     "skipped": [
       3
@@ -102,5 +103,5 @@
   },
   "kind": "asm_cert",
   "schema": "solar-certify",
-  "version": "2.4"
+  "version": "2.5"
 }

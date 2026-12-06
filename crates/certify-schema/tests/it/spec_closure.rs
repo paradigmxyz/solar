@@ -1,7 +1,7 @@
 //! The closure a `spec_export` or `loop_heads` names: what the reader refuses of it, and the
 //! shapes before it.
 
-use super::examples;
+use super::{examples, v2_4};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, Sha256, VERSION,
     loops::LoopHeads,
@@ -98,7 +98,7 @@ fn spec_closures_before_2_4_read_without_one() {
             )
         };
         let earlier: Vec<String> = readable_versions(kind)
-            .filter(|v| *v != VERSION && (kind == Kind::LoopHeads || v.to_string() != "2.0"))
+            .filter(|v| *v < v2_4() && (kind == Kind::LoopHeads || v.to_string() != "2.0"))
             .map(|v| v.to_string())
             .collect();
         assert!(!earlier.is_empty(), "{kind}");

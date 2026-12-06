@@ -74,7 +74,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = V2_4;
+pub const VERSION: Version = V2_5;
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -538,6 +538,35 @@ fn decode_replay_receipt_2_3(body: &str) -> serde_json::Result<Document> {
     Ok(lean::v2_3::upgrade_receipt(strict::from_str(body)?).into())
 }
 
+/// An `asm_cert` at the current version, refused when the fields its route reads do not hold
+/// ([`cert::AsmCert::validate`]).
+fn decode_asm_cert(body: &str) -> serde_json::Result<Document> {
+    let doc = strict::from_str::<cert::AsmCert>(body)?;
+    doc.validate().map_err(|e| {
+        serde_json::Error::custom(format_args!(
+            "an asm_cert whose route's fields do not hold: {}",
+            e.join("; ")
+        ))
+    })?;
+    Ok(doc.into())
+}
+
+/// An `asm_cert` of 2.0 to 2.4, read as the current version states it
+/// ([`cert::v2_4::upgrade`]): without a memory bound; one of route `runContexts`,
+/// `knownContexts` or `boundedMemory` is refused, since 2.5 adds them.
+fn decode_asm_cert_2_4(body: &str, version: Version) -> serde_json::Result<Document> {
+    let doc = strict::from_str::<cert::v2_4::AsmCert>(body)?;
+    let added =
+        [cert::AsmRoute::RunContexts, cert::AsmRoute::KnownContexts, cert::AsmRoute::BoundedMemory];
+    if added.contains(&doc.route) {
+        return Err(serde_json::Error::custom(format_args!(
+            "a version {version} asm_cert has the route {}, which version 2.5 adds",
+            doc.route.name()
+        )));
+    }
+    Ok(cert::v2_4::upgrade(doc).into())
+}
+
 /// A 2.3 `record`, read as the current version states it ([`run::v2_3::upgrade_record`]): its
 /// replay covered the theorem alone.
 fn decode_record_2_3(body: &str) -> serde_json::Result<Document> {
@@ -555,10 +584,15 @@ const V2_1: Version = Version { major: 2, minor: 1 };
 const V2_2: Version = Version { major: 2, minor: 2 };
 const V2_3: Version = Version { major: 2, minor: 3 };
 const V2_4: Version = Version { major: 2, minor: 4 };
+const V2_5: Version = Version { major: 2, minor: 5 };
 
 /// Every document this crate reads: its kind, the version it was written at, and the decoder of
 /// that version's wire shape. A version is read only by its own row; a kind at a version without
 /// a row is refused.
+///
+/// 2.5 added `asm_cert`'s routes `runContexts`, `knownContexts` and `boundedMemory`, for which
+/// a 2.0 to 2.4 `asm_cert` is refused, and its `mem`, the memory bound of `boundedMemory`, which
+/// a 2.0 to 2.4 one reads as null. Every other kind's 2.4 shape is its 2.5 shape.
 ///
 /// 2.4 added the `closure` of `solc_ast` (the closure's listing and every unit's AST),
 /// `spec_export` and `loop_heads` (the files the export read), which a 2.0 to 2.3 one reads as
@@ -581,6 +615,31 @@ const V2_4: Version = Version { major: 2, minor: 4 };
 /// `FnFacts.unclassified`, and moved the ghost assignments out of the bundle; every other kind's
 /// 2.0 shape is its 2.1 shape.
 pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_5, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_5, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_5, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_5, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_5, decode_spec_export),
+    (Kind::LoopHeads, V2_5, decode_loop_heads),
+    (Kind::SourceFacts, V2_5, decode_source_facts),
+    (Kind::Pins, V2_5, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_5, decode_asm_cert),
+    (Kind::LeanReport, V2_5, decode_lean_report),
+    (Kind::ReplayReceipt, V2_5, decode_replay_receipt),
+    (Kind::Admission, V2_5, decode::<run::Admission>),
+    (Kind::Verdict, V2_5, decode::<run::Verdict>),
+    (Kind::Record, V2_5, decode::<run::Record>),
+    (Kind::RunManifest, V2_5, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_5, decode::<request::CertifyRequest>),
+    (Kind::SolcAst, V2_5, decode_solc_ast),
+    (Kind::BindingInventory, V2_5, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_5, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_5, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_5, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_5, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_5, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_5, decode::<spec_apply::SpecApplication>),
+    (Kind::SourceDifferential, V2_5, decode_source_differential),
     (Kind::Stage, V2_4, decode::<stage::Stage>),
     (Kind::StageManifest, V2_4, decode::<manifest::StageManifest>),
     (Kind::Schedule, V2_4, decode::<manifest::Schedule>),
@@ -589,7 +648,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::LoopHeads, V2_4, decode_loop_heads),
     (Kind::SourceFacts, V2_4, decode_source_facts),
     (Kind::Pins, V2_4, decode::<pins::Pins>),
-    (Kind::AsmCert, V2_4, decode::<cert::AsmCert>),
+    (Kind::AsmCert, V2_4, |b| decode_asm_cert_2_4(b, V2_4)),
     (Kind::LeanReport, V2_4, decode_lean_report),
     (Kind::ReplayReceipt, V2_4, decode_replay_receipt),
     (Kind::Admission, V2_4, decode::<run::Admission>),
@@ -614,7 +673,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::LoopHeads, V2_3, decode_loop_heads_2_3),
     (Kind::SourceFacts, V2_3, decode_source_facts),
     (Kind::Pins, V2_3, decode::<pins::Pins>),
-    (Kind::AsmCert, V2_3, decode::<cert::AsmCert>),
+    (Kind::AsmCert, V2_3, |b| decode_asm_cert_2_4(b, V2_3)),
     (Kind::LeanReport, V2_3, |b| decode_lean_report_2_3(b, V2_3)),
     (Kind::ReplayReceipt, V2_3, decode_replay_receipt_2_3),
     (Kind::Admission, V2_3, decode::<run::Admission>),
@@ -638,7 +697,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::LoopHeads, V2_2, decode_loop_heads_2_3),
     (Kind::SourceFacts, V2_2, |b| decode_source_facts_2_1(b, V2_2)),
     (Kind::Pins, V2_2, decode::<pins::Pins>),
-    (Kind::AsmCert, V2_2, decode::<cert::AsmCert>),
+    (Kind::AsmCert, V2_2, |b| decode_asm_cert_2_4(b, V2_2)),
     (Kind::LeanReport, V2_2, |b| decode_lean_report_2_3(b, V2_2)),
     (Kind::ReplayReceipt, V2_2, decode_replay_receipt_2_3),
     (Kind::Admission, V2_2, decode::<run::Admission>),
@@ -666,7 +725,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::LoopHeads, V2_1, decode_loop_heads_2_3),
     (Kind::SourceFacts, V2_1, |b| decode_source_facts_2_1(b, V2_1)),
     (Kind::Pins, V2_1, decode_pins_2_1),
-    (Kind::AsmCert, V2_1, decode::<cert::AsmCert>),
+    (Kind::AsmCert, V2_1, |b| decode_asm_cert_2_4(b, V2_1)),
     (Kind::LeanReport, V2_1, |b| decode_lean_report_2_3(b, V2_1)),
     (Kind::ReplayReceipt, V2_1, decode_replay_receipt_2_3),
     (Kind::Admission, V2_1, decode::<run::Admission>),
@@ -694,7 +753,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::LoopHeads, V2_0, decode_loop_heads_2_3),
     (Kind::SourceFacts, V2_0, |b| decode_source_facts_2_1(b, V2_0)),
     (Kind::Pins, V2_0, decode_pins_2_1),
-    (Kind::AsmCert, V2_0, decode::<cert::AsmCert>),
+    (Kind::AsmCert, V2_0, |b| decode_asm_cert_2_4(b, V2_0)),
     (Kind::LeanReport, V2_0, |b| decode_lean_report_2_3(b, V2_0)),
     (Kind::ReplayReceipt, V2_0, decode_replay_receipt_2_3),
     (Kind::Admission, V2_0, decode::<run::Admission>),

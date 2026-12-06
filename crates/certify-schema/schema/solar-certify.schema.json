@@ -206,6 +206,17 @@
           },
           "type": "array"
         },
+        "mem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemBound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For the checker with bounded memory, the memory bound of the blocks the known constants\nleave unbounded; `null` for every other route."
+        },
         "route": {
           "$ref": "#/$defs/AsmRoute",
           "description": "The checker it is for."
@@ -236,6 +247,7 @@
         "gas_bound",
         "knowns",
         "maxs",
+        "mem",
         "route",
         "skipped",
         "stage",
@@ -264,6 +276,21 @@
         {
           "const": "recursive",
           "description": "The checker of recursive code (`AssembleRec`), on `frames`.",
+          "type": "string"
+        },
+        {
+          "const": "runContexts",
+          "description": "The execution route's checker with contexts (`AssembleCtx.checkX`), on `ctxs`: one check\nper block and calling context, memory at any offset, no gas bound. Code without calls.",
+          "type": "string"
+        },
+        {
+          "const": "knownContexts",
+          "description": "The checker with contexts and constants known across blocks\n(`AssembleCtxKnown.checkXK`), on `ctxs` and `knowns`: one check per block and calling\ncontext, memory bounded by the constants each block is entered with.",
+          "type": "string"
+        },
+        {
+          "const": "boundedMemory",
+          "description": "The checker with bounded memory (`SolidCore.Refinement.Solar.AssembleCtxMem.checkXM`,\nsound by `AssembleCtxMem.forward_of_checkXM` and `stage_of_checkXM_gas` in\n`AssembleCtxMemSim.lean`), on the fields of `knownContexts` and `mem`: the memory of the\nblocks the known constants leave unbounded bounded by the decoded lengths of storage words.\nNo gas bound.",
           "type": "string"
         }
       ]
@@ -4545,6 +4572,16 @@
       ],
       "type": "object"
     },
+    "LengthDecode": {
+      "description": "How a storage word decodes to a length.",
+      "oneOf": [
+        {
+          "const": "solidityBytes",
+          "description": "The length of a Solidity `bytes` or `string` value (`Verify.Gas.Mem.bytesLen`): `v / 2`\nfor the long form (`v` odd), `(v / 2) % 128` for the short form.",
+          "type": "string"
+        }
+      ]
+    },
     "Limit": {
       "description": "How a loop's limit is read.",
       "oneOf": [
@@ -4914,6 +4951,77 @@
       "required": [
         "flat",
         "nested"
+      ],
+      "type": "object"
+    },
+    "MemBound": {
+      "additionalProperties": false,
+      "description": "solidity-lean's `Verify.Gas.Mem.MemBound`: the memory of the blocks the known constants do not\nbound, by the decoded lengths of storage words, as `memTop = base + per_word * words(len)`\nwith `len` the largest decoded length over the slots.",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/Int",
+          "description": "The memory at length 0, in bytes."
+        },
+        "blocks": {
+          "description": "The blocks whose memory the bound covers: those the known constants do not bound, sorted.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "decode": {
+          "$ref": "#/$defs/LengthDecode",
+          "description": "How each slot's word decodes to a length."
+        },
+        "fuel": {
+          "$ref": "#/$defs/MemFuel",
+          "description": "The block fuel of one call."
+        },
+        "per_word": {
+          "$ref": "#/$defs/Int",
+          "description": "The memory one more word of length adds, in bytes."
+        },
+        "slots": {
+          "description": "The storage slots whose words' decoded lengths bound the memory, sorted, each a word: not\nnegative and below 2^256.",
+          "items": {
+            "$ref": "#/$defs/Int"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base",
+        "blocks",
+        "decode",
+        "fuel",
+        "per_word",
+        "slots"
+      ],
+      "type": "object"
+    },
+    "MemFuel": {
+      "additionalProperties": false,
+      "description": "The block fuel of one call at a decoded length `len`: `entry + words(len) * body + exit`.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Int",
+          "description": "The blocks one more word of length adds."
+        },
+        "entry": {
+          "$ref": "#/$defs/Int",
+          "description": "The blocks a call enters at length 0, less `exit`."
+        },
+        "exit": {
+          "$ref": "#/$defs/Int",
+          "description": "The blocks after the copy."
+        }
+      },
+      "required": [
+        "body",
+        "entry",
+        "exit"
       ],
       "type": "object"
     },
@@ -9307,7 +9415,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.4. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.5. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -9322,7 +9430,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9346,7 +9454,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9370,7 +9478,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9394,7 +9502,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9418,7 +9526,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9442,7 +9550,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9466,7 +9574,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9490,7 +9598,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9514,7 +9622,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9538,7 +9646,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9562,7 +9670,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9586,7 +9694,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9610,7 +9718,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9634,7 +9742,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9658,7 +9766,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9682,7 +9790,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9706,7 +9814,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9730,7 +9838,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9754,7 +9862,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9778,7 +9886,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9802,7 +9910,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9826,7 +9934,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9850,7 +9958,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9874,7 +9982,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [
@@ -9898,7 +10006,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.4"
+          "const": "2.5"
         }
       },
       "required": [

@@ -1,21 +1,31 @@
 //! The interchange's schema, versions and examples.
 
 mod binop_mod;
+mod bounded_memory;
 mod differential;
 mod differential_sweep;
 mod examples;
+mod known_contexts;
 mod loops;
 mod nonvacuity;
+mod run_contexts;
 mod solc_closure;
 mod spec_closure;
 mod statement;
 mod strict;
+mod written;
 
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 use snapbox::assert_data_eq;
 use solar_certify_schema::{
-    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version, stage::Stage,
+    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version,
+    cert::FrameCall,
+    spec::{EnvVar, Term},
+    stage::Stage,
 };
 use std::{collections::BTreeMap, path::PathBuf};
+use written::{Object, Written, edit_array, edit_object, member, raw, raw_text};
 
 /// Every released version and the SHA-256 of its schema file in `schema/history/`. A released
 /// version's entry here, in `schema/versions.json` and its history file never change; a new
@@ -26,7 +36,13 @@ const RELEASED: &[(&str, &str)] = &[
     ("2.2", "4b8d513015e3a0acf71d398b08a6ff2aa741f3657f00848494d5095e802ac50a"),
     ("2.3", "eaeb1c826cce7fdd3962d4216313f3984a95cae4afc3c1f3a9d540ba52e41cef"),
     ("2.4", "475e61dfe8a78b9aef73646c70b11e8a035a64b00f942cdd65b7cb9c1063849f"),
+    ("2.5", "2b2b9222db19663a446f294bfeae3f05ce99f901cb8ed16ecb7035fd4c70524c"),
 ];
+
+/// Version 2.4, which the tests of the fields it added read earlier versions against.
+fn v2_4() -> Version {
+    "2.4".parse().unwrap()
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
@@ -173,6 +189,9 @@ fn examples_round_trip() {
     }
     check_example("stage_evm", examples::evm_stage());
     check_example("asm_cert_recursive", examples::recursive_asm_cert());
+    check_example("asm_cert_run_contexts", examples::run_contexts_asm_cert());
+    check_example("asm_cert_known_contexts", examples::known_contexts_asm_cert());
+    check_example("asm_cert_bounded_memory", examples::bounded_memory_asm_cert());
     check_example("verdict_blocked", examples::blocked_verdict());
     check_example("solc_ast_closure", examples::closure_solc_ast());
     check_example("spec_export_closure", examples::closure_spec_export());
@@ -190,44 +209,90 @@ fn entry_values_agree() {
     assert_eq!(bytes.0.len(), 53);
 }
 
-fn body_of(document: Document) -> serde_json::Value {
-    let text = Envelope::new(document).to_json();
-    serde_json::from_str::<serde_json::Value>(&text).unwrap()["body"].take()
+/// `document`'s body as written, read as a `B`.
+fn body_of<B: DeserializeOwned>(document: Document) -> B {
+    Written::of(document).body
+}
+
+/// One ghost assignment as written: `[ghost, [keys, value]]`.
+type WrittenGhostSet = (String, (Vec<Term>, Term));
+
+/// One function's ghost transition as written: `[name, [selector, sets]]`.
+type WrittenFnGhostSets = (String, (u32, Vec<WrittenGhostSet>));
+
+/// The members of a `spec_export`'s body that hold triples.
+#[derive(Deserialize)]
+struct SpecExportTriples {
+    contracts: Vec<ContractTriples>,
+}
+
+#[derive(Deserialize)]
+struct ContractTriples {
+    bundle: BundleTriples,
+    ghost_sets: Vec<WrittenFnGhostSets>,
+    ctor_ghost_sets: Vec<WrittenGhostSet>,
+}
+
+#[derive(Deserialize)]
+struct BundleTriples {
+    spec: SpecTriples,
+}
+
+#[derive(Deserialize)]
+struct SpecTriples {
+    specs: Vec<FnSpecTriples>,
+}
+
+#[derive(Deserialize)]
+struct FnSpecTriples {
+    #[serde(rename = "ghostSets")]
+    ghost_sets: Vec<WrittenGhostSet>,
+}
+
+/// The frames of an assembly certificate's body.
+#[derive(Deserialize)]
+struct AsmCertFrames {
+    frames: FramesCalls,
+}
+
+/// One call as written: `[block, [kept, position]]`.
+type WrittenFrameCall = (u32, (Vec<Option<bool>>, Option<u32>));
+
+#[derive(Deserialize)]
+struct FramesCalls {
+    calls: Vec<WrittenFrameCall>,
 }
 
 /// Lean writes a product of three components as right-nested pairs: `[a, [b, c]]`.
 #[test]
 fn triples_nest_as_lean_writes_them() {
-    let spec = body_of(examples::example(Kind::SpecExport));
-    let contract = &spec["contracts"][0];
-    assert_eq!(contract["bundle"]["spec"]["specs"][0]["ghostSets"], serde_json::json!([]));
-    let transition = &contract["ghost_sets"][0];
-    assert_eq!(transition.as_array().unwrap().len(), 2);
-    assert_eq!(transition[0], "Entry.echo");
-    assert_eq!(transition[1][0], 0x8f51edf8u32);
-    let set = &transition[1][1][0];
-    assert_eq!(set[0], "calls");
-    assert_eq!(set.as_array().unwrap().len(), 2);
-    assert_eq!(set[1][0], serde_json::json!([{"env": {"v": "sender"}}]));
-    assert!(set[1][1].get("bin").is_some(), "{set}");
+    let spec: SpecExportTriples = body_of(examples::example(Kind::SpecExport));
+    let contract = &spec.contracts[0];
+    assert!(contract.bundle.spec.specs[0].ghost_sets.is_empty());
+    // A pair reads only from an array of two.
+    let (name, (selector, sets)) = &contract.ghost_sets[0];
+    assert_eq!(name, "Entry.echo");
+    assert_eq!(*selector, 0x8f51edf8u32);
+    let (ghost, (keys, value)) = &sets[0];
+    assert_eq!(ghost, "calls");
+    assert_eq!(keys, &[Term::Env { v: EnvVar::Sender }]);
+    assert!(matches!(value, Term::Bin { .. }), "{value:?}");
     assert_eq!(
-        contract["ctor_ghost_sets"],
-        serde_json::json!([["deployed", [[], {"lit": {"v": "1"}}]]])
+        contract.ctor_ghost_sets,
+        [("deployed".to_string(), (vec![], Term::Lit { v: "1".parse().unwrap() }))]
     );
 
-    let cert = body_of(examples::recursive_asm_cert());
-    assert_eq!(
-        cert["frames"]["calls"],
-        serde_json::json!([[2, [[true, null, false], 0]], [3, [[], null]]])
-    );
+    let cert: AsmCertFrames = body_of(examples::recursive_asm_cert());
+    let calls: [FrameCall; 2] =
+        [(2, (vec![Some(true), None, Some(false)], Some(0))), (3, (vec![], None))];
+    assert_eq!(cert.frames.calls, calls);
 
     // A flat triple is refused.
-    let mut flat = serde_json::from_str::<serde_json::Value>(
-        &Envelope::new(examples::recursive_asm_cert()).to_json(),
-    )
-    .unwrap();
-    flat["body"]["frames"]["calls"] = serde_json::json!([[2, [true], 0]]);
-    assert!(Envelope::from_json(&flat.to_string()).is_err());
+    let mut flat: Written = Written::of(examples::recursive_asm_cert());
+    edit_object(member(&mut flat.body, "frames"), |frames| {
+        frames.insert("calls".into(), raw_text("[[2, [true], 0]]"));
+    });
+    assert!(Envelope::from_json(&flat.to_json()).is_err());
 }
 
 fn envelope(version: &str, kind: &str, body: &str) -> String {
@@ -237,7 +302,7 @@ fn envelope(version: &str, kind: &str, body: &str) -> String {
 }
 
 fn admission_body() -> String {
-    body_of(examples::example(Kind::Admission)).to_string()
+    body_of::<Box<RawValue>>(examples::example(Kind::Admission)).get().into()
 }
 
 /// A version reads only with its own decoder: every other version is refused, older or newer.
@@ -273,9 +338,12 @@ fn readers_refuse_other_documents() {
     let outer = ok.replacen('{', r#"{"surplus": 1, "#, 1);
     assert!(Envelope::from_json(&outer).is_err());
     for missing in ["schema", "version", "kind", "body"] {
-        let mut value: serde_json::Value = serde_json::from_str(&ok).unwrap();
-        value.as_object_mut().unwrap().remove(missing);
-        assert!(Envelope::from_json(&value.to_string()).is_err(), "{missing}");
+        let mut envelope: Object = serde_json::from_str(&ok).unwrap();
+        envelope.remove(missing);
+        assert!(
+            Envelope::from_json(&serde_json::to_string(&envelope).unwrap()).is_err(),
+            "{missing}"
+        );
     }
 
     assert!(Envelope::from_json(&envelope(&v, "verdict", &body)).is_err());
@@ -344,18 +412,20 @@ fn exchange_indices_are_fin_32() {
 /// A record's route-specific keys live under `rest` and cannot shadow a typed field.
 #[test]
 fn record_rest_cannot_shadow_typed_fields() {
-    let text = Envelope::new(examples::example(Kind::Record)).to_json();
-    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    v["body"]["rest"]["name"] = "another".into();
-    let Document::Record(r) = Envelope::from_json(&v.to_string()).unwrap().document else {
+    let Document::Record(mut record) = examples::example(Kind::Record) else {
+        panic!("not a record")
+    };
+    record.rest.insert("name".into(), "another".into());
+    let text = Envelope::new(record).to_json();
+    let Document::Record(r) = Envelope::from_json(&text).unwrap().document else {
         panic!("not a record")
     };
     assert_ne!(r.name, "another");
     assert_eq!(r.rest["name"], "another");
     // A route key at the top level is an unknown field, not an extension.
-    let mut top: serde_json::Value = serde_json::from_str(&text).unwrap();
-    top["body"]["requested_tier"] = "certified".into();
-    assert!(Envelope::from_json(&top.to_string()).is_err());
+    let mut top: Written = Written::of(examples::example(Kind::Record));
+    top.body.insert("requested_tier".into(), raw(&"certified"));
+    assert!(Envelope::from_json(&top.to_json()).is_err());
 }
 
 /// The binding examples are a consistent pair, and the check refuses a report that does not
@@ -389,6 +459,37 @@ fn binding_report_matches_its_inventory() {
     refuse(&|r| r.jobs[1].leftovers = vec!["gen/Unsupported/Stage0.json".into()]);
 }
 
+/// A report whose run read no pair report records no checker (`checker: null`), as the pair
+/// checker's own gate writes one: it reads, and is consistent while it fails, but the same report
+/// claiming success is refused for the checker it never observed.
+#[test]
+fn binding_report_without_a_checker() {
+    use solar_certify_schema::binding::BindingReport;
+    let inv = examples::inventory();
+    let Document::BindingReport(mut report) = examples::example(Kind::BindingReport) else {
+        panic!("not a report")
+    };
+    report.checker = None;
+    report.pairs.clear();
+    report.ok = false;
+    report.exit = 1;
+    report.why = vec!["the checker executable is missing".into()];
+    let text = report.clone().write();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["body"]["checker"], serde_json::Value::Null);
+    let read = BindingReport::read(&text).unwrap();
+    assert_eq!(read, report);
+    read.check_against(&inv).unwrap();
+    let claimed = BindingReport { ok: true, exit: 0, why: Vec::new(), ..read };
+    assert_eq!(
+        claimed.check_against(&inv),
+        Err(vec![
+            "a successful report observed no checker".to_string(),
+            "the pair results are not the inventory's pairs in order".to_string(),
+        ])
+    );
+}
+
 /// The documents Lean's own writers wrote at 2.3 (`frames`, the while route's header leaves and
 /// a spec export with ghost sets, copied from its golden files) read at their version and write
 /// back at the current one byte for byte, but for the version and the spec export's `closure`,
@@ -403,6 +504,9 @@ fn lean_written_documents_round_trip() {
             text.replacen(r#""version": "2.3""#, &format!(r#""version": "{VERSION}""#), 1);
         if doc.document.kind() == Kind::SpecExport {
             now = now.replacen("\"body\": {\n", "\"body\": {\n    \"closure\": null,\n", 1);
+        }
+        if doc.document.kind() == Kind::AsmCert {
+            now = now.replacen("\n    \"route\": ", "\n    \"mem\": null,\n    \"route\": ", 1);
         }
         assert_eq!(doc.to_json(), now, "{name} does not write back as Lean wrote it");
     }
@@ -447,46 +551,67 @@ fn spec_export_2_0_reads_as_2_1() {
 #[test]
 fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     let text = String::from_utf8(read("tests/fixtures/v2.0/spec_export.json")).unwrap();
-    let base: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let read = |edit: &dyn Fn(&mut serde_json::Value)| {
+    let base: Written = Written::read(&text);
+    let read = |edit: &dyn Fn(&mut Object)| {
         let mut v = base.clone();
-        edit(&mut v["body"]["contracts"][0]);
-        Envelope::from_json(&v.to_string())
+        edit_array(member(&mut v.body, "contracts"), |contracts| {
+            edit_object(&mut contracts[0], edit)
+        });
+        Envelope::from_json(&v.to_json())
     };
-    let refused = |edit: &dyn Fn(&mut serde_json::Value), why: &str| {
+    let refused = |edit: &dyn Fn(&mut Object), why: &str| {
         let e = read(edit).unwrap_err();
         assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{e}");
     };
+    // The contract's `bundle.spec`, edited by `f`.
+    let edit_spec = |c: &mut Object, f: &dyn Fn(&mut Object)| {
+        edit_object(member(c, "bundle"), |bundle| edit_object(member(bundle, "spec"), f));
+    };
     // A function the Lean module refuses, or of a contract without ghosts, with assignments.
     refused(
-        &|c| c["ghost_refused"] = serde_json::json!([["Entry.echo(bool,uint256)", "why"]]),
+        &|c| {
+            c.insert("ghost_refused".into(), raw(&[("Entry.echo(bool,uint256)", "why")]));
+        },
         "Entry.echo has ghost assignments the Lean module does not state",
     );
     refused(
-        &|c| c["bundle"]["spec"]["ghosts"] = serde_json::json!([]),
+        &|c| {
+            edit_spec(c, &|spec| {
+                spec.insert("ghosts".into(), raw_text("[]"));
+            })
+        },
         "Entry.echo has ghost assignments the Lean module does not state",
     );
     // A mapping read in a struct, which 2.0's facts do not report.
+    let requires = r#"[{"load": {
+        "place": {"entry": {
+            "base": {"offset": {"base": {"slot": {"n": "3"}}, "k": {"lit": {"v": "1"}}}},
+            "key": {"arg": {"i": 0}}
+        }},
+        "offset": {"lit": {"v": "0"}}, "size": 32, "ty": "bool"
+    }}]"#;
     refused(
         &|c| {
-            c["bundle"]["spec"]["specs"][0]["requires"] = serde_json::json!([{"load": {
-                "place": {"entry": {
-                    "base": {"offset": {"base": {"slot": {"n": "3"}}, "k": {"lit": {"v": "1"}}}},
-                    "key": {"arg": {"i": 0}},
-                }},
-                "offset": {"lit": {"v": "0"}}, "size": 32, "ty": "bool",
-            }}])
+            edit_spec(c, &|spec| {
+                edit_array(member(spec, "specs"), |specs| {
+                    edit_object(&mut specs[0], |s| {
+                        s.insert("requires".into(), raw_text(requires));
+                    })
+                })
+            })
         },
         "reads a mapping held in a struct field",
     );
     // A constructor spec `ctor_export` holds leaves the bundle; one it does not hold is refused.
-    let ctor = serde_json::json!({"params": [], "requires": [], "ensures": []});
-    let ctor_export = serde_json::json!({
-        "fns": [], "fuel": 0, "params": [], "requires": [], "ensures": [], "succeeds_if": [],
-    });
+    let ctor = r#"{"params": [], "requires": [], "ensures": []}"#;
+    let ctor_export = r#"{
+        "fns": [], "fuel": 0, "params": [], "requires": [], "ensures": [], "succeeds_if": []
+    }"#;
     let doc = read(&|c| {
-        c["bundle"]["spec"]["ctor"] = ctor.clone();
-        c["ctor_export"] = ctor_export.clone();
+        edit_spec(c, &|spec| {
+            spec.insert("ctor".into(), raw_text(ctor));
+        });
+        c.insert("ctor_export".into(), raw_text(ctor_export));
     })
     .unwrap();
     let Document::SpecExport(doc) = doc.document else { panic!("not a spec export") };
@@ -494,10 +619,11 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     assert!(doc.contracts[0].ctor_export.is_some());
     refused(
         &|c| {
-            c["bundle"]["spec"]["ctor"] = serde_json::json!({
-                "params": ["bool"], "requires": [], "ensures": [],
+            edit_spec(c, &|spec| {
+                let ctor = r#"{"params": ["bool"], "requires": [], "ensures": []}"#;
+                spec.insert("ctor".into(), raw_text(ctor));
             });
-            c["ctor_export"] = ctor_export.clone();
+            c.insert("ctor_export".into(), raw_text(ctor_export));
         },
         "the bundle's constructor spec is not `ctor_export`'s",
     );
@@ -543,6 +669,8 @@ fn other_kinds_read_at_earlier_versions() {
         Kind::LeanReport,
         Kind::ReplayReceipt,
         Kind::RunManifest,
+        // `mem` is new: `bounded_memory` reads the earlier shape.
+        Kind::AsmCert,
         // New at its version, with no earlier shape.
         Kind::SourceDifferential,
     ];
@@ -566,13 +694,17 @@ fn other_kinds_read_at_earlier_versions() {
 fn pins_before_2_2_read_without_packages() {
     let Document::Pins(mut pins) = examples::example(Kind::Pins) else { panic!("not pins") };
     let text = Envelope::new(pins.clone()).to_json();
-    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    for p in v["body"]["packages"].as_array_mut().unwrap() {
-        p.as_object_mut().unwrap().remove("sha256");
-    }
+    let mut v: Written = Written::read(&text);
+    edit_array(member(&mut v.body, "packages"), |packages| {
+        for p in packages {
+            edit_object(p, |p| {
+                p.remove("sha256");
+            });
+        }
+    });
     for version in ["2.0", "2.1"] {
-        v["version"] = version.into();
-        let e = Envelope::from_json(&v.to_string()).unwrap_err();
+        v.version = version.into();
+        let e = Envelope::from_json(&v.to_json()).unwrap_err();
         assert!(
             e.to_string().contains(
                 "a version 2.1 pins that 2.2 cannot state: package mathlib has no sha256 (and 1 packages in all); regenerate the pins"
@@ -580,8 +712,8 @@ fn pins_before_2_2_read_without_packages() {
             "{version}: {e}"
         );
         let mut empty = v.clone();
-        empty["body"]["packages"] = serde_json::json!([]);
-        let read = Envelope::from_json(&empty.to_string()).unwrap();
+        empty.body.insert("packages".into(), raw_text("[]"));
+        let read = Envelope::from_json(&empty.to_json()).unwrap();
         pins.packages.clear();
         assert_eq!(read.document, Document::Pins(pins.clone()), "{version}");
     }
@@ -596,8 +728,8 @@ fn pins_before_2_2_read_without_packages() {
         .is_err()
     );
     // And a 2.2 pins without one is refused.
-    v["version"] = "2.2".into();
-    assert!(Envelope::from_json(&v.to_string()).is_err());
+    v.version = "2.2".into();
+    assert!(Envelope::from_json(&v.to_json()).is_err());
 }
 
 /// A `certify_request` or `record` written at 2.0, 2.1 or 2.2, which has no
@@ -667,8 +799,8 @@ fn compact_documents_keep_the_key_order() {
         );
         assert!(compact.starts_with(&head), "{kind}: {}", &compact[..compact.len().min(120)]);
         assert!(compact.ends_with("}\n") && !compact[..compact.len() - 1].contains('\n'));
-        let pretty: serde_json::Value = serde_json::from_str(&doc.to_json()).unwrap();
-        let again: serde_json::Value = serde_json::from_str(&compact).unwrap();
+        let pretty = Envelope::from_json(&doc.to_json()).unwrap();
+        let again = Envelope::from_json(&compact).unwrap();
         assert_eq!(pretty, again, "{kind}");
         assert_eq!(Envelope::from_json(&compact).unwrap(), doc, "{kind}");
     }
@@ -676,7 +808,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.4","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.5","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"

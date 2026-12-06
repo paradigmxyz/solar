@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.4", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.5", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -134,6 +134,13 @@ that is itself a companion, when a headline theorem has two companions, or when 
 listed twice (`LeanReport::validate`); capabilities are an open list, carried as written.
 A `replay_receipt` is refused when its `statement_sha256`, the digest of the replayed statement's
 printed value, is null; only one of a version before it reads without one.
+An `asm_cert` is refused when the fields its route reads do not hold (`AsmCert::validate`): `mem`
+is set on a route other than `boundedMemory` or missing on it; a `knownContexts` or
+`boundedMemory` one has no `ctxs` or no `knowns`; a `boundedMemory` one has a gas bound, or a
+memory bound that names no slot, no block or a block past the program's (one per row of `ctxs`),
+a negative slot or one at 2^256 or above (which would alias a lower slot), or a negative `base`,
+`per_word` or fuel number; or a `runContexts`, `knownContexts` or `boundedMemory` one has `maxs`
+that is not, block by block, the largest `max` of the block's `ctxs` (0 for a block without one).
 
 ## Versioning
 
@@ -198,6 +205,20 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   `run::v2_1`), and a 2.0 to 2.3 `lean_report` whose theorem has a class 2.4 adds
   (`nonvacuity_missing`, `nonvacuity_failed`) is refused. Every other kind's 2.3 shape is its
   2.4 shape, and reads with the same types.
+- **2.5**: `asm_cert` adds three routes and `mem`. `runContexts` is the execution route's
+  checker with contexts (`AssembleCtx.checkX`) on the contexts certificate's fields, without a
+  gas bound. `knownContexts` is the checker with contexts and constants known across blocks
+  (`AssembleCtxKnown.checkXK`), on `ctxs` and `knowns`, with the memory bound those constants
+  give. `boundedMemory` is the checker with bounded memory
+  (`SolidCore.Refinement.Solar.AssembleCtxMem.checkXM`): the fields of `knownContexts`, without
+  a gas bound, and `mem`, the memory bound of the blocks the known constants leave unbounded
+  (`cert::MemBound`, Lean's `Verify.Gas.Mem.MemBound`: the storage slots, each below 2^256,
+  whose decoded `bytes` or `string` lengths bound it, how a slot's word decodes
+  (`Verify.Gas.Mem.bytesLen`), `base` and `per_word`, those blocks and the block fuel of one
+  call, `entry`, `body` and `exit`). `mem` is always written, null on every other route, and the
+  reader validates the fields each route reads. A 2.0 to 2.4 `asm_cert` reads with `mem` null
+  (`cert::v2_4`); one of the three routes, or with a `mem`, is refused. Every other kind's 2.4
+  shape is its 2.5 shape, and reads with the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

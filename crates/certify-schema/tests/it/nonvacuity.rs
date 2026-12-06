@@ -1,8 +1,10 @@
 //! The non-vacuity fields: a report's companions and capabilities and a replay's companion,
 //! what the reader refuses of them, and the shapes before them.
 
-use super::examples;
-use serde_json::Value;
+use super::{
+    examples, v2_4,
+    written::{Object, Written, edit_array, edit_object, member, raw_text},
+};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, VERSION, Version,
     lean::{
@@ -43,16 +45,16 @@ fn refused(edit: &dyn Fn(&mut LeanReport), why: &str) {
     );
 }
 
-/// The versions before the current one at which `kind` reads.
+/// The versions before 2.4, which added the non-vacuity fields, at which `kind` reads.
 fn earlier(kind: Kind) -> Vec<Version> {
-    let versions: Vec<Version> = readable_versions(kind).filter(|v| *v != VERSION).collect();
+    let versions: Vec<Version> = readable_versions(kind).filter(|v| *v < v2_4()).collect();
     assert!(!versions.is_empty(), "{kind}");
     versions
 }
 
-/// `document` written at the current version, its body edited by `edit` as a JSON value, and
+/// `document` written at the current version, its body edited by `edit` as a JSON object, and
 /// marked as written at `version`.
-fn written_at(document: Document, version: Version, edit: &dyn Fn(&mut Value)) -> String {
+fn written_at(document: Document, version: Version, edit: &dyn Fn(&mut Object)) -> String {
     // A receipt without a statement digest is not written at the current version: write it with
     // the example's digest, then clear it.
     let (document, clear) = match document {
@@ -64,30 +66,33 @@ fn written_at(document: Document, version: Version, edit: &dyn Fn(&mut Value)) -
         }
         document => (document, false),
     };
-    let mut v: Value = serde_json::from_str(&Envelope::new(document).to_json()).unwrap();
+    let mut v: Written = Written::of(document);
     if clear {
-        v["body"]["statement_sha256"] = Value::Null;
+        *member(&mut v.body, "statement_sha256") = raw_text("null");
     }
-    edit(&mut v["body"]);
-    v["version"] = version.to_string().into();
-    v.to_string()
+    edit(&mut v.body);
+    v.version = version.to_string();
+    v.to_json()
 }
 
-fn remove(object: &mut Value, key: &str) {
-    assert!(object.as_object_mut().unwrap().remove(key).is_some(), "no {key}");
+fn remove(object: &mut Object, key: &str) {
+    assert!(object.remove(key).is_some(), "no {key}");
 }
 
 /// A report's body in the shape before the non-vacuity fields.
-fn old_report(body: &mut Value) {
+fn old_report(body: &mut Object) {
     remove(body, "capabilities");
-    for t in body["theorems"].as_array_mut().unwrap() {
-        remove(t, "companion_of");
-    }
+    edit_array(member(body, "theorems"), |theorems| {
+        for t in theorems {
+            edit_object(t, |t| remove(t, "companion_of"));
+        }
+    });
 }
 
-/// The replay a document of `kind` holds: the body of a `replay_receipt`, else its `replay`.
-fn replay_of(kind: Kind, body: &mut Value) -> &mut Value {
-    if kind == Kind::ReplayReceipt { body } else { &mut body["replay"] }
+/// Edits with `edit` the replay a document of `kind` holds: the body of a `replay_receipt`, else
+/// its `replay`.
+fn edit_replay(kind: Kind, body: &mut Object, edit: &dyn Fn(&mut Object)) {
+    if kind == Kind::ReplayReceipt { edit(body) } else { edit_object(member(body, "replay"), edit) }
 }
 
 /// The examples hold: the headline theorem names no companion, its companion names it, the report
@@ -254,14 +259,16 @@ fn replay_receipts_before_2_4_read_without_a_companion() {
                 }
                 other => other,
             };
-            let closures = |body: &mut Value| {
+            let closures = |body: &mut Object| {
                 if before_closures {
                     remove(body, "source_closure_sha256");
                 }
             };
-            let old = |body: &mut Value| {
-                remove(replay_of(kind, body), "companion");
-                remove(replay_of(kind, body), "statement_sha256");
+            let old = |body: &mut Object| {
+                edit_replay(kind, body, &|r| {
+                    remove(r, "companion");
+                    remove(r, "statement_sha256");
+                });
                 closures(body);
             };
             let read = Envelope::from_json(&written_at(expected.clone(), version, &old))
@@ -272,7 +279,7 @@ fn replay_receipts_before_2_4_read_without_a_companion() {
             let e = Envelope::from_json(&current).unwrap_err().to_string();
             assert!(e.contains("unknown field `companion`"), "{kind} at {version}: {e}");
         }
-        let old = |body: &mut Value| remove(replay_of(kind, body), "companion");
+        let old = |body: &mut Object| edit_replay(kind, body, &|r| remove(r, "companion"));
         let e = Envelope::from_json(&written_at(plain, VERSION, &old)).unwrap_err().to_string();
         assert!(e.contains("missing field `companion`"), "{kind}: {e}");
     }

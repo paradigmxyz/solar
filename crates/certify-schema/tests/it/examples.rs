@@ -15,7 +15,7 @@ use solar_certify_schema::{
         ExpectedCompiler, ImportDigest, InputKind, Job, JobResult, Outcome, Pair, PairResult,
         StageDigest,
     },
-    cert::{AsmCert, AsmRoute, Cert, Frames, Limit},
+    cert::{AsmCert, AsmRoute, Cert, Frames, LengthDecode, Limit, MemBound, MemFuel},
     differential::SourceDifferential,
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
@@ -646,6 +646,7 @@ pub(crate) fn example(kind: Kind) -> Document {
             frames: None,
             skipped: vec![],
             gas_bound: Some(Int::from(1502803)),
+            mem: None,
         }
         .into(),
         Kind::LeanReport => LeanReport {
@@ -1097,6 +1098,37 @@ pub(crate) fn recursive_asm_cert() -> Document {
         ..cert
     }
     .into()
+}
+
+/// An assembly certificate for the execution route's checker with contexts: the contexts
+/// certificate's fields, without a gas bound (illustrative).
+pub(crate) fn run_contexts_asm_cert() -> Document {
+    let Document::AsmCert(cert) = example(Kind::AsmCert) else { unreachable!() };
+    AsmCert { route: AsmRoute::RunContexts, gas_bound: None, ..cert }.into()
+}
+
+/// An assembly certificate for the checker with contexts and known constants: the contexts
+/// certificate's fields with the constants each block is entered with (illustrative).
+pub(crate) fn known_contexts_asm_cert() -> Document {
+    let Document::AsmCert(cert) = example(Kind::AsmCert) else { unreachable!() };
+    let knowns = Some(vec![vec![], vec![Some(Int::from(64)), None]]);
+    AsmCert { route: AsmRoute::KnownContexts, knowns, ..cert }.into()
+}
+
+/// An assembly certificate for the checker with bounded memory: the fields of the checker with
+/// contexts and known constants, without a gas bound, and the memory bound of block 1, whose
+/// memory the length of the string at slot 3 bounds (illustrative).
+pub(crate) fn bounded_memory_asm_cert() -> Document {
+    let Document::AsmCert(cert) = known_contexts_asm_cert() else { unreachable!() };
+    let mem = Some(MemBound {
+        slots: vec![Int::from(3)],
+        decode: LengthDecode::SolidityBytes,
+        base: Int::from(128),
+        per_word: Int::from(32),
+        blocks: vec![1],
+        fuel: MemFuel { entry: Int::from(3), body: Int::from(1), exit: Int::from(0) },
+    });
+    AsmCert { route: AsmRoute::BoundedMemory, gas_bound: None, mem, ..cert }.into()
 }
 
 /// A verdict of a run the subset blocks, to cover its features (illustrative).

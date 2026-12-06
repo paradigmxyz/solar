@@ -1,7 +1,7 @@
 == LoopBase/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -77,7 +77,7 @@
 == LoopBase/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "source_facts",
   "body": {
     "contract": "LoopBase",
@@ -121,7 +121,7 @@
 == LoopBaseCtor/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -228,7 +228,7 @@
 == LoopBaseCtor/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "source_facts",
   "body": {
     "contract": "LoopBaseCtor",

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.4",
+  "version": "2.5",
   "kind": "asm_cert",
   "body": {
     "bytecode_sha256": "b9aaaf38441c3c4a82a8c9e32a0b0fdac4ba95c9808e9d052470afacf2ef7aa9",
@@ -71,6 +71,7 @@
       4,
       2
     ],
+    "mem": null,
     "route": "contexts",
     "skipped": [],
     "stage": "Evm6.json",

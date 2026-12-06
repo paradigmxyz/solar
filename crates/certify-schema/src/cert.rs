@@ -2,6 +2,7 @@
 //! to pass, only an input to a decidable check.
 
 use crate::{Int, Sha256};
+use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 
 /// solidity-lean's `Assemble.Cert`, field for field.
@@ -38,6 +39,34 @@ pub enum AsmRoute {
     Contexts,
     /// The checker of recursive code (`AssembleRec`), on `frames`.
     Recursive,
+    /// The execution route's checker with contexts (`AssembleCtx.checkX`), on `ctxs`: one check
+    /// per block and calling context, memory at any offset, no gas bound. Code without calls.
+    RunContexts,
+    /// The checker with contexts and constants known across blocks
+    /// (`AssembleCtxKnown.checkXK`), on `ctxs` and `knowns`: one check per block and calling
+    /// context, memory bounded by the constants each block is entered with.
+    KnownContexts,
+    /// The checker with bounded memory (`SolidCore.Refinement.Solar.AssembleCtxMem.checkXM`,
+    /// sound by `AssembleCtxMem.forward_of_checkXM` and `stage_of_checkXM_gas` in
+    /// `AssembleCtxMemSim.lean`), on the fields of `knownContexts` and `mem`: the memory of the
+    /// blocks the known constants leave unbounded bounded by the decoded lengths of storage words.
+    /// No gas bound.
+    BoundedMemory,
+}
+
+impl AsmRoute {
+    /// The route's name, as it is written.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Loop => "loop",
+            Self::Known => "known",
+            Self::Contexts => "contexts",
+            Self::Recursive => "recursive",
+            Self::RunContexts => "runContexts",
+            Self::KnownContexts => "knownContexts",
+            Self::BoundedMemory => "boundedMemory",
+        }
+    }
 }
 
 /// solidity-lean's `AssembleCtx.Ctx`: one context a block is entered in.
@@ -105,6 +134,99 @@ pub struct AsmCert {
     /// The gas bound the certificate gives: 22100 times the final EVM IR's block fuel times the
     /// highest cost, plus memory.
     pub gas_bound: Option<Int>,
+    /// For the checker with bounded memory, the memory bound of the blocks the known constants
+    /// leave unbounded; `null` for every other route.
+    pub mem: Option<MemBound>,
+}
+
+impl AsmCert {
+    /// Whether the fields its route reads hold: `mem` is set for the route `boundedMemory` and
+    /// for no other; `knownContexts` and `boundedMemory` have `ctxs` and `knowns`;
+    /// `boundedMemory` has no gas bound, and its memory bound names a slot and a block, each slot
+    /// a word (not negative and below 2^256, where it would alias a lower slot), each block one
+    /// of the program's (a row of `ctxs`), and none of its `base`, `per_word` and fuel numbers
+    /// is negative. On `runContexts`, `knownContexts` and `boundedMemory`, `maxs` has one entry
+    /// per block of `ctxs`, the largest `max` of that block's contexts (0 for a block without
+    /// one), as Lean's reader requires. Returns every reason it does not.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let route = self.route.name();
+        let bounded = self.route == AsmRoute::BoundedMemory;
+        let mut why = Vec::new();
+        match (&self.mem, bounded) {
+            (Some(_), false) => why
+                .push(format!("route {route} has a memory bound, which only boundedMemory states")),
+            (None, true) => why.push(format!("route {route} has no memory bound")),
+            _ => {}
+        }
+        if matches!(self.route, AsmRoute::KnownContexts | AsmRoute::BoundedMemory) {
+            if self.ctxs.is_none() {
+                why.push(format!("route {route} has no ctxs"));
+            }
+            if self.knowns.is_none() {
+                why.push(format!("route {route} has no knowns"));
+            }
+        }
+        let contexts = matches!(
+            self.route,
+            AsmRoute::RunContexts | AsmRoute::KnownContexts | AsmRoute::BoundedMemory
+        );
+        if contexts && let Some(ctxs) = &self.ctxs {
+            if self.maxs.len() != ctxs.len() {
+                why.push(format!(
+                    "route {route}'s maxs has {} entries for the {} blocks of ctxs",
+                    self.maxs.len(),
+                    ctxs.len()
+                ));
+            }
+            for (b, (&got, block)) in self.maxs.iter().zip(ctxs).enumerate() {
+                let want = block.iter().map(|c| c.max).max().unwrap_or(0);
+                if got != want {
+                    why.push(format!(
+                        "route {route}'s maxs gives block {b} {got}, not {want}, the largest max of its contexts"
+                    ));
+                }
+            }
+        }
+        if bounded && self.gas_bound.is_some() {
+            why.push(format!("route {route} has a gas bound"));
+        }
+        if bounded && let Some(mem) = &self.mem {
+            if mem.slots.is_empty() {
+                why.push("the memory bound names no slot".to_string());
+            }
+            if mem.blocks.is_empty() {
+                why.push("the memory bound names no block".to_string());
+            }
+            if let Some(ctxs) = &self.ctxs {
+                for b in mem.blocks.iter().filter(|&&b| b as usize >= ctxs.len()) {
+                    why.push(format!(
+                        "the memory bound's block {b} is not one of the program's {} blocks",
+                        ctxs.len()
+                    ));
+                }
+            }
+            for slot in &mem.slots {
+                if slot.is_negative() {
+                    why.push(format!("the memory bound's slot {slot} is negative"));
+                } else if U256::from_str_radix(slot.as_str(), 10).is_err() {
+                    why.push(format!("the memory bound's slot {slot} is not below 2^256"));
+                }
+            }
+            let fuel = &mem.fuel;
+            for (name, n) in [
+                ("base", &mem.base),
+                ("per_word", &mem.per_word),
+                ("fuel entry", &fuel.entry),
+                ("fuel body", &fuel.body),
+                ("fuel exit", &fuel.exit),
+            ] {
+                if n.is_negative() {
+                    why.push(format!("the memory bound's {name} {n} is negative"));
+                }
+            }
+        }
+        if why.is_empty() { Ok(()) } else { Err(why) }
+    }
 }
 
 /// How a loop's limit is read.
@@ -187,4 +309,106 @@ pub struct LoopFuel {
     pub final_evm_ir: String,
     /// What the bound decides, with its numbers.
     pub outcome: FuelOutcome,
+}
+
+/// How a storage word decodes to a length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum LengthDecode {
+    /// The length of a Solidity `bytes` or `string` value (`Verify.Gas.Mem.bytesLen`): `v / 2`
+    /// for the long form (`v` odd), `(v / 2) % 128` for the short form.
+    SolidityBytes,
+}
+
+/// The block fuel of one call at a decoded length `len`: `entry + words(len) * body + exit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MemFuel {
+    /// The blocks a call enters at length 0, less `exit`.
+    pub entry: Int,
+    /// The blocks one more word of length adds.
+    pub body: Int,
+    /// The blocks after the copy.
+    pub exit: Int,
+}
+
+/// solidity-lean's `Verify.Gas.Mem.MemBound`: the memory of the blocks the known constants do not
+/// bound, by the decoded lengths of storage words, as `memTop = base + per_word * words(len)`
+/// with `len` the largest decoded length over the slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MemBound {
+    /// The storage slots whose words' decoded lengths bound the memory, sorted, each a word: not
+    /// negative and below 2^256.
+    pub slots: Vec<Int>,
+    /// How each slot's word decodes to a length.
+    pub decode: LengthDecode,
+    /// The memory at length 0, in bytes.
+    pub base: Int,
+    /// The memory one more word of length adds, in bytes.
+    pub per_word: Int,
+    /// The blocks whose memory the bound covers: those the known constants do not bound, sorted.
+    pub blocks: Vec<u32>,
+    /// The block fuel of one call.
+    pub fuel: MemFuel,
+}
+
+/// The `asm_cert` shape of versions 2.0 to 2.4, which has no `mem`, and its reading as the
+/// current one.
+pub mod v2_4 {
+    use super::{AsmRoute, Cert, Ctx, Frames};
+    use crate::{Int, Sha256};
+    use serde::{Deserialize, Serialize};
+
+    /// `AsmCert` at 2.4: without `mem`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct AsmCert {
+        pub stage: String,
+        pub stage_sha256: Sha256,
+        pub bytecode_sha256: Sha256,
+        pub route: AsmRoute,
+        pub cert: Cert,
+        pub maxs: Vec<u32>,
+        pub knowns: Option<Vec<Vec<Option<Int>>>>,
+        pub ctxs: Option<Vec<Vec<Ctx>>>,
+        pub frames: Option<Frames>,
+        pub skipped: Vec<u32>,
+        pub gas_bound: Option<Int>,
+    }
+
+    /// The certificate as the current version states it, without a memory bound.
+    pub fn upgrade(old: AsmCert) -> super::AsmCert {
+        let AsmCert {
+            stage,
+            stage_sha256,
+            bytecode_sha256,
+            route,
+            cert,
+            maxs,
+            knowns,
+            ctxs,
+            frames,
+            skipped,
+            gas_bound,
+        } = old;
+        super::AsmCert {
+            stage,
+            stage_sha256,
+            bytecode_sha256,
+            route,
+            cert,
+            maxs,
+            knowns,
+            ctxs,
+            frames,
+            skipped,
+            gas_bound,
+            mem: None,
+        }
+    }
 }

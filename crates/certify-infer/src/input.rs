@@ -91,6 +91,7 @@ impl Contract {
             frames: None,
             skipped: Vec::new(),
             gas_bound: None,
+            mem: None,
         }
     }
 
