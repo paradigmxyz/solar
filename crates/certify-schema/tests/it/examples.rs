@@ -1232,7 +1232,7 @@ fn agreeing_report() -> Report {
 }
 
 /// A report of a contract whose calls agree but whose deployment diverges: solc's creation code
-/// stores its argument and solar's reverts (illustrative).
+/// stores its argument, and solar's reverts on a nonzero one (illustrative).
 pub(crate) fn diverging_differential() -> Document {
     let agree = agreeing_report();
     SourceDifferential::Ran(Box::new(Report {
@@ -1251,17 +1251,24 @@ pub(crate) fn diverging_differential() -> Document {
             uncovered: None,
         }],
         deployment: Deployment {
-            solidcore: Some(vec!["0:7".into()]),
+            solidcore: Some(vec![]),
             solidcore_status: ConstructStatus::Returned,
-            runs: vec![DeployRun {
-                args: format!("0x{:064x}", 7),
-                solc: Deployed::Storage(vec!["0:7".into()]),
-                solar: Deployed::Reverted(Reverted::Reverted),
-                divergences: vec![DivergenceKind::SolcVsSolar],
-            }],
+            runs: vec![
+                DeployRun {
+                    args: format!("0x{:064x}", 0),
+                    solc: Deployed::Storage(vec![]),
+                    solar: Deployed::Storage(vec![]),
+                    divergences: vec![],
+                },
+                DeployRun {
+                    args: format!("0x{:064x}", 7),
+                    solc: Deployed::Storage(vec!["0:7".into()]),
+                    solar: Deployed::Reverted(Reverted::Reverted),
+                    divergences: vec![DivergenceKind::SolcVsSolar],
+                },
+            ],
             divergences: vec![DivergenceKind::SolcVsSolar],
         },
-        lean: LeanDoc { log: "DEPLOY returned st=0:7\nEND".into(), ..agree.lean.clone() },
         verdict: DiffVerdict::Diverge,
         ..agree
     }))
