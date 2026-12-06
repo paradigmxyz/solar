@@ -1,0 +1,7 @@
+{
+  "contract": "Counter",
+  "source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+  "verdict": "error",
+  "error": "/home/ubuntu/g4box/solc is not the pinned solc: sha256 fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4, pinned 0000000000000000000000000000000000000000000000000000000000000000",
+  "functions": null
+}

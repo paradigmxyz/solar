@@ -3,9 +3,9 @@
   "version": "2.4",
   "kind": "source_differential",
   "body": {
-    "calls": 64,
-    "compared": 64,
-    "contract": "Entry",
+    "calls": 70,
+    "compared": 70,
+    "contract": "Counter",
     "deployment": {
       "divergences": [],
       "runs": [
@@ -20,35 +20,41 @@
       "solidcore_status": "returned"
     },
     "divergences": [],
-    "fuel": 4096,
+    "fuel": 100000,
     "functions": [
       {
-        "calls": 64,
-        "compared": 64,
-        "signature": "echo(bool,uint256)",
+        "calls": 17,
+        "compared": 17,
+        "signature": "get()",
+        "uncovered": null
+      },
+      {
+        "calls": 53,
+        "compared": 53,
+        "signature": "inc(uint256)",
         "uncovered": null
       }
     ],
     "incomplete_functions": [],
     "lean": {
-      "log": "DEPLOY returned st=\nEND",
-      "memory_cap_mb": 6000,
-      "peak_rss_kb": 2048000,
-      "secs": 12.5,
-      "timeout_secs": 600
+      "log": "DEPLOY returned st=\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/agree/run-22049-0/Counter/Diff.lean\"\n\tUser time (seconds): 3.59\n\tSystem time (seconds): 1.27\n\tPercent of CPU this job got: 105%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.62\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0\n\tAverage stack size (kbytes): 0\n\tAverage total size (kbytes): 0\n\tAverage resident set size (kbytes): 0",
+      "memory_cap_mb": 16384,
+      "peak_rss_kb": 2637800,
+      "secs": 4.801214095,
+      "timeout_secs": 1800
     },
     "seed": 1,
     "skipped_resource_limit": 0,
     "skipped_solc_resource_limit": 0,
     "solar_deployed_runtime_matches": true,
-    "solar_runtime_overridden": true,
-    "solar_runtime_sha256": "b9aaaf38441c3c4a82a8c9e32a0b0fdac4ba95c9808e9d052470afacf2ef7aa9",
+    "solar_runtime_overridden": false,
+    "solar_runtime_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
     "solc_pipeline": "legacy",
     "solc_resource_limited": 0,
-    "solc_sha256": "3535353535353535353535353535353535353535353535353535353535353535",
-    "solidcore_source": "Entry.sol",
-    "source": "Entry.sol",
-    "source_sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1",
+    "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+    "solidcore_source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+    "source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+    "source_sha256": "28af3c6bf35e4bde0636e2861c1f3eb6a5791d6f944a96af70b00fa46df54ad5",
     "verdict": "agree"
   }
 }

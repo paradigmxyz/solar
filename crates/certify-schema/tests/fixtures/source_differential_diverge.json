@@ -3,64 +3,92 @@
   "version": "2.4",
   "kind": "source_differential",
   "body": {
-    "calls": 32,
-    "compared": 32,
-    "contract": "Counter",
+    "calls": 69,
+    "compared": 69,
+    "contract": "PairCtor",
     "deployment": {
       "divergences": [
-        "solc-vs-solar"
+        "solc-vs-solidcore"
       ],
       "runs": [
         {
-          "args": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "args": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "divergences": [],
           "solar": [],
           "solc": []
         },
         {
-          "args": "0x0000000000000000000000000000000000000000000000000000000000000007",
+          "args": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
           "divergences": [
-            "solc-vs-solar"
+            "solc-vs-solidcore"
           ],
-          "solar": "reverted",
+          "solar": [
+            "0:1",
+            "1:1"
+          ],
           "solc": [
-            "0:7"
+            "0:1",
+            "1:1"
+          ]
+        },
+        {
+          "args": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000",
+          "divergences": [],
+          "solar": [
+            "0:2",
+            "1:2"
+          ],
+          "solc": [
+            "0:2",
+            "1:2"
           ]
         }
       ],
-      "solidcore": [],
-      "solidcore_status": "returned"
+      "solidcore": null,
+      "solidcore_status": "none"
     },
     "divergences": [],
-    "fuel": 4096,
+    "fuel": 100000,
     "functions": [
       {
-        "calls": 32,
-        "compared": 32,
-        "signature": "count()",
+        "calls": 25,
+        "compared": 25,
+        "signature": "a()",
+        "uncovered": null
+      },
+      {
+        "calls": 24,
+        "compared": 24,
+        "signature": "b()",
+        "uncovered": null
+      },
+      {
+        "calls": 20,
+        "compared": 20,
+        "signature": "get()",
         "uncovered": null
       }
     ],
     "incomplete_functions": [],
     "lean": {
-      "log": "DEPLOY returned st=\nEND",
-      "memory_cap_mb": 6000,
-      "peak_rss_kb": 2048000,
-      "secs": 12.5,
-      "timeout_secs": 600
+      "log": "DEPLOY none\nDEPLOYW 0,0 returned st=\nDEPLOYW 1,0 returned st=0:1,1:2\nDEPLOYW 2,0 returned st=0:2,1:2\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/ctor_second_diverge/run-23262-0/PairCtor/Diff.lean\"\n\tUser time (seconds): 3.92\n\tSystem time (seconds): 1.31\n\tPercent of CPU this job got: 104%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.99\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0",
+      "memory_cap_mb": 16384,
+      "peak_rss_kb": 2640972,
+      "secs": 5.001307331,
+      "timeout_secs": 1800
     },
     "seed": 1,
     "skipped_resource_limit": 0,
     "skipped_solc_resource_limit": 0,
-    "solar_deployed_runtime_matches": false,
-    "solar_runtime_overridden": true,
-    "solar_runtime_sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "solar_deployed_runtime_matches": true,
+    "solar_runtime_overridden": false,
+    "solar_runtime_sha256": "2adbc0ada80d16499905f245f4b426290f2e39b5e5ef61bc75c2c9acc3d6673b",
     "solc_pipeline": "legacy",
     "solc_resource_limited": 0,
-    "solc_sha256": "3535353535353535353535353535353535353535353535353535353535353535",
-    "solidcore_source": "Counter.sol",
-    "source": "Counter.sol",
-    "source_sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+    "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+    "solidcore_source": "/home/ubuntu/srcs/PairCtor_second.sol",
+    "source": "/home/ubuntu/cs/tools/certify/examples/lifecycle/PairCtor.sol",
+    "source_sha256": "df6250774908edf4da2cd11812f453d31052f752f5df3cabb302b82f159f3570",
     "verdict": "diverge"
   }
 }

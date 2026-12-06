@@ -33,8 +33,13 @@ pub const NO_RESULT: &str = "no result (SolidCore's Source.run is none)";
 /// How the harness's rendering of a leg stopped on a resource limit starts.
 pub const RESOURCE_LIMIT: &str = "resource limit (";
 
-/// The most deployments a check makes: the generator's first three constructor argument lists.
-const MAX_DEPLOYMENTS: usize = 3;
+/// The deployments a check makes of a constructor with parameters: the generator's first three
+/// argument lists. It always has three: all zero, the first parameter's first nonzero edge value,
+/// then another value, a random list or a dirty word (`abi.rs` `arg_lists`).
+const CONSTRUCTOR_DEPLOYMENTS: usize = 3;
+
+/// The caller's address, the first nonzero edge value of an `address` parameter (`evm.rs`).
+const CALLER: u64 = 0x2000;
 
 /// The fewest calls a check makes of a function the generator covers per deployment solc
 /// returned on: each argument list (at least the all-zero one) on four starting storages, and
@@ -356,15 +361,21 @@ impl Report {
     ///
     /// - the SHA-256 digests (source, solc, solar's runtime): 64 lowercase hex digits; the Lean
     ///   leg's wall time not negative and its log at most 12 nonblank lines without result or
-    ///   resident-memory lines;
-    /// - deployments: one with arguments `0x` when the constructor takes none, else one to three
-    ///   whose arguments are the same number of words, the first all zero (the generator's first
-    ///   argument list); solc's deployment returned on at least one, since the harness stops with
-    ///   an error before calling anything otherwise; each storage (solc's, solar's and SolidCore's
-    ///   construction) rendered as a map without zero slots, in slot order;
-    /// - a deployment run's divergences other than what it shows ([`DeployRun::shown_kinds`]), the
-    ///   deployment's divergences other than its runs' in order, and SolidCore's construction
-    ///   storage present exactly when its status is not `returned`;
+    ///   resident-memory lines, starting with the records Lean printed: `DEPLOY`, one `DEPLOYW` per
+    ///   argument list asked for, then `END`;
+    /// - deployments: one with arguments `0x` when the constructor takes none, else three distinct
+    ///   lists of the same number of words, the first all zero and the second a first edge value in
+    ///   its first word alone (the generator's first lists); solc's deployment returned on at least
+    ///   one, since the harness stops with an error before calling anything otherwise; each storage
+    ///   (solc's, solar's and SolidCore's construction) rendered as a map without zero slots, in
+    ///   slot order;
+    /// - SolidCore's construction without arguments (status and storage) other than the log's
+    ///   `DEPLOY` record, present exactly when its status is `returned`; the log's `DEPLOYW`
+    ///   records other than one per deployment solc's returned on, in run order, when the
+    ///   constructor takes arguments, and any without;
+    /// - a deployment run's divergences other than what it shows against SolidCore's construction
+    ///   on its arguments ([`DeployRun::shown_kinds`]), and the deployment's divergences other than
+    ///   its runs' in order;
     /// - functions: one listed twice, one compared on more calls than generated for it, one the
     ///   generator builds no calls of ([`FunctionDoc::uncovered`]) with calls, and one it does
     ///   build calls of with fewer than five per deployment solc returned on (the all-zero
@@ -392,9 +403,8 @@ impl Report {
     /// What the rows cannot show is not checked: whether the digests are those of the files, the
     /// pipeline, the seed and fuel, which arguments and starting storages the seeded generator
     /// chose, whether solar's deployment left the runtime (`solar_deployed_runtime_matches`,
-    /// whose runtimes the report does not hold), the Lean leg's other resources, and, with
-    /// constructor arguments, whether solc's deployment matched SolidCore's construction on them
-    /// (the report holds only the construction without them).
+    /// whose runtimes the report does not hold), and the Lean leg's other resources and the
+    /// lines of its log after `END` (its standard error).
     pub fn validate(&self) -> Result<(), String> {
         for (name, digest) in [
             ("source_sha256", &self.source_sha256),
@@ -431,15 +441,33 @@ impl Report {
                 runs.len()
             ));
         }
+        // With constructor parameters the generator's lists start all zero, then the first
+        // parameter's first nonzero edge value with the rest zero (`abi.rs` `arg_lists` and
+        // `clean`): 1 for an integer or `bool`, the caller for an `address`, and every bit of
+        // a `bytesN`; each list once, the harness keeping the first three.
+        let first_edge = |w: U256| {
+            w == U256::from(1)
+                || w == U256::from(CALLER)
+                || (1..=32).any(|n| w == U256::MAX << (256 - 8 * n))
+        };
+        let second_is_edge = |a: &[u8]| {
+            a.len() == first.len()
+                && first_edge(U256::from_be_slice(&a[..32]))
+                && a[32..].iter().all(|b| *b == 0)
+        };
+        let distinct = args.iter().collect::<BTreeSet<_>>().len() == args.len();
         if !runtime_route
-            && (runs.len() > MAX_DEPLOYMENTS
+            && (runs.len() != CONSTRUCTOR_DEPLOYMENTS
                 || first.len() % 32 != 0
                 || first.iter().any(|b| *b != 0)
-                || args.iter().any(|a| a.len() != first.len()))
+                || !second_is_edge(&args[1])
+                || args.iter().any(|a| a.len() != first.len())
+                || !distinct)
         {
             return Err(format!(
-                "deployment arguments {:?} are not one to {MAX_DEPLOYMENTS} lists of the same \
-                 words, the first all zero",
+                "deployment arguments {:?} are not {CONSTRUCTOR_DEPLOYMENTS} distinct lists of the \
+                 same words, the first all zero and the second a first edge value in only its \
+                 first word",
                 runs.iter().map(|run| &run.args).collect::<Vec<_>>()
             ));
         }
@@ -476,8 +504,52 @@ impl Report {
                  order"
             ));
         }
+        // SolidCore's constructions as Lean printed them: the one without arguments, then one
+        // per argument list solc's deployment returned on, in run order, and none without
+        // constructor parameters.
+        let (construction, with_args) = self.lean.records()?;
+        let status = match &construction {
+            LeanDeploy::Returned(_) => ConstructStatus::Returned,
+            LeanDeploy::Failed => ConstructStatus::Failed,
+            LeanDeploy::None => ConstructStatus::None,
+        };
+        let shown_storage =
+            deployment.solidcore.as_ref().and_then(|s| storage(s.iter().map(String::as_str)));
+        if deployment.solidcore_status != status || shown_storage.as_ref() != construction.storage()
+        {
+            return Err(format!(
+                "SolidCore's construction {:?} with storage {:?} is not the one Lean's log shows",
+                deployment.solidcore_status, deployment.solidcore
+            ));
+        }
+        let asked: Vec<&[u8]> = if runtime_route {
+            vec![]
+        } else {
+            runs.iter()
+                .zip(&args)
+                .filter(|(run, _)| matches!(run.solc, Deployed::Storage(_)))
+                .map(|(_, a)| &a[..])
+                .collect()
+        };
+        let printed: Vec<Vec<U256>> = with_args.iter().map(|(w, _)| w.clone()).collect();
+        let asked_words: Vec<Vec<U256>> =
+            asked.iter().map(|a| a.chunks(32).map(U256::from_be_slice).collect()).collect();
+        if printed != asked_words {
+            return Err(format!(
+                "Lean's log constructs with words {printed:?}, not those of the deployments solc's \
+                 returned on {asked_words:?}"
+            ));
+        }
         for (i, run) in runs.iter().enumerate() {
-            if !run.shown_kinds(deployment.solidcore.as_deref()) {
+            let solidcore = if runtime_route {
+                construction.storage()
+            } else if matches!(run.solc, Deployed::Storage(_)) {
+                let words: Vec<U256> = args[i].chunks(32).map(U256::from_be_slice).collect();
+                with_args.iter().find(|(w, _)| *w == words).and_then(|(_, d)| d.storage())
+            } else {
+                None
+            };
+            if !run.shown_kinds(solidcore) {
                 return Err(format!(
                     "deployment run {i}'s divergences {:?} are not what it shows",
                     run.divergences
@@ -670,15 +742,15 @@ impl Divergence {
 }
 
 impl DeployRun {
-    /// Whether this run's divergences are what it shows, given SolidCore's construction without
-    /// arguments (`solidcore`): only solc-vs-solar then solc-vs-solidcore, each at most once;
-    /// solc-vs-solar exactly when solc's and solar's deployments differ, so never when both
-    /// reverted (the harness compares whether each returned and its storage, and a reverted
-    /// deployment keeps the empty storage it started from); solc-vs-solidcore never when solc's
-    /// reverted, and without constructor arguments exactly when solc's storage is not that
-    /// construction's. Storage is compared as rendered, which [`Report::validate`] holds to the
-    /// harness's one rendering of each map.
-    pub fn shown_kinds(&self, solidcore: Option<&[String]>) -> bool {
+    /// Whether this run's divergences are what it shows, given the storage of SolidCore's
+    /// construction on the same arguments when it returned (`solidcore`): only solc-vs-solar
+    /// then solc-vs-solidcore, each at most once; solc-vs-solar exactly when solc's and solar's
+    /// deployments differ, so never when both reverted (the harness compares whether each
+    /// returned and its storage, and a reverted deployment keeps the empty storage it started
+    /// from); solc-vs-solidcore never when solc's reverted, and otherwise exactly when solc's
+    /// storage is not that construction's. solc's and solar's storage are compared as rendered,
+    /// which [`Report::validate`] holds to the harness's one rendering of each map.
+    pub fn shown_kinds(&self, solidcore: Option<&BTreeMap<U256, U256>>) -> bool {
         use DivergenceKind::{SolcVsSolar, SolcVsSolidcore};
         let (solar, solidcore_kind) = match self.divergences[..] {
             [] => (false, false),
@@ -690,10 +762,9 @@ impl DeployRun {
         let solar_ok = solar == (self.solc != self.solar);
         let solidcore_ok = match &self.solc {
             Deployed::Reverted(_) => !solidcore_kind,
-            Deployed::Storage(s) if self.args == "0x" => {
-                solidcore_kind == (solidcore != Some(&s[..]))
+            Deployed::Storage(s) => {
+                solidcore_kind == (storage(s.iter().map(String::as_str)).as_ref() != solidcore)
             }
-            Deployed::Storage(_) => true,
         };
         solar_ok && solidcore_ok
     }
@@ -803,6 +874,82 @@ impl LeanDoc {
             ));
         }
         Ok(())
+    }
+
+    /// The records at the head of the log: Lean's standard output comes first, and the harness
+    /// writes a report only when it is exactly `DEPLOY`, one `DEPLOYW` per argument list asked
+    /// for, the per-call `R` lines (left out of the log) and `END` (`lean.rs` `parse_output`),
+    /// at most five lines, so never cut. Returns SolidCore's construction without arguments and
+    /// each with arguments, by their words.
+    fn records(&self) -> Result<(LeanDeploy, ArgDeploys), String> {
+        let refused = || {
+            format!(
+                "the Lean leg's log {:?} does not start with DEPLOY, each DEPLOYW and END as Lean \
+                 prints them",
+                self.log
+            )
+        };
+        let mut lines = self.log.split('\n');
+        let construction = lines
+            .next()
+            .and_then(|l| l.strip_prefix("DEPLOY "))
+            .and_then(LeanDeploy::read)
+            .ok_or_else(refused)?;
+        let mut with_args = vec![];
+        loop {
+            match lines.next() {
+                Some("END") => return Ok((construction, with_args)),
+                Some(l) => {
+                    let (key, d) = l
+                        .strip_prefix("DEPLOYW ")
+                        .and_then(|r| r.split_once(' '))
+                        .ok_or_else(refused)?;
+                    let words: Vec<U256> =
+                        key.split(',').map(word).collect::<Option<_>>().ok_or_else(refused)?;
+                    let d = LeanDeploy::read(d).ok_or_else(refused)?;
+                    with_args.push((words, d));
+                }
+                None => return Err(refused()),
+            }
+        }
+    }
+}
+
+/// SolidCore's constructions with arguments as Lean's log lists them: each one's words and what
+/// Lean shows of it.
+type ArgDeploys = Vec<(Vec<U256>, LeanDeploy)>;
+
+/// SolidCore's construction as Lean prints it (`lean.rs` `deployLine` and `deployArgsLine`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LeanDeploy {
+    /// `returned st=` and its storage, a map without zero slots in slot order.
+    Returned(BTreeMap<U256, U256>),
+    /// `failed`.
+    Failed,
+    /// `none`.
+    None,
+}
+
+impl LeanDeploy {
+    fn read(s: &str) -> Option<Self> {
+        match s {
+            "failed" => Some(Self::Failed),
+            "none" => Some(Self::None),
+            _ => {
+                let entries = s.strip_prefix("returned st=")?;
+                let map =
+                    if entries.is_empty() { BTreeMap::new() } else { storage(entries.split(','))? };
+                Some(Self::Returned(map))
+            }
+        }
+    }
+
+    /// The storage it left, when it returned.
+    fn storage(&self) -> Option<&BTreeMap<U256, U256>> {
+        match self {
+            Self::Returned(m) => Some(m),
+            _ => None,
+        }
     }
 }
 

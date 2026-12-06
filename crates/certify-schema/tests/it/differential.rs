@@ -1,13 +1,13 @@
-//! The source differential's report: the three shapes of its examples, and what the reader
-//! refuses of it.
+//! The source differential's report: the harness's reports read back, and what the reader
+//! refuses of them. Every edited report starts from one the harness wrote (`tests/harness/`).
 
-use super::{envelope, examples};
+use super::{differential_sweep, envelope, examples};
 use alloy_primitives::{hex, keccak256};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, VERSION,
     differential::{
-        CallDoc, ConstructStatus, Deployed, Divergence, DivergenceKind, Report, Reverted,
-        SourceDifferential, Stopped, StoppedVerdict, Verdict,
+        ConstructStatus, Deployed, DivergenceKind, Report, Reverted, SourceDifferential, Stopped,
+        StoppedVerdict, Verdict,
     },
     readable_versions,
 };
@@ -26,6 +26,17 @@ fn read(body: &str) -> Result<Envelope, ReadError> {
 fn refused(body: &str, why: &str) {
     let e = read(body).unwrap_err();
     assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{why}: {e}");
+}
+
+/// The harness's report `name`.
+fn harness(name: &str) -> Document {
+    let report = differential_sweep::report(name);
+    differential_sweep::decode(&report).unwrap_or_else(|e| panic!("{name}: {e}")).into()
+}
+
+/// `log` without its lines starting with `prefix`.
+fn without_lines(log: &str, prefix: &str) -> String {
+    log.split('\n').filter(|l| !l.starts_with(prefix)).collect::<Vec<_>>().join("\n")
 }
 
 /// A check that agreed, one whose deployment alone diverges and one the front end stopped read
@@ -62,7 +73,7 @@ fn source_differential_refuses_what_it_does_not_write() {
     let ran = body(examples::example(Kind::SourceDifferential));
     let stopped = body(examples::stopped_differential());
     refused(&ran.replacen('{', r#"{"extra":1,"#, 1), "unknown field `extra`");
-    refused(&ran.replacen(r#""fuel":4096,"#, "", 1), "missing field `fuel`");
+    refused(&ran.replacen(r#""fuel":100000,"#, "", 1), "missing field `fuel`");
     refused(&ran.replacen('{', r#"{"fuel":1,"#, 1), "duplicate key `fuel`");
     refused(
         &ran.replacen(r#""verdict":"agree""#, r#""verdict":"agreed""#, 1),
@@ -73,8 +84,11 @@ fn source_differential_refuses_what_it_does_not_write() {
         "unknown variant `via_ir`",
     );
     let diverge = body(examples::diverging_differential());
-    refused(&diverge.replacen("solc-vs-solar", "solc-vs-solc", 1), "solc-vs-solc");
-    refused(&diverge.replacen(r#""reverted""#, r#""aborted""#, 1), "did not match any variant");
+    refused(&diverge.replacen("solc-vs-solidcore", "solc-vs-solc", 1), "solc-vs-solc");
+    refused(
+        &diverge.replacen(r#""solar":[]"#, r#""solar":"aborted""#, 1),
+        "did not match any variant",
+    );
     // A check that stopped always writes `functions`, `null` when it has none.
     let Document::SourceDifferential(SourceDifferential::Stopped(s)) =
         examples::stopped_differential()
@@ -100,7 +114,7 @@ fn source_differential_refuses_unprefixed_arguments() {
     let ran = body(examples::example(Kind::SourceDifferential));
     assert!(ran.contains(r#""args":"0x""#), "{ran}");
     let diverge = body(examples::diverging_differential());
-    let args = format!("{:064x}", 7);
+    let args = format!("{:064x}{:064x}", 1, 0);
     assert!(diverge.contains(&format!(r#""args":"0x{args}""#)), "{diverge}");
     for bad in ["", "0x7", "0X07", "0x0A", "07", "0xzz"] {
         refused(
@@ -142,7 +156,7 @@ fn stopped_differential_neither_agrees_nor_diverges() {
             "{verdict}: {e}"
         );
     }
-    let functions = "[\n      \"deposit()\",\n      \"withdraw(uint256)\"\n    ]";
+    let functions = "[\n      \"get()\"\n    ]";
     let error = stopped_fixture_with("error");
     assert!(error.contains(functions), "{error}");
     let read = Envelope::from_json(&error.replacen(functions, "null", 1)).unwrap();
@@ -205,42 +219,28 @@ fn calldata(function: &str, words: usize) -> String {
     format!("0x{}{}", hex::encode(&keccak256(function)[..4]), "00".repeat(32 * words))
 }
 
-/// The agreeing example with one call on which solar's bytes return other data: a consistent
-/// report of a diverging call.
-fn with_diverging_call(r: &mut Report) {
-    let solc = "returned out=0x01 logs=[] storage={}";
-    r.divergences = vec![Divergence {
-        index: 3,
-        function: "echo(bool,uint256)".into(),
-        kinds: vec![DivergenceKind::SolarVsSolidcore, DivergenceKind::SolcVsSolar],
-        call: CallDoc {
-            calldata: calldata("echo(bool,uint256)", 2),
-            value: "0".into(),
-            storage: vec![],
-        },
-        solc: solc.into(),
-        solar: "returned out=0x02 logs=[] storage={}".into(),
-        solidcore: solc.into(),
-        solidcore_runtime: solc.into(),
-    }];
-    r.verdict = Verdict::Diverge;
+/// The harness's report of a Counter whose solar runtime subtracts where it should add (39
+/// diverging calls, the first `inc(uint256)` at 9, rows 29 to 38 sequence calls), edited by
+/// `edit`.
+fn diverging_edited(edit: impl FnOnce(&mut Report)) -> String {
+    ran_edited(harness("call_diverge"), edit)
 }
 
-/// The unedited examples, and the agreeing one with a consistent diverging call, read.
+/// Every report the harness wrote reads, and concludes the verdict it wrote.
 #[test]
 fn consistent_differentials_read() {
-    for document in
-        [examples::example(Kind::SourceDifferential), examples::diverging_differential()]
-    {
-        read(&body(document)).unwrap();
+    for name in differential_sweep::REPORTS {
+        let document = harness(name);
+        let Document::SourceDifferential(d) = read(&body(document.clone())).unwrap().document
+        else {
+            unreachable!()
+        };
+        assert_eq!(Document::from(d), document, "{name}");
     }
-    let text = ran_edited(examples::example(Kind::SourceDifferential), with_diverging_call);
-    let Document::SourceDifferential(d) = read(&text).unwrap().document else { unreachable!() };
-    assert_eq!(d.verdict(), Verdict::Diverge);
 }
 
 /// The deployment's divergences are its runs': the diverging example with them cleared and
-/// `agree` is refused, though its run still records solc-vs-solar.
+/// `agree` is refused, though its run still records solc-vs-solidcore.
 #[test]
 fn deployment_divergences_are_its_runs() {
     refused(
@@ -252,14 +252,14 @@ fn deployment_divergences_are_its_runs() {
     );
     refused(
         &ran_edited(examples::diverging_differential(), |r| {
-            r.deployment.divergences.push(DivergenceKind::SolcVsSolidcore);
+            r.deployment.divergences.push(DivergenceKind::SolcVsSolar);
         }),
         "are not its runs'",
     );
 }
 
-/// A run's divergences are what it shows: solc's and solar's deployments differing, and with
-/// no constructor arguments solc's storage and SolidCore's construction differing.
+/// A run's divergences are what it shows: solc's and solar's deployments differing, and solc's
+/// storage and SolidCore's construction (Lean's `DEPLOY` or `DEPLOYW` record) differing.
 #[test]
 fn deployment_runs_show_their_divergences() {
     let agree = || examples::example(Kind::SourceDifferential);
@@ -287,9 +287,14 @@ fn deployment_runs_show_their_divergences() {
         }),
         "deployment run 0's divergences [SolcVsSolar] are not what it shows",
     );
-    // Without constructor arguments, SolidCore's construction left other storage.
+    // Without constructor arguments, SolidCore's construction (and Lean's log) left other
+    // storage.
     refused(
-        &ran_edited(agree(), |r| r.deployment.solidcore = Some(vec!["0:1".into()])),
+        &ran_edited(agree(), |r| {
+            r.deployment.solidcore = Some(vec!["0:1".into()]);
+            r.lean.log =
+                r.lean.log.replacen("DEPLOY returned st=\n", "DEPLOY returned st=0:1\n", 1);
+        }),
         "deployment run 0's divergences [] are not what it shows",
     );
     // A kind a deployment never has.
@@ -307,27 +312,66 @@ fn deployment_runs_show_their_divergences() {
     );
 }
 
-/// The call counts are the functions' rows: the agreeing example with 0 generated calls and 64
+/// What Lean's log shows of SolidCore's constructions is the report's: an agreeing report whose
+/// log says the construction failed (`DEPLOY failed`) is refused, as is one whose log constructs
+/// on other words, or keeps a construction on words solc's deployment reverted on.
+#[test]
+fn deployments_are_what_lean_shows() {
+    let agree = || examples::example(Kind::SourceDifferential);
+    refused(
+        &ran_edited(agree(), |r| r.lean.log = "DEPLOY failed\nEND".into()),
+        "is not the one Lean's log shows",
+    );
+    refused(
+        &ran_edited(agree(), |r| {
+            r.lean.log = r.lean.log.replacen("DEPLOY returned st=\n", "DEPLOY returned st=0:1\n", 1)
+        }),
+        "is not the one Lean's log shows",
+    );
+    let diverge = examples::diverging_differential;
+    refused(
+        &ran_edited(diverge(), |r| r.lean.log = without_lines(&r.lean.log, "DEPLOYW 2,0 ")),
+        "Lean's log constructs with words",
+    );
+    refused(
+        &ran_edited(diverge(), |r| {
+            r.lean.log = r.lean.log.replacen("DEPLOYW 2,0 ", "DEPLOYW 3,0 ", 1)
+        }),
+        "Lean's log constructs with words",
+    );
+    refused(
+        &ran_edited(diverge(), |r| {
+            r.lean.log = r.lean.log.replacen(
+                "DEPLOYW 1,0 returned st=0:1,1:2",
+                "DEPLOYW 1,0 returned st=0:1,1:1",
+                1,
+            )
+        }),
+        "deployment run 1's divergences [SolcVsSolidcore] are not what it shows",
+    );
+}
+
+/// The call counts are the functions' rows: the agreeing example with 0 generated calls and 70
 /// compared is refused, as is any other count the rows do not sum to.
 #[test]
 fn call_counts_are_the_functions() {
     let agree = || examples::example(Kind::SourceDifferential);
-    refused(&ran_edited(agree(), |r| r.calls = 0), "calls 0 are not its functions' 64");
-    refused(&ran_edited(agree(), |r| r.calls = 65), "calls 65 are not its functions' 64");
-    refused(&ran_edited(agree(), |r| r.compared = 63), "compared 63 is not its functions' 64");
+    refused(&ran_edited(agree(), |r| r.calls = 0), "calls 0 are not its functions' 70");
+    refused(&ran_edited(agree(), |r| r.calls = 71), "calls 71 are not its functions' 70");
+    refused(&ran_edited(agree(), |r| r.compared = 69), "compared 69 is not its functions' 70");
     refused(
         &ran_edited(agree(), |r| {
-            r.calls = 65;
-            r.functions[0].calls = 65;
+            r.calls = 71;
+            r.functions[0].calls = 18;
         }),
-        "compared 64 and skipped 0 and 0 are not its calls 65",
+        "compared 70 and skipped 0 and 0 are not its calls 71",
     );
     refused(
         &ran_edited(agree(), |r| {
-            r.functions[0].calls = 63;
-            r.calls = 63;
+            r.functions[0].calls = 16;
+            r.calls = 69;
         }),
-        "compares 64 of 63 calls",
+        "compares 17 of 16 calls",
     );
     refused(
         &ran_edited(agree(), |r| r.solc_resource_limited = 1),
@@ -335,8 +379,8 @@ fn call_counts_are_the_functions() {
     );
     refused(
         &ran_edited(agree(), |r| {
-            r.compared = 63;
-            r.functions[0].compared = 63;
+            r.compared = 69;
+            r.functions[0].compared = 16;
             r.skipped_solc_resource_limit = 1;
         }),
         "solc_resource_limited 0 is not between 1 and 1",
@@ -349,7 +393,7 @@ fn functions_hold_together() {
     let agree = || examples::example(Kind::SourceDifferential);
     refused(
         &ran_edited(agree(), |r| r.functions[0].uncovered = Some("a mapping".into())),
-        "uncovered function echo(bool,uint256) has 64 calls",
+        "uncovered function get() has 17 calls",
     );
     refused(
         &ran_edited(agree(), |r| {
@@ -357,56 +401,50 @@ fn functions_hold_together() {
             f.calls = 0;
             f.compared = 0;
             r.functions.push(f);
-            r.incomplete_functions = vec!["echo(bool,uint256)".into()];
+            r.incomplete_functions = vec!["get()".into()];
             r.verdict = Verdict::Incomplete;
         }),
-        "function echo(bool,uint256) is listed twice",
+        "function get() is listed twice",
     );
 }
 
 /// A diverging call's kinds are what its legs show, and it is a compared call of a function.
 #[test]
 fn diverging_calls_show_their_kinds() {
-    let edited = |edit: fn(&mut Report)| {
-        ran_edited(examples::example(Kind::SourceDifferential), |r| {
-            with_diverging_call(r);
-            edit(r);
-        })
-    };
     refused(
-        &edited(|r| r.divergences[0].kinds = vec![DivergenceKind::SolcVsSolar]),
+        &diverging_edited(|r| r.divergences[0].kinds = vec![DivergenceKind::SolcVsSolar]),
         "divergence 0's kinds [SolcVsSolar] are not what its legs show",
     );
     refused(
-        &edited(|r| r.divergences[0].solar = r.divergences[0].solc.clone()),
+        &diverging_edited(|r| r.divergences[0].solar = r.divergences[0].solc.clone()),
         "are not what its legs show",
     );
-    refused(&edited(|r| r.divergences[0].kinds.clear()), "are not what its legs show");
+    refused(&diverging_edited(|r| r.divergences[0].kinds.clear()), "are not what its legs show");
     refused(
-        &edited(|r| r.divergences[0].solar = "resource limit (OutOfGas(Basic))".into()),
+        &diverging_edited(|r| r.divergences[0].solar = "resource limit (OutOfGas(Basic))".into()),
         "divergence 0's solar leg \"resource limit (OutOfGas(Basic))\" is not one the harness \
          compares",
     );
     refused(
-        &edited(|r| r.divergences[0].function = "nope()".into()),
+        &diverging_edited(|r| r.divergences[0].function = "nope()".into()),
         "calls nope(), which is no function",
     );
-    refused(&edited(|r| r.divergences[0].index = 64), "divergence 0's index 64 is not");
+    refused(&diverging_edited(|r| r.divergences[0].index = 70), "divergence 0's index 70 is not");
     refused(
-        &edited(|r| {
+        &diverging_edited(|r| {
             let again = r.divergences[0].clone();
             r.divergences.push(again);
         }),
-        "divergence 1's index 3 is not",
+        "divergence 39's index 9 is not",
     );
     refused(
-        &edited(|r| {
-            r.functions[0].compared = 0;
-            r.compared = 0;
-            r.skipped_resource_limit = 64;
-            r.incomplete_functions = vec!["echo(bool,uint256)".into()];
+        &diverging_edited(|r| {
+            r.functions[1].compared = 0;
+            r.compared = 17;
+            r.skipped_resource_limit = 53;
+            r.incomplete_functions = vec!["inc(uint256)".into()];
         }),
-        "function echo(bool,uint256) has 1 diverging calls but 0 compared",
+        "diverging calls but 0 compared",
     );
 }
 
@@ -439,6 +477,7 @@ fn ran_checks_deployed() {
                 run.divergences.clear();
             }
             r.deployment.divergences.clear();
+            r.lean.log = without_lines(&r.lean.log, "DEPLOYW ");
             r.verdict = Verdict::Agree;
         }),
         "solc's deployment returned on no run",
@@ -451,18 +490,25 @@ fn ran_checks_deployed() {
 fn reverted_deployments_agree() {
     refused(
         &ran_edited(examples::diverging_differential(), |r| {
-            r.deployment.runs[1].solc = Deployed::Reverted(Reverted::Reverted);
+            let run = &mut r.deployment.runs[1];
+            run.solc = Deployed::Reverted(Reverted::Reverted);
+            run.solar = Deployed::Reverted(Reverted::Reverted);
+            run.divergences = vec![DivergenceKind::SolcVsSolar];
+            r.deployment.divergences = vec![DivergenceKind::SolcVsSolar];
+            r.lean.log = without_lines(&r.lean.log, "DEPLOYW 1,0 ");
         }),
         "deployment run 1's divergences [SolcVsSolar] are not what it shows",
     );
 }
 
 /// The deployments are the generator's: one with `0x` for a constructor without arguments, else
-/// one to three lists of the same number of words, the first all zero.
+/// three distinct lists of the same number of words, the first all zero and the second the first
+/// parameter's first nonzero edge value with the rest zero.
 #[test]
 fn deployments_are_the_generators() {
     let agree = || examples::example(Kind::SourceDifferential);
     let diverge = examples::diverging_differential;
+    let lists = "are not 3 distinct lists of the same words";
     refused(
         &ran_edited(agree(), |r| {
             let run = r.deployment.runs[0].clone();
@@ -470,22 +516,33 @@ fn deployments_are_the_generators() {
         }),
         "a constructor without arguments is deployed once, not 2 times",
     );
-    refused(&ran_edited(diverge(), |r| r.deployment.runs.swap(0, 1)), "the first all zero");
-    refused(
-        &ran_edited(diverge(), |r| r.deployment.runs[1].args.push_str("00")),
-        "lists of the same words",
-    );
-    refused(
-        &ran_edited(diverge(), |r| r.deployment.runs[1].args = "0x".into()),
-        "lists of the same words",
-    );
+    refused(&ran_edited(diverge(), |r| r.deployment.runs.swap(0, 1)), lists);
+    refused(&ran_edited(diverge(), |r| r.deployment.runs[1].args.push_str("00")), lists);
+    refused(&ran_edited(diverge(), |r| r.deployment.runs[1].args = "0x".into()), lists);
     refused(
         &ran_edited(diverge(), |r| {
             let run = r.deployment.runs[0].clone();
             r.deployment.runs.extend([run.clone(), run]);
         }),
-        "are not one to 3 lists",
+        lists,
     );
+    // A lone all-zero list, or two: the generator always has three.
+    for keep in [1, 2] {
+        refused(
+            &ran_edited(diverge(), |r| {
+                r.deployment.runs.truncate(keep);
+                r.deployment.divergences =
+                    r.deployment.runs.iter().flat_map(|run| run.divergences.clone()).collect();
+            }),
+            lists,
+        );
+    }
+    // The second list nonzero beyond its first word, or not a first edge value.
+    for second in [format!("0x{:064x}{:064x}", 1, 1), format!("0x{:064x}{:064x}", 2, 0)] {
+        refused(&ran_edited(diverge(), |r| r.deployment.runs[1].args = second), lists);
+    }
+    // A list twice.
+    refused(&ran_edited(diverge(), |r| r.deployment.runs[2] = r.deployment.runs[1].clone()), lists);
 }
 
 /// Each deployment storage is rendered as the harness renders a map: words without leading
@@ -510,7 +567,7 @@ fn deployment_storage_is_rendered_as_written() {
             "deployment run 1's solc storage",
         );
         refused(
-            &ran_edited(examples::diverging_differential(), |r| {
+            &ran_edited(examples::example(Kind::SourceDifferential), |r| {
                 r.deployment.solidcore = Some(storage)
             }),
             "SolidCore's construction storage",
@@ -523,26 +580,18 @@ fn deployment_storage_is_rendered_as_written() {
 fn covered_functions_have_their_calls() {
     refused(
         &ran_edited(examples::example(Kind::SourceDifferential), |r| {
-            (r.calls, r.compared) = (4, 4);
+            (r.calls, r.compared) = (57, 57);
             (r.functions[0].calls, r.functions[0].compared) = (4, 4);
         }),
-        "function echo(bool,uint256) has 4 calls, below 5 for each of 1 deployments",
+        "function get() has 4 calls, below 5 for each of 1 deployments",
     );
     refused(
         &ran_edited(examples::diverging_differential(), |r| {
-            (r.calls, r.compared) = (9, 9);
-            (r.functions[0].calls, r.functions[0].compared) = (9, 9);
+            (r.calls, r.compared) = (58, 58);
+            (r.functions[0].calls, r.functions[0].compared) = (14, 14);
         }),
-        "function count() has 9 calls, below 5 for each of 2 deployments",
+        "function a() has 14 calls, below 5 for each of 3 deployments",
     );
-}
-
-/// The agreeing example with a diverging call, edited by `edit`.
-fn diverging_edited(edit: impl FnOnce(&mut Report)) -> String {
-    ran_edited(examples::example(Kind::SourceDifferential), |r| {
-        with_diverging_call(r);
-        edit(r);
-    })
 }
 
 /// A diverging call is a call the generator makes of its function: its selector and whole
@@ -550,7 +599,7 @@ fn diverging_edited(edit: impl FnOnce(&mut Report)) -> String {
 #[test]
 fn diverging_calls_are_calls_of_their_function() {
     refused(
-        &diverging_edited(|r| r.divergences[0].call.calldata = calldata("echo(uint256,bool)", 2)),
+        &diverging_edited(|r| r.divergences[0].call.calldata = calldata("inc(int256)", 1)),
         "does not start with its selector",
     );
     refused(
@@ -571,11 +620,7 @@ fn diverging_calls_are_calls_of_their_function() {
     );
     refused(&diverging_edited(|r| r.divergences[0].call.value = "0x1".into()), "is not one of");
     refused(
-        &diverging_edited(|r| {
-            r.divergences[0].function.push_str(" (sequence)");
-            r.divergences[0].index = 63;
-            r.divergences[0].call.value = "1".into();
-        }),
+        &diverging_edited(|r| r.divergences[29].call.value = "1".into()),
         r#"value "1" is not one of ["0"]"#,
     );
     refused(
@@ -642,7 +687,6 @@ fn diverging_call_legs_are_rendered_as_written() {
         |r| {
             r.divergences[0].solc = "resource limit (OutOfGas(Basic))".into();
             r.divergences[0].kinds = vec![DivergenceKind::SolarVsSolidcore];
-            r.divergences[0].solidcore = "returned out=0x01 logs=[] storage={}".into();
             r.solc_resource_limited = 1;
         },
     ] {
@@ -656,17 +700,11 @@ fn diverging_call_legs_are_rendered_as_written() {
 fn sequences_follow_single_calls() {
     refused(
         &diverging_edited(|r| r.divergences[0].function.push_str(" (sequence)")),
-        "divergence 0 is a sequence call at 3, among the first 5 single calls",
+        "divergence 0 is a sequence call at 9, among the first",
     );
     refused(
-        &diverging_edited(|r| {
-            let mut single = r.divergences[0].clone();
-            single.index = 10;
-            r.divergences[0].function.push_str(" (sequence)");
-            r.divergences[0].index = 9;
-            r.divergences.push(single);
-        }),
-        "divergence 1 is a single call after a sequence call",
+        &diverging_edited(|r| r.divergences[30].function = "inc(uint256)".into()),
+        "divergence 30 is a single call after a sequence call",
     );
 }
 
@@ -706,11 +744,37 @@ fn stopped_checks_are_the_harness_stops() {
         "a check that stopped as Error with functions Some",
     );
     refused(
-        &text(Stopped {
-            functions: Some(vec!["deposit()".into(), "deposit()".into()]),
-            ..s.clone()
-        }),
-        "function deposit() is listed twice",
+        &text(Stopped { functions: Some(vec!["get()".into(), "get()".into()]), ..s.clone() }),
+        "function get() is listed twice",
     );
     read(&text(Stopped { verdict: StoppedVerdict::Error, functions: None, ..s })).unwrap();
+}
+
+/// The harness's report of a constructor check whose second deployment diverges from
+/// SolidCore's, without that deployment and its divergence and concluding agree, is refused: the
+/// generator always tries a nonzero first word after the all-zero list.
+#[test]
+fn a_dropped_constructor_deployment_is_refused() {
+    let dropped = ran_edited(harness("ctor_second_diverge"), |r| {
+        r.deployment.runs.remove(1);
+        r.deployment.divergences.clear();
+        r.verdict = Verdict::Agree;
+    });
+    refused(&dropped, "are not 3 distinct lists of the same words");
+    // With Lean's record of it dropped too.
+    let dropped = ran_edited(harness("ctor_second_diverge"), |r| {
+        r.deployment.runs.remove(1);
+        r.deployment.divergences.clear();
+        r.lean.log = without_lines(&r.lean.log, "DEPLOYW 1,0 ");
+        r.verdict = Verdict::Agree;
+    });
+    refused(&dropped, "are not 3 distinct lists of the same words");
+}
+
+/// The harness's agreeing report with only its Lean log changed to a failed construction is
+/// refused: the harness reads SolidCore's construction from that record.
+#[test]
+fn a_contradicting_lean_deployment_is_refused() {
+    let failed = ran_edited(harness("agree"), |r| r.lean.log = "DEPLOY failed\nEND".into());
+    refused(&failed, "is not the one Lean's log shows");
 }

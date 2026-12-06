@@ -2,9 +2,11 @@
 //!
 //! Which values are real: every `ENTRY_*` constant below is a value of Entry's certification
 //! run, as its receipts record it, and so is every string built from them and the verdict line.
+//! Every `source_differential` example is a report the differential harness wrote, as it wrote
+//! it (`tests/harness/`, read by [`harness_report`]).
 //! Everything else is illustrative: digests made by [`illustrative`] (one byte repeated), the
 //! programs, certificates and numbers of the examples, and every document about another contract
-//! (`Bump`, `Counter`, `Pair`, `Vault`).
+//! (`Bump`, `Counter`, `Pair`).
 
 use solar_certify_schema::{
     Document, Hex, Int, Kind, Sha256, Word,
@@ -14,11 +16,7 @@ use solar_certify_schema::{
         StageDigest,
     },
     cert::{AsmCert, AsmRoute, Cert, Frames, Limit},
-    differential::{
-        ConstructStatus, DeployRun, Deployed, Deployment, DivergenceKind, FunctionDoc, LeanDoc,
-        Pipeline, Report, Reverted, SourceDifferential, Stopped, StoppedVerdict,
-        Verdict as DiffVerdict,
-    },
+    differential::SourceDifferential,
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
     loops::{FunctionHeads, HeadOptions, HeadTerm, HeadVar, Loop, LoopHeads, VarKind},
@@ -806,7 +804,7 @@ pub(crate) fn example(kind: Kind) -> Document {
             closure: None,
         }
         .into(),
-        Kind::SourceDifferential => SourceDifferential::Ran(Box::new(agreeing_report())).into(),
+        Kind::SourceDifferential => harness_report("agree").into(),
         Kind::Admission => admission().into(),
         Kind::Verdict => verdict().into(),
         Kind::Record => Record {
@@ -1181,111 +1179,22 @@ pub(crate) fn closure_spec_export() -> Document {
     SpecExport { closure: Some(closure), ..export }.into()
 }
 
-/// The differential harness's report of Entry: every generated call agrees on every leg
-/// (illustrative counts, seed, solc digest and resources).
-fn agreeing_report() -> Report {
-    Report {
-        contract: "Entry".into(),
-        source: "Entry.sol".into(),
-        source_sha256: ENTRY_SOURCE_SHA256.into(),
-        solidcore_source: "Entry.sol".into(),
-        solc_sha256: illustrative(0x35).to_string(),
-        solc_pipeline: Pipeline::Legacy,
-        solar_runtime_sha256: ENTRY_RUNTIME_SHA256.into(),
-        solar_runtime_overridden: true,
-        solar_deployed_runtime_matches: true,
-        seed: 1,
-        fuel: 4096,
-        calls: 64,
-        compared: 64,
-        skipped_resource_limit: 0,
-        skipped_solc_resource_limit: 0,
-        solc_resource_limited: 0,
-        functions: vec![FunctionDoc {
-            signature: "echo(bool,uint256)".into(),
-            calls: 64,
-            compared: 64,
-            uncovered: None,
-        }],
-        incomplete_functions: vec![],
-        deployment: Deployment {
-            solidcore: Some(vec![]),
-            solidcore_status: ConstructStatus::Returned,
-            runs: vec![DeployRun {
-                args: "0x".into(),
-                solc: Deployed::Storage(vec![]),
-                solar: Deployed::Storage(vec![]),
-                divergences: vec![],
-            }],
-            divergences: vec![],
-        },
-        divergences: vec![],
-        lean: LeanDoc {
-            secs: 12.5,
-            peak_rss_kb: Some(2_048_000),
-            memory_cap_mb: 6000,
-            timeout_secs: 600,
-            log: "DEPLOY returned st=\nEND".into(),
-        },
-        verdict: DiffVerdict::Agree,
-    }
+/// The differential harness's report `name`, as it wrote it under `tests/harness/`.
+fn harness_report(name: &str) -> SourceDifferential {
+    use super::differential_sweep::{decode, report};
+    decode(&report(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// A report of a contract whose calls agree but whose deployment diverges: solc's creation code
-/// stores its argument, and solar's reverts on a nonzero one (illustrative).
+/// The harness's report of PairCtor with Lean's side adding one more to `b` when the first
+/// argument is 1: every call agrees, and the deployment on `(1, 0)` diverges from SolidCore's.
 pub(crate) fn diverging_differential() -> Document {
-    let agree = agreeing_report();
-    SourceDifferential::Ran(Box::new(Report {
-        contract: "Counter".into(),
-        source: "Counter.sol".into(),
-        source_sha256: illustrative(0xc0).to_string(),
-        solidcore_source: "Counter.sol".into(),
-        solar_runtime_sha256: illustrative(0xc1).to_string(),
-        solar_deployed_runtime_matches: false,
-        calls: 32,
-        compared: 32,
-        functions: vec![FunctionDoc {
-            signature: "count()".into(),
-            calls: 32,
-            compared: 32,
-            uncovered: None,
-        }],
-        deployment: Deployment {
-            solidcore: Some(vec![]),
-            solidcore_status: ConstructStatus::Returned,
-            runs: vec![
-                DeployRun {
-                    args: format!("0x{:064x}", 0),
-                    solc: Deployed::Storage(vec![]),
-                    solar: Deployed::Storage(vec![]),
-                    divergences: vec![],
-                },
-                DeployRun {
-                    args: format!("0x{:064x}", 7),
-                    solc: Deployed::Storage(vec!["0:7".into()]),
-                    solar: Deployed::Reverted(Reverted::Reverted),
-                    divergences: vec![DivergenceKind::SolcVsSolar],
-                },
-            ],
-            divergences: vec![DivergenceKind::SolcVsSolar],
-        },
-        verdict: DiffVerdict::Diverge,
-        ..agree
-    }))
-    .into()
+    harness_report("ctor_second_diverge").into()
 }
 
-/// A report of a check the front end stopped: the contract is outside what it reads, with the
-/// functions the check would have covered (illustrative).
+/// The harness's report of a contract the front end stopped on: its inline assembly is outside
+/// what it reads, and the report lists the functions the check would have covered.
 pub(crate) fn stopped_differential() -> Document {
-    SourceDifferential::Stopped(Stopped {
-        contract: "Vault".into(),
-        source: "Vault.sol".into(),
-        verdict: StoppedVerdict::Incomplete,
-        error: "the front end does not read the contract: an external call".into(),
-        functions: Some(vec!["deposit()".into(), "withdraw(uint256)".into()]),
-    })
-    .into()
+    harness_report("stopped_incomplete").into()
 }
 
 /// `check_final`'s report with the non-vacuity capability: the headline theorem and its

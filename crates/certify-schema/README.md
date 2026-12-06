@@ -108,9 +108,10 @@ and remappings. solc's AST is opaque (`source::Ast`): read refusing a key twice,
 indexed. A `source_differential` is a check that ran or one that stopped, each read strictly.
 A check that ran is refused when the harness cannot write it (`Report::validate`, each check one
 of the harness's paths or comparisons): it made one deployment without constructor arguments,
-or one to three on argument lists of the same words with the first all zero, and solc's
-deployment returned on at least one (the harness stops with an error otherwise); each storage is
-rendered as the harness renders a map; each function the generator covers has at least five
+or three on distinct argument lists of the same words, the first all zero and the second a first
+edge value in its first word only, and solc's deployment returned on at least one (the harness
+stops with an error otherwise); SolidCore's constructions are the ones the Lean log's `DEPLOY`
+and `DEPLOYW` records show; each storage is rendered as the harness renders a map; each function the generator covers has at least five
 calls per such deployment; each diverging call is a call of its function (its selector and whole
 words, a value of 0, 1 or 1000, 0 in a sequence) after every single call when it is in a
 sequence, and its legs are rendered as the harness renders them and are legs it compares (a

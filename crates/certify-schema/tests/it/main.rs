@@ -2,6 +2,7 @@
 
 mod binop_mod;
 mod differential;
+mod differential_sweep;
 mod examples;
 mod loops;
 mod nonvacuity;
