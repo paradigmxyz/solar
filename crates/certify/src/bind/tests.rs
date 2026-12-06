@@ -1671,7 +1671,8 @@ checker theorem WPGatePair.refines: its statement names not both {before} and {a
     inventory.checker.theorems.clear();
     assert!(
         validate(&inventory, &s.root().join("inputs"))
-            .contains(&"the checker pins no theorem".to_string())
+            .iter()
+            .any(|why| why == "the checker pins no theorem")
     );
 }
 
