@@ -23,7 +23,7 @@ use solar_certify_schema::{
     Body,
     interface::Interface,
     lean::{LeanReport, TheoremStatus},
-    request::Tier,
+    request::{LeanOptions, Tier},
     run::{Code, Status},
     source::SourceFacts,
 };
@@ -887,6 +887,10 @@ pub fn run_prepare(
         Ok(d) => Some(run::check_number(&format!("{run_rel}/recdepth"), d.trim_end())?),
         Err(_) => None,
     };
+    // The request's Lean budget, refused before anything is compiled as its reader refuses it.
+    LeanOptions::new(heartbeats, max_rec_depth)
+        .validate()
+        .map_err(|e| Error::refused(format!("{run_rel}/heartbeats or recdepth: {e}")))?;
 
     let _ = writeln!(out, "== 2. solar");
     let (exe, commit, solar_caveats) = solar_binary(root, env)?;
@@ -968,7 +972,7 @@ pub fn run_prepare(
         let outcome = Outcome::Blocked(blocked);
         let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
         let verdict = verdict::verdict(&outcome, &names);
-        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        util::write(&dir.join(&layout.verdict), verdict.clone().try_write()?)?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -1038,7 +1042,7 @@ pub fn run_prepare(
         // directory's name still names it. A refused run leaves no verdict that says otherwise.
         run::request_inputs(&staging, Path::new(&layout.request), &request_sha256)?;
         staging.check_named()?;
-        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        util::write(&dir.join(&layout.verdict), verdict.clone().try_write()?)?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -1320,7 +1324,7 @@ pub fn pins_command(
     let path = root.join(pins::PINS_PATH);
     if let Some(solidity_lean) = write {
         let generated = pins::generate_from_checkout(root, solidity_lean)?;
-        util::write(&path, pins::write_pins(&generated))?;
+        util::write(&path, pins::write_pins(&generated)?)?;
         let _ = writeln!(out, "wrote {}", pins::PINS_PATH);
         return Ok(0);
     }

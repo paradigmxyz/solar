@@ -65,5 +65,11 @@ impl From<solar_certify_schema::ReadError> for Error {
     }
 }
 
+impl From<solar_certify_schema::WriteError> for Error {
+    fn from(e: solar_certify_schema::WriteError) -> Self {
+        Self::refused(e.to_string())
+    }
+}
+
 /// The driver's result type.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

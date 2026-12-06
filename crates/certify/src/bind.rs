@@ -2465,6 +2465,8 @@ impl Control {
             },
             _ => return None,
         };
+        // NOTE: a binding_inventory has no rules beyond its shape, so it always writes; this one
+        // was written by discovery (`Body::try_write`) before any control edits it.
         let mut doc: serde_json::Value =
             serde_json::from_str(&inventory.clone().write()).expect("a written document is JSON");
         if let Some(compiler) = doc.pointer_mut("/body/compiler").and_then(|c| c.as_object_mut()) {
@@ -2558,7 +2560,7 @@ impl Hooks for Control {
                 if let Some(first) = manifest.stages.first_mut() {
                     first.previous = Some(next);
                 }
-                util::write(&path, manifest.write())?;
+                util::write(&path, manifest.try_write()?)?;
             }
             _ => {}
         }
@@ -2850,7 +2852,7 @@ pub fn bind(
         report.ok = false;
         report.exit = 1;
     }
-    util::write(&opts.report, report.clone().write())?;
+    util::write(&opts.report, report.clone().try_write()?)?;
     Ok(Bound { report, why })
 }
 
@@ -3010,7 +3012,7 @@ pub mod testing {
                 capabilities: vec![],
             };
             if (self.edit)(request, &mut report).is_some() {
-                util::write(&request.report, report.write())?;
+                util::write(&request.report, report.try_write()?)?;
             }
             Ok(0)
         }

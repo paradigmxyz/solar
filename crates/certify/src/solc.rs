@@ -306,7 +306,7 @@ pub fn solc_ast(
     let source_sha256 = util::sha256_file(source)?;
     let compiled = compile(&solc, source)?;
     let doc = document(&compiled, path, source_sha256, pin);
-    util::write(out, doc.clone().write())?;
+    util::write(out, doc.clone().try_write()?)?;
     Ok((compiled, doc))
 }
 

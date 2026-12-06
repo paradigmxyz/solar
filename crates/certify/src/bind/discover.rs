@@ -332,7 +332,7 @@ pub fn discover(opts: &Options, compile: &dyn Compile, lean: &dyn PairLean) -> R
     if !why.is_empty() {
         return Err(Error::refused(format!("the discovered inventory: {}", why.join("; "))));
     }
-    util::write(&opts.out, inventory.clone().write())?;
+    util::write(&opts.out, inventory.clone().try_write()?)?;
     Ok(Discovered { inventory, no_contract })
 }
 

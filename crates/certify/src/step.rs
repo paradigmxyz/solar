@@ -319,7 +319,7 @@ fn run_in(
         if let Some(cg) = cgroup {
             admission.memory_peak = cg.memory_peak();
         }
-        util::write(path, admission.write())?;
+        util::write(path, admission.try_write()?)?;
     }
     use std::os::unix::process::ExitStatusExt;
     Ok(Ran::Exited(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))))

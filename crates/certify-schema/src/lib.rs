@@ -1129,8 +1129,16 @@ pub trait Body: Sized + Into<Document> {
     ///
     /// # Panics
     ///
-    /// When [`Envelope::try_to_json`] refuses it: a `replay_receipt` without a statement digest.
+    /// When [`Envelope::try_to_json`] refuses it: a `replay_receipt` without a statement digest,
+    /// or a document its reader would refuse. A writer of a document built from its input uses
+    /// [`Body::try_write`].
     fn write(self) -> String {
         Envelope::new(self).to_json()
+    }
+
+    /// Writes the body as a document at [`VERSION`] ([`Envelope::try_to_json`]), or why no
+    /// version it writes states it.
+    fn try_write(self) -> Result<String, WriteError> {
+        Envelope::new(self).try_to_json()
     }
 }

@@ -325,8 +325,8 @@ pub fn read_pins(path: &Path) -> Result<Pins> {
 }
 
 /// The canonical bytes of the pins document.
-pub fn write_pins(pins: &Pins) -> String {
-    pins.clone().write()
+pub fn write_pins(pins: &Pins) -> Result<String> {
+    Ok(pins.clone().try_write()?)
 }
 
 /// Checks that the pins agree with the solar checkout's `solidity-lean.rev`, `solar-verify.pin`
@@ -1241,7 +1241,7 @@ mod tests {
         let rev = "0123456789abcdef0123456789abcdef01234567\n";
         let pins = generate(&sources(rev, &gen_sh, &manifest, &verify)).unwrap();
         snapbox::assert_data_eq!(
-            write_pins(&pins),
+            write_pins(&pins).unwrap(),
             snapbox::str![[r#"
 {
   "schema": "solar-certify",
@@ -1318,7 +1318,7 @@ tools/certify/solar-verify.pin: no string commit
         let pins = read_pins(&root.join(PINS_PATH)).unwrap();
         check_agrees(&pins, root).unwrap();
         let text = crate::util::read_to_string(&root.join(PINS_PATH)).unwrap();
-        assert_eq!(write_pins(&pins), text, "pins.json is not in canonical form");
+        assert_eq!(write_pins(&pins).unwrap(), text, "pins.json is not in canonical form");
     }
 
     #[test]
@@ -1341,7 +1341,7 @@ tools/certify/solar-verify.pin: no string commit
         };
         let root = Path::new(PIN_ROOT);
         let pins = generate_from_checkout(root, Path::new(&dir)).unwrap();
-        crate::util::write(&root.join(PINS_PATH), write_pins(&pins)).unwrap();
+        crate::util::write(&root.join(PINS_PATH), write_pins(&pins).unwrap()).unwrap();
     }
 
     #[test]

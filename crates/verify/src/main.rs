@@ -1039,7 +1039,14 @@ fn run() {
                     std::process::exit(2);
                 }
             };
-            if let Err(e) = std::fs::write(out, doc.write()) {
+            let text = match doc.try_write() {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("error: loop-heads document: {e}");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(e) = std::fs::write(out, text) {
                 eprintln!("error: cannot write {}: {e}", out.display());
                 std::process::exit(2);
             }
@@ -1454,7 +1461,13 @@ fn emit_lean_spec(
     match spec_lean::export(program, unit, &opts) {
         Ok(mut export) => {
             export.doc.closure = closure;
-            let json = export.doc.write();
+            let json = match export.doc.try_write() {
+                Ok(json) => json,
+                Err(e) => {
+                    sess.dcx.err(format!("the spec export is not written: {e}")).emit();
+                    return 1;
+                }
+            };
             let doc = match SpecExport::read(&json) {
                 Ok(doc) => doc,
                 Err(e) => {

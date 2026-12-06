@@ -26,7 +26,7 @@
 use alloy_primitives::{U256, keccak256};
 use serde_json::Value;
 use solar_certify_schema::{
-    Body, Int, Word,
+    Body, Int, Word, WriteError,
     interface::{
         Constructor, EntryKind, Event, Function, Immutable, Interface, Mutability, Param, Span,
         StorageVar, Tag, WordType,
@@ -152,14 +152,19 @@ fn write_all(gcx: Gcx<'_>, dir: &Path) -> Result {
         let interface = facts.interface(&abi, &layout.storage);
         let source = facts.source_facts(&abi);
         let out = dir.join(name);
-        write(gcx, &out, "interface.json", interface.write())?;
-        write(gcx, &out, "source_facts.json", source.write())?;
+        write(gcx, &out, "interface.json", interface.try_write())?;
+        write(gcx, &out, "source_facts.json", source.try_write())?;
     }
     Ok(())
 }
 
-fn write(gcx: Gcx<'_>, dir: &Path, name: &str, text: String) -> Result {
+fn write(gcx: Gcx<'_>, dir: &Path, name: &str, text: Result<String, WriteError>) -> Result {
     let path = dir.join(name);
+    let text = text.map_err(|e| {
+        gcx.dcx()
+            .err(format!("-Zemit-certify-facts: {} is not written: {e}", path.display()))
+            .emit()
+    })?;
     std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)).map_err(|e| {
         gcx.dcx().err(format!("-Zemit-certify-facts: cannot write {}: {e}", path.display())).emit()
     })

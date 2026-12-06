@@ -1098,13 +1098,13 @@ pub fn write_mutant(
         .find(|s| s.file == stage_file)
         .ok_or_else(|| Error::Other(format!("the stage manifest has no stage {stage_file}")))?;
 
-    let stage_bytes = Envelope::new(edited.clone()).to_json_compact();
+    let stage_bytes = Envelope::new(edited.clone()).try_to_json_compact()?;
     entry.file = tagged(stage_file, id);
     entry.sha256 = util::sha256(stage_bytes.as_bytes());
     let manifest_dir = manifest_path.parent().unwrap_or(request_dir);
     util::write(&manifest_dir.join(&entry.file), &stage_bytes)?;
 
-    let manifest_bytes = manifest.write();
+    let manifest_bytes = manifest.try_write()?;
     let dir = doc.path.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
     let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned();
     doc.path = join(&dir, &tagged(&name, id));

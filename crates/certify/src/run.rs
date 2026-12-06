@@ -674,7 +674,7 @@ pub fn write_request(
     request: &CertifyRequest,
 ) -> Result<(PathBuf, Sha256)> {
     let path = dir.join(&layout.request);
-    let text = request.clone().write();
+    let text = request.clone().try_write()?;
     util::write(&path, &text)?;
     Ok((path, sha256(text.as_bytes())))
 }
@@ -996,9 +996,9 @@ pub fn finish(
         check(r, digest)?;
     }
     let source_sha256 = finish.source_sha256;
-    let record_text = record.clone().write();
+    let record_text = record.clone().try_write()?;
     util::write(&dir.join(&layout.record), &record_text)?;
-    let verdict_text = verdict.clone().write();
+    let verdict_text = verdict.clone().try_write()?;
     receipts.insert(layout.record.clone(), sha256(record_text.as_bytes()));
     receipts.insert(layout.verdict.clone(), sha256(verdict_text.as_bytes()));
     util::write(&dir.join(&layout.receipts), receipts_file(&receipts))?;
@@ -1025,7 +1025,7 @@ pub fn finish(
         admission: finish.admission,
         receipts,
     };
-    util::write(&dir.join(&layout.manifest), manifest.clone().write())?;
+    util::write(&dir.join(&layout.manifest), manifest.clone().try_write()?)?;
     util::write(&dir.join(&layout.verdict), &verdict_text)?;
     Ok(manifest)
 }
@@ -1779,5 +1779,23 @@ verdict.json
         assert_eq!(out.stdout, "A.sol -Ogas --emit=bin-runtime\n");
         let e = crate::provenance::solar_commit(&solar.exe, None).unwrap_err().to_string();
         assert!(e.contains("cannot read the compiler commit"), "{e}");
+    }
+
+    /// A request its reader would refuse is not written: [`write_request`] returns the refusal,
+    /// and leaves no request behind.
+    #[test]
+    fn a_request_out_of_cap_is_refused_not_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::default();
+        let mut request: CertifyRequest = fixture("certify_request.json");
+        request.lean.heartbeats = 0;
+        let e = refusal(write_request(tmp.path(), &layout, &request));
+        assert_data_eq!(
+            e,
+            str![
+                "a certify_request at version 2.6 is not written: a certify_request whose Lean budget a part may not run with: lean.heartbeats is 0, which Lean reads as no limit"
+            ]
+        );
+        assert!(!tmp.path().join(&layout.request).exists());
     }
 }

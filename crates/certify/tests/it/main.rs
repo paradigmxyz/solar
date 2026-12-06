@@ -544,6 +544,52 @@ heartbeats-blank: certify: error: Examples/counter_1eb0f445/heartbeats is not a 
     );
 }
 
+/// A Lean budget a part may not run with, zero (no limit, to Lean) or above its cap, is refused
+/// before anything is compiled, as the request's reader refuses it, and writes no request.
+#[test]
+fn out_of_cap_budgets_are_refused_before_the_compiler() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let mut lines = Vec::new();
+    for (case, file, text) in [
+        ("heartbeats-zero", "heartbeats", "0\n"),
+        ("heartbeats-over", "heartbeats", "50000001\n"),
+        ("recdepth-zero", "recdepth", "0\n"),
+        ("recdepth-over", "recdepth", "100001\n"),
+    ] {
+        std::fs::create_dir_all(s.counter_dir()).unwrap();
+        for f in ["heartbeats", "recdepth"] {
+            let _ = std::fs::remove_file(s.counter_dir().join(f));
+        }
+        std::fs::write(s.counter_dir().join(file), text).unwrap();
+        let mut cmd = s.driver();
+        cmd.arg("run").arg(s.path("counter.sol"));
+        for (k, v) in s.allow() {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains("== 2. solar"), "{case} reached the compiler:\n{stdout}");
+        assert!(!stdout.lines().any(|l| l.starts_with("request: ")), "{case}: {stdout}");
+        let last = stderr.lines().rfind(|l| l.starts_with("certify: error: ")).unwrap_or(&stderr);
+        lines.push(format!("{case}: {last} (exit {})", out.status.code().unwrap_or(-1)));
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+heartbeats-zero: certify: error: Examples/counter_1eb0f445/heartbeats or recdepth: lean.heartbeats is 0, which Lean reads as no limit (exit 1)
+heartbeats-over: certify: error: Examples/counter_1eb0f445/heartbeats or recdepth: lean.heartbeats 50000001 is above the cap 50000000 (exit 1)
+recdepth-zero: certify: error: Examples/counter_1eb0f445/heartbeats or recdepth: lean.max_rec_depth is 0, which Lean reads as no limit (exit 1)
+recdepth-over: certify: error: Examples/counter_1eb0f445/heartbeats or recdepth: lean.max_rec_depth 100001 is above the cap 100000 (exit 1)
+"#]]
+    );
+}
+
 /// The pinned solc is needed before the request: without it (SOLC unset and none in the caches, or
 /// SOLC naming no file), or with another binary in its place, a run is refused, and writes no
 /// request.
