@@ -4040,6 +4040,44 @@ fn spec_lean_closure_unicode_path() {
     assert!(!lean.contains("\\u{"), "{lean}");
 }
 
+/// An entry file named with characters Rust's debug quoting escapes (a combining accent) is
+/// written into the Lean module's manifest as the characters themselves, for a closure and for a
+/// file that imports nothing.
+#[test]
+fn spec_lean_unicode_entry() {
+    let src = Path::new("tests/snapshots/imports/spec_closure");
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-lean-entry-{}", std::process::id()));
+    let entry = "Entr\u{301}y.sol";
+    let single = "Clamp\u{301}.sol";
+    std::fs::create_dir_all(tmp.join("lib")).unwrap();
+    std::fs::create_dir_all(tmp.join("bounds")).unwrap();
+    std::fs::copy(src.join("Entry.sol"), tmp.join(entry)).unwrap();
+    std::fs::copy(src.join("lib/Base.sol"), tmp.join("lib/Base.sol")).unwrap();
+    std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join("bounds/Clamp.sol")).unwrap();
+    std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join(single)).unwrap();
+    let run = |file: &str, out: &str| {
+        let lean = tmp.join(out);
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(&tmp)
+            .args(["--emit-lean-spec", lean.to_str().unwrap(), "bounds/=bounds/", file])
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify");
+        assert!(o.status.success(), "{file}: {}", String::from_utf8_lossy(&o.stderr));
+        std::fs::read_to_string(&lean).unwrap()
+    };
+    let closure = run(entry, "closure.lean");
+    let one = run(single, "one.lean");
+    let _ = std::fs::remove_dir_all(&tmp);
+    for (lean, file) in [(&closure, entry), (&one, single)] {
+        assert!(lean.contains(&format!("source := \"{file}\"")), "{lean}");
+        assert!(!lean.contains("\\u{"), "{lean}");
+    }
+    assert!(closure.contains(&format!("(\"{entry}\", ")), "{closure}");
+    assert!(!one.contains("closureSources"), "{one}");
+}
+
 /// The loop-head manifest of a file that imports others: `HeadsManifest` with the closure the
 /// run read, and the file of each loop outside the source.
 #[derive(serde::Deserialize, serde::Serialize, Clone)]

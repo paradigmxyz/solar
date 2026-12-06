@@ -36,15 +36,10 @@ pub(crate) fn selector(sig: &str) -> u32 {
     u32::from_be_bytes([h[0], h[1], h[2], h[3]])
 }
 
-/// A Lean string literal.
-pub(crate) fn q(s: &str) -> String {
-    format!("{s:?}")
-}
-
 /// A Lean string literal of any text: the characters as they are, with only quotes, backslashes
 /// and control characters escaped (`\xHH`), which Lean reads back as the same text. Rust's debug
-/// quoting (`q`) writes some characters as `\u{..}`, which Lean rejects.
-fn lean_str(s: &str) -> String {
+/// quoting writes some characters, such as a combining accent, as `\u{..}`, which Lean rejects.
+pub(crate) fn q(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -65,6 +60,17 @@ fn lean_str(s: &str) -> String {
 
 fn paren(s: &str) -> String {
     format!("({s})")
+}
+
+/// The source path as the module's doc comment shows it: in backticks, or, when the path holds
+/// `/-` or `-/` (which would open or close a Lean comment), a pointer to `manifest.source`,
+/// which states it as a string literal.
+fn doc_source(path: &str) -> String {
+    if path.contains("/-") || path.contains("-/") {
+        "the file `manifest.source` names".into()
+    } else {
+        format!("`{path}`")
+    }
 }
 
 /// A Lean `Ty`.
@@ -278,8 +284,8 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "import Verify.Spec.Contract\n\n/-!\nSpecs of `{}`, exported by solar-verify {} with `--emit-lean-spec`.\nGenerated: do not edit.\n-/\n\nnamespace {}\n\nopen SolidCore.Spec\n",
-        m.source,
+        "import Verify.Spec.Contract\n\n/-!\nSpecs of {}, exported by solar-verify {} with `--emit-lean-spec`.\nGenerated: do not edit.\n-/\n\nnamespace {}\n\nopen SolidCore.Spec\n",
+        doc_source(&m.source),
         env!("CARGO_PKG_VERSION"),
         module
     );
@@ -296,31 +302,24 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
     // A file that imports others was read from a closure: the module states it as the document
     // does (every file with its SHA-256, the remappings in order, the digest). A one-file export
     // states none, and its module is as before.
-    // Paths are any text a file system allows: written as Lean string literals (lean_str), the
+    // Paths are any text a file system allows: written as Lean string literals (q), the
     // characters as they are and only quotes, backslashes and control characters escaped.
     if let Some(cl) = &doc.closure {
         let mut sources: Vec<_> = cl.sources.iter().collect();
         sources.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
         let sources: Vec<String> = sources
             .iter()
-            .map(|s| format!("({}, {})", lean_str(&s.path), lean_str(&s.sha256.to_string())))
+            .map(|s| format!("({}, {})", q(&s.path), q(&s.sha256.to_string())))
             .collect();
         let remappings: Vec<String> = cl
             .remappings
             .iter()
-            .map(|r| {
-                format!(
-                    "({}, {}, {})",
-                    lean_str(&r.context),
-                    lean_str(&r.prefix),
-                    lean_str(&r.path)
-                )
-            })
+            .map(|r| format!("({}, {}, {})", q(&r.context), q(&r.prefix), q(&r.path)))
             .collect();
         let _ = writeln!(
             out,
             "/-- The import closure the specs were read from: `manifest::closure_sha256` of\n`closureSources` and `closureRemappings`. -/\ndef closureSha256 : String := {}\n\n/-- Every file of the closure with its SHA-256, by path. -/\ndef closureSources : List (String × String) := [{}]\n\n/-- The import remappings, in order: context, prefix, path. -/\ndef closureRemappings : List (String × String × String) := [{}]\n",
-            lean_str(&cl.source_closure_sha256.to_string()),
+            q(&cl.source_closure_sha256.to_string()),
             sources.join(", "),
             remappings.join(", ")
         );
