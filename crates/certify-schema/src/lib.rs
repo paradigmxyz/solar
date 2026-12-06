@@ -729,8 +729,9 @@ pub fn readable_versions(kind: Kind) -> impl Iterator<Item = Version> {
 /// One file of the interchange: the schema, its version, the document's kind and its body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Envelope {
-    /// The version the document was written at. [`Envelope::to_json`] always writes [`VERSION`],
-    /// the version of this crate's types.
+    /// The version the document was written at. [`Envelope::to_json`] writes [`VERSION`], the
+    /// version of this crate's types, but for a `replay_receipt` without a statement digest,
+    /// which it writes at this version when that is one before the digest.
     pub version: Version,
     /// The document.
     pub document: Document,
@@ -841,6 +842,25 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// A document [`Envelope::try_to_json`] refuses to write: no version it writes states it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteError {
+    /// The document's kind.
+    pub kind: Kind,
+    /// The envelope's version.
+    pub version: Version,
+    /// Why no version states it.
+    pub why: String,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a {} at version {} is not written: {}", self.kind, self.version, self.why)
+    }
+}
+
+impl std::error::Error for WriteError {}
+
 impl From<serde_json::Error> for ReadError {
     fn from(e: serde_json::Error) -> Self {
         Self::Json(e)
@@ -853,31 +873,69 @@ impl Envelope {
         Self { version: VERSION, document: document.into() }
     }
 
-    /// The document at [`VERSION`] as pretty-printed JSON with a trailing newline, as files hold
-    /// it: the envelope's fields in order, then the body with every object's keys sorted, whatever
+    /// The document as [`Self::try_to_json`] writes it.
+    ///
+    /// # Panics
+    ///
+    /// When [`Self::try_to_json`] refuses the document.
+    pub fn to_json(&self) -> String {
+        self.try_to_json().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The document as [`Self::try_to_json_compact`] writes it.
+    ///
+    /// # Panics
+    ///
+    /// When [`Self::try_to_json_compact`] refuses the document.
+    pub fn to_json_compact(&self) -> String {
+        self.try_to_json_compact().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The document as pretty-printed JSON with a trailing newline, as files hold it: the
+    /// envelope's fields in order, then the body with every object's keys sorted, whatever
     /// features serde_json is built with, so a document's bytes (and digest) depend on its content
     /// only.
-    pub fn to_json(&self) -> String {
-        let mut s = serde_json::to_string_pretty(&self.write_envelope())
+    ///
+    /// It is written at [`VERSION`], but for a `replay_receipt` without a statement digest,
+    /// which only a version before 2.4 states: one read at such a version is written at it, in its
+    /// shape, so it reads back as itself; one at 2.4 or with what that version cannot state (a
+    /// `companion`) is refused ([`WriteError`]).
+    pub fn try_to_json(&self) -> Result<String, WriteError> {
+        let mut s = serde_json::to_string_pretty(&self.write_envelope()?)
             .expect("a JSON value always serializes");
         s.push('\n');
-        s
+        Ok(s)
     }
 
-    /// The document as compact JSON with a trailing newline, keys ordered as [`Self::to_json`]
-    /// orders them (the envelope's in its fixed order, the body's sorted): for large documents
-    /// such as stages.
-    pub fn to_json_compact(&self) -> String {
+    /// The document as compact JSON with a trailing newline, at the version and keys ordered as
+    /// [`Self::try_to_json`] writes them (the envelope's in its fixed order, the body's sorted):
+    /// for large documents such as stages.
+    pub fn try_to_json_compact(&self) -> Result<String, WriteError> {
         let mut s =
-            serde_json::to_string(&self.write_envelope()).expect("a JSON value always serializes");
+            serde_json::to_string(&self.write_envelope()?).expect("a JSON value always serializes");
         s.push('\n');
-        s
+        Ok(s)
     }
 
-    fn write_envelope(&self) -> WriteEnvelope {
-        let mut body = self.document.body().expect("a schema type always serializes");
+    fn write_envelope(&self) -> Result<WriteEnvelope, WriteError> {
+        let kind = self.document.kind();
+        let (version, mut body) = match &self.document {
+            // A receipt without a statement digest: only a version before 2.4 states it.
+            Document::ReplayReceipt(r) if r.statement_sha256.is_none() => {
+                let refused = |why: String| WriteError { kind, version: self.version, why };
+                if self.version >= V2_4 || decoder(kind, self.version).is_none() {
+                    return Err(refused(format!(
+                        "it binds no statement digest, which a replay_receipt at {V2_4} or later \
+                         requires, and is not of a version before it"
+                    )));
+                }
+                let old = lean::v2_3::downgrade_receipt(r.clone()).map_err(refused)?;
+                (self.version, serde_json::to_value(old).expect("a schema type always serializes"))
+            }
+            document => (VERSION, document.body().expect("a schema type always serializes")),
+        };
         sort_keys(&mut body);
-        WriteEnvelope { schema: SCHEMA_ID, version: VERSION, kind: self.document.kind(), body }
+        Ok(WriteEnvelope { schema: SCHEMA_ID, version, kind, body })
     }
 
     /// Reads a document with the decoder of its kind at its version ([`DECODERS`]), strictly.
@@ -960,7 +1018,11 @@ pub trait Body: Sized + Into<Document> {
             .ok_or(ReadError::Kind { expected: Self::KIND, found })
     }
 
-    /// Writes the body as a document at [`VERSION`].
+    /// Writes the body as a document at [`VERSION`] ([`Envelope::to_json`]).
+    ///
+    /// # Panics
+    ///
+    /// When [`Envelope::try_to_json`] refuses it: a `replay_receipt` without a statement digest.
     fn write(self) -> String {
         Envelope::new(self).to_json()
     }

@@ -10,6 +10,11 @@
 //! A report is one of two shapes, told apart by their fields: a check that ran
 //! ([`SourceDifferential::Ran`]) or one that stopped before comparing
 //! ([`SourceDifferential::Stopped`]). [`SourceDifferential::read`] reads each shape strictly.
+//!
+//! The reader holds each verdict to what its report shows, as the harness concludes it: a check
+//! that ran concludes what its divergences and coverage show ([`Report::shown_verdict`]), and a
+//! check that stopped compared nothing, so concludes only incomplete or error
+//! ([`StoppedVerdict`]). The harness's own report keeps one verdict type for both shapes.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +31,27 @@ pub enum Verdict {
     Incomplete,
     /// The check failed.
     Error,
+}
+
+/// What a check that stopped concluded: never that the legs agree or diverge, since it compared
+/// nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum StoppedVerdict {
+    /// The front end refused the contract.
+    Incomplete,
+    /// The check failed.
+    Error,
+}
+
+impl From<StoppedVerdict> for Verdict {
+    fn from(v: StoppedVerdict) -> Self {
+        match v {
+            StoppedVerdict::Incomplete => Self::Incomplete,
+            StoppedVerdict::Error => Self::Error,
+        }
+    }
 }
 
 /// Which pipeline compiled the solc leg.
@@ -252,8 +278,8 @@ pub struct Stopped {
     pub contract: String,
     /// Its source.
     pub source: String,
-    /// What the check concluded.
-    pub verdict: Verdict,
+    /// What the check concluded: incomplete or error, never agree or diverge.
+    pub verdict: StoppedVerdict,
     /// Why it stopped.
     pub error: String,
     /// The functions it would have covered, when the front end refused the contract.
@@ -272,8 +298,22 @@ pub enum SourceDifferential {
 }
 
 impl Report {
+    /// What the harness concludes from what the report shows: diverge when a call or a
+    /// deployment differs, else incomplete when some function went uncompared or no call was
+    /// compared, else agree. A check that ran never concludes error.
+    pub fn shown_verdict(&self) -> Verdict {
+        if !self.divergences.is_empty() || !self.deployment.divergences.is_empty() {
+            Verdict::Diverge
+        } else if !self.incomplete_functions.is_empty() || self.compared == 0 {
+            Verdict::Incomplete
+        } else {
+            Verdict::Agree
+        }
+    }
+
     /// Refuses a deployment whose arguments are not `0x` and lowercase hex of whole bytes
-    /// ([`DeployRun::args`]).
+    /// ([`DeployRun::args`]), incomplete functions other than those with no call compared, and a
+    /// verdict other than the one the report shows ([`Report::shown_verdict`]).
     pub fn validate(&self) -> Result<(), String> {
         for (i, run) in self.deployment.runs.iter().enumerate() {
             let hex = run.args.strip_prefix("0x").filter(|h| {
@@ -285,6 +325,25 @@ impl Report {
                     run.args
                 ));
             }
+        }
+        let uncompared: Vec<&str> = self
+            .functions
+            .iter()
+            .filter(|f| f.compared == 0)
+            .map(|f| f.signature.as_str())
+            .collect();
+        if self.incomplete_functions.iter().map(String::as_str).ne(uncompared.iter().copied()) {
+            return Err(format!(
+                "incomplete functions {:?} are not the functions with no call compared {uncompared:?}",
+                self.incomplete_functions
+            ));
+        }
+        let shown = self.shown_verdict();
+        if self.verdict != shown {
+            return Err(format!(
+                "a check that ran whose verdict is {:?} where what it shows concludes {shown:?}",
+                self.verdict
+            ));
         }
         Ok(())
     }
@@ -315,7 +374,7 @@ impl SourceDifferential {
     pub fn verdict(&self) -> Verdict {
         match self {
             Self::Ran(r) => r.verdict,
-            Self::Stopped(s) => s.verdict,
+            Self::Stopped(s) => s.verdict.into(),
         }
     }
 

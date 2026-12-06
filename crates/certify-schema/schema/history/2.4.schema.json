@@ -7545,8 +7545,8 @@
           "type": "string"
         },
         "verdict": {
-          "$ref": "#/$defs/Verdict2",
-          "description": "What the check concluded."
+          "$ref": "#/$defs/StoppedVerdict",
+          "description": "What the check concluded: incomplete or error, never agree or diverge."
         }
       },
       "required": [
@@ -7557,6 +7557,21 @@
         "verdict"
       ],
       "type": "object"
+    },
+    "StoppedVerdict": {
+      "description": "What a check that stopped concluded: never that the legs agree or diverge, since it compared\nnothing.",
+      "oneOf": [
+        {
+          "const": "incomplete",
+          "description": "The front end refused the contract.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The check failed.",
+          "type": "string"
+        }
+      ]
     },
     "StorageVar": {
       "additionalProperties": false,

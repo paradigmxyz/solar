@@ -16,7 +16,8 @@ use solar_certify_schema::{
     cert::{AsmCert, AsmRoute, Cert, Frames, Limit},
     differential::{
         ConstructStatus, DeployRun, Deployed, Deployment, DivergenceKind, FunctionDoc, LeanDoc,
-        Pipeline, Report, Reverted, SourceDifferential, Stopped, Verdict as DiffVerdict,
+        Pipeline, Report, Reverted, SourceDifferential, Stopped, StoppedVerdict,
+        Verdict as DiffVerdict,
     },
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
@@ -1273,7 +1274,7 @@ pub(crate) fn stopped_differential() -> Document {
     SourceDifferential::Stopped(Stopped {
         contract: "Vault".into(),
         source: "Vault.sol".into(),
-        verdict: DiffVerdict::Incomplete,
+        verdict: StoppedVerdict::Incomplete,
         error: "the front end does not read the contract: an external call".into(),
         functions: Some(vec!["deposit()".into(), "withdraw(uint256)".into()]),
     })

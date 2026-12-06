@@ -111,3 +111,70 @@ fn replays_before_the_digest_read_without_one() {
         }
     }
 }
+
+/// The committed 2.3 `replay_receipt`, which binds no statement digest.
+fn receipt_2_3() -> String {
+    String::from_utf8(super::read("tests/fixtures/v2.3/replay_receipt.json")).unwrap()
+}
+
+/// A `replay_receipt` read at a version before the digest writes back at that version, in its
+/// shape and byte for byte, and reads back as itself: the current version cannot state it.
+#[test]
+fn replay_receipts_before_the_digest_write_back_at_their_version() {
+    let committed = receipt_2_3();
+    for version in readable_versions(Kind::ReplayReceipt).filter(|v| *v != VERSION) {
+        let text =
+            committed.replacen(r#""version": "2.3""#, &format!(r#""version": "{version}""#), 1);
+        let read = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(read.version, version);
+        let written = read.to_json();
+        assert_eq!(written, text, "{version}");
+        assert_eq!(Envelope::from_json(&written).unwrap(), read, "{version}");
+    }
+}
+
+/// Every replay read at a version before the digest, in a receipt, a record or a run manifest,
+/// writes back as a document that reads as itself.
+#[test]
+fn replays_before_the_digest_write_back_readably() {
+    for kind in HOLDERS {
+        for version in readable_versions(kind).filter(|v| *v != VERSION) {
+            let mut v: Value = serde_json::from_str(&written_at(kind, version, &|r| {
+                remove(r, "companion");
+                remove(r, "statement_sha256");
+            }))
+            .unwrap();
+            if kind == Kind::Record && version < "2.3".parse().unwrap() {
+                remove(&mut v["body"], "source_closure_sha256");
+            }
+            let read = Envelope::from_json(&v.to_string()).unwrap();
+            let written = read.to_json();
+            let again = Envelope::from_json(&written)
+                .unwrap_or_else(|e| panic!("{kind} at {version} rewritten: {e}"));
+            assert_eq!(again.document, read.document, "{kind} at {version}");
+        }
+    }
+}
+
+/// A `replay_receipt` without a statement digest is not written at the current version, whose
+/// reader would refuse it: writing one refuses.
+#[test]
+fn replay_receipt_without_a_digest_is_not_written_at_the_current_version() {
+    let envelope = Envelope::new(without_statement_digest(examples::example(Kind::ReplayReceipt)));
+    let err = envelope.try_to_json().unwrap_err();
+    assert_eq!((err.kind, err.version), (Kind::ReplayReceipt, VERSION));
+    assert!(err.why.contains("binds no statement digest"), "{err}");
+    let written = std::panic::catch_unwind(|| envelope.to_json());
+    assert!(written.is_err(), "written: {}", written.unwrap());
+}
+
+/// A `replay_receipt` read at a version before the digest is not written at it once it names a
+/// companion, which that version cannot state.
+#[test]
+fn replay_receipt_with_what_its_version_cannot_state_is_not_written() {
+    let mut read = Envelope::from_json(&receipt_2_3()).unwrap();
+    let Document::ReplayReceipt(r) = &mut read.document else { unreachable!() };
+    r.companion = Some("T_nonvacuous".into());
+    let err = read.try_to_json().unwrap_err();
+    assert!(err.why.contains("companion T_nonvacuous"), "{err}");
+}

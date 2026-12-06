@@ -79,6 +79,9 @@ either side needs from the other is a field of a document.
 - Writers put the envelope's keys in the fixed order `schema`, `version`, `kind`, `body`, sort the
   keys of every object inside `body` bytewise, indent with two spaces and end the file with a
   newline, so a document's bytes, and its digest, depend on its content only.
+- Writers write every document at `VERSION`, but for a `replay_receipt` without a statement
+  digest, which the current version cannot state: one read at a version before 2.4 is written
+  back at that version, in its shape, and anything else is refused (`Envelope::try_to_json`).
 
 ## Reading
 
@@ -103,6 +106,10 @@ checks it against its request (`SolcAst::check_request`): a closure exactly when
 refused when its closure lists a path twice or its digest is not `closure_sha256` of its sources
 and remappings. solc's AST is opaque (`source::Ast`): read refusing a key twice, and never
 indexed. A `source_differential` is a check that ran or one that stopped, each read strictly.
+A check that ran is refused when its `incomplete_functions` are not the functions with no call
+compared, or its verdict is not the one its report shows, as the harness concludes it (diverge
+when a call or a deployment differs, else incomplete when a function or every call went
+uncompared, else agree; never error); one that stopped concludes only `incomplete` or `error`.
 A `lean_report` is refused when a theorem's `companion_of` names no theorem of the report or one
 that is itself a companion, when a headline theorem has two companions, or when a capability is
 listed twice (`LeanReport::validate`); capabilities are an open list, carried as written.

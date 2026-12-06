@@ -338,4 +338,59 @@ pub mod v2_3 {
             toolchain,
         }
     }
+
+    /// The receipt in this shape, which [`upgrade_receipt`] reads back as it is: refused, with
+    /// why, when it binds a statement digest or names a companion, which this shape cannot state.
+    pub fn downgrade_receipt(new: super::ReplayReceipt) -> Result<ReplayReceipt, String> {
+        let super::ReplayReceipt {
+            closure,
+            replayed_count,
+            trusted_count,
+            trusted,
+            unaccounted,
+            unit,
+            theorem,
+            statement,
+            statement_sha256,
+            companion,
+            closure_sha256,
+            kinds,
+            theorem_proofs,
+            axioms,
+            axioms_allowed,
+            sorry_present,
+            constants,
+            shards,
+            checker,
+            toolchain,
+        } = new;
+        if let Some(digest) = statement_sha256 {
+            return Err(format!(
+                "it binds the statement digest {digest}, which 2.3 does not state"
+            ));
+        }
+        if let Some(companion) = companion {
+            return Err(format!("it names the companion {companion}, which 2.3 does not state"));
+        }
+        Ok(ReplayReceipt {
+            closure,
+            replayed_count,
+            trusted_count,
+            trusted,
+            unaccounted,
+            unit,
+            theorem,
+            statement,
+            closure_sha256,
+            kinds,
+            theorem_proofs,
+            axioms,
+            axioms_allowed,
+            sorry_present,
+            constants,
+            shards,
+            checker,
+            toolchain,
+        })
+    }
 }

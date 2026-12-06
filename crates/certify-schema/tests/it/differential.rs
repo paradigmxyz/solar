@@ -115,3 +115,71 @@ fn source_differential_refuses_unprefixed_arguments() {
 fn source_differential_reads_only_at_its_version() {
     assert_eq!(readable_versions(Kind::SourceDifferential).collect::<Vec<_>>(), [VERSION]);
 }
+
+/// The committed stopped example, its verdict replaced by `verdict`.
+fn stopped_fixture_with(verdict: &str) -> String {
+    let text =
+        String::from_utf8(super::read("tests/fixtures/source_differential_stopped.json")).unwrap();
+    let edited =
+        text.replacen(r#""verdict": "incomplete""#, &format!(r#""verdict": "{verdict}""#), 1);
+    assert_ne!(edited, text);
+    edited
+}
+
+/// A check that stopped compared nothing: its verdict is `incomplete` or `error`. The committed
+/// example with `agree` or `diverge` instead is refused; with `error` it reads.
+#[test]
+fn stopped_differential_neither_agrees_nor_diverges() {
+    for verdict in ["agree", "diverge"] {
+        let e = Envelope::from_json(&stopped_fixture_with(verdict)).unwrap_err();
+        assert!(
+            matches!(e, ReadError::Json(_))
+                && e.to_string().contains(&format!("unknown variant `{verdict}`")),
+            "{verdict}: {e}"
+        );
+    }
+    let read = Envelope::from_json(&stopped_fixture_with("error")).unwrap();
+    let Document::SourceDifferential(d) = read.document else { unreachable!() };
+    assert_eq!(d.verdict(), Verdict::Error);
+}
+
+/// The published schema allows a stopped check only `incomplete` and `error`.
+#[test]
+fn stopped_differential_schema_allows_no_agreement() {
+    let schema: serde_json::Value =
+        serde_json::from_str(&solar_certify_schema::json_schema_text()).unwrap();
+    let defs = &schema["$defs"];
+    let mut verdict = &defs["Stopped"]["properties"]["verdict"];
+    if let Some(r) = verdict["$ref"].as_str() {
+        verdict = &defs[r.strip_prefix("#/$defs/").unwrap()];
+    }
+    let mut allowed: Vec<&str> = verdict["enum"]
+        .as_array()
+        .or_else(|| verdict["oneOf"].as_array())
+        .unwrap_or_else(|| panic!("{verdict}"))
+        .iter()
+        .map(|v| v.as_str().or_else(|| v["const"].as_str()).unwrap_or_else(|| panic!("{v}")))
+        .collect();
+    allowed.sort();
+    assert_eq!(allowed, ["error", "incomplete"]);
+}
+
+/// A check that ran concludes what its divergences and counts show: the agreeing and the
+/// diverging examples with any other verdict are refused.
+#[test]
+fn ran_differential_verdict_is_what_it_shows() {
+    let ran = body(examples::example(Kind::SourceDifferential));
+    for other in ["diverge", "incomplete", "error"] {
+        refused(
+            &ran.replacen(r#""verdict":"agree""#, &format!(r#""verdict":"{other}""#), 1),
+            "a check that ran whose verdict is",
+        );
+    }
+    let diverge = body(examples::diverging_differential());
+    for other in ["agree", "incomplete", "error"] {
+        refused(
+            &diverge.replacen(r#""verdict":"diverge""#, &format!(r#""verdict":"{other}""#), 1),
+            "a check that ran whose verdict is",
+        );
+    }
+}

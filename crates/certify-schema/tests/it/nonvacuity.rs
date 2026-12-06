@@ -5,7 +5,9 @@ use super::examples;
 use serde_json::Value;
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, VERSION, Version,
-    lean::{LeanReport, NONVACUITY, NONVACUITY_CLASSES, TheoremResult, TheoremStatus},
+    lean::{
+        LeanReport, NONVACUITY, NONVACUITY_CLASSES, ReplayReceipt, TheoremResult, TheoremStatus,
+    },
     readable_versions,
     run::Record,
 };
@@ -51,7 +53,21 @@ fn earlier(kind: Kind) -> Vec<Version> {
 /// `document` written at the current version, its body edited by `edit` as a JSON value, and
 /// marked as written at `version`.
 fn written_at(document: Document, version: Version, edit: &dyn Fn(&mut Value)) -> String {
+    // A receipt without a statement digest is not written at the current version: write it with
+    // the example's digest, then clear it.
+    let (document, clear) = match document {
+        Document::ReplayReceipt(r) if r.statement_sha256.is_none() => {
+            let Document::ReplayReceipt(e) = examples::example(Kind::ReplayReceipt) else {
+                unreachable!()
+            };
+            (ReplayReceipt { statement_sha256: e.statement_sha256, ..r }.into(), true)
+        }
+        document => (document, false),
+    };
     let mut v: Value = serde_json::from_str(&Envelope::new(document).to_json()).unwrap();
+    if clear {
+        v["body"]["statement_sha256"] = Value::Null;
+    }
     edit(&mut v["body"]);
     v["version"] = version.to_string().into();
     v.to_string()

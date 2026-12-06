@@ -301,10 +301,11 @@ pub fn same_contract(facts: &SourceFacts, iface: &Interface) -> Result<(), Strin
 }
 
 /// The loop `index` names in `facts` ([`SourceFacts::loops`]), checked against the contract's
-/// `iface`, which must be the same contract's ([`same_contract`]): when `function` is given it is the loop's label ([`loop_label`]), and when `selector`
-/// is given the loop is in the external function of that selector ([`loop_owner`]), which tells
-/// apart overloads that share a label. The check of a `loop_leaves`' or `loop_candidate`'s `loop`
-/// against its contract's `source_facts` and `interface`.
+/// `iface`, which must be the same contract's ([`same_contract`]): when `function` is given it is
+/// the loop's label ([`loop_label`]), and when `selector` is given the loop is in the external
+/// function of that selector ([`loop_owner`]), which tells apart overloads that share a label. The
+/// check of a `loop_leaves`' or `loop_candidate`'s `loop` against its contract's `source_facts` and
+/// `interface`.
 pub fn check_loop_ref<'a>(
     facts: &'a SourceFacts,
     iface: &Interface,
