@@ -376,8 +376,9 @@ impl Report {
     ///   those its trials vary, which only take draws);
     /// - a diverging call out of index order or past `calls`, of no listed function, more diverging
     ///   calls of a function than it compared, or other than the call the generator makes at its
-    ///   index: its function, call data, value and starting storage (within a sequence, only its
-    ///   first call's storage, as the later ones carry solc's earlier results);
+    ///   index: its function, call data, value and starting storage (within a sequence, a later
+    ///   call's storage only when the call before it diverges too, as the later ones carry solc's
+    ///   earlier results);
     /// - a diverging call's legs: solc's and solar's are EVM runs, so never without a result,
     ///   solar's never stopped on a resource limit (such a call is not compared) and solc's only on
     ///   a halt the harness counts as one; SolidCore's two never stop on a resource limit; a leg
@@ -395,9 +396,10 @@ impl Report {
     /// What the report cannot show is not checked: whether the digests are those of the files,
     /// the names, the pipeline and fuel, which functions are payable beyond what their counts
     /// say, which agreeing calls were made (only diverging ones are listed), a sequence call's
-    /// starting storage after its first, whether solar's deployment left the runtime
-    /// (`solar_deployed_runtime_matches`, whose runtimes the report does not hold), and the Lean
-    /// leg's other resources and the lines of its log after `END` (its standard error).
+    /// starting storage after its first when the call before it agreed, whether solar's deployment
+    /// left the runtime (`solar_deployed_runtime_matches`, whose runtimes the report does not
+    /// hold), and the Lean leg's other resources and the lines of its log after `END` (its standard
+    /// error).
     pub fn validate(&self) -> Result<(), String> {
         for (name, digest) in [
             ("source_sha256", &self.source_sha256),
@@ -717,9 +719,9 @@ impl Report {
                 params.iter().zip(payable).map(|(p, pay)| (p.as_deref(), *pay)).collect();
             let mut rng = Rng(self.seed);
             rng.skip(taken);
-            generator::schedule(&functions, storages, &mut rng)
+            generator::schedule(&functions, storages, &mut rng).map_err(|e| (0, e))
         };
-        let plain = plan(&vec![false; params.len()]);
+        let plain = plan(&vec![false; params.len()])?;
         let mut made = vec![(0u64, 0u64); params.len()];
         for (n, call) in plain.calls.iter().enumerate() {
             let m = &mut made[call.function];
@@ -748,7 +750,7 @@ impl Report {
                 }
             }
         }
-        let schedule = if payable.contains(&true) { plan(&payable) } else { plain };
+        let schedule = if payable.contains(&true) { plan(&payable)? } else { plain };
 
         let render = |s: &[(U256, U256)]| -> Vec<String> {
             s.iter().map(|(k, v)| format!("{k:x}:{v:x}")).collect()
@@ -774,12 +776,17 @@ impl Report {
             data.extend(generator::encode(&call.args));
             let deployed: Vec<(U256, U256)> =
                 storages[call.deployment].iter().map(|(k, v)| (*k, *v)).collect();
-            // A sequence carries the storage solc's earlier calls left, which only its first
-            // call does not depend on.
+            // A sequence carries the storage solc's earlier calls left: a call after its first
+            // starts from what the call before it left, which the report shows only when that
+            // call diverges too.
+            let before = i.checked_sub(1).map(|p| &self.divergences[p]);
             let storage = match &call.start {
                 Start::Given(s) => render(s),
                 Start::Sequence(0) => render(&deployed),
-                Start::Sequence(_) => d.call.storage.clone(),
+                Start::Sequence(_) => match before.filter(|p| p.index + 1 == d.index) {
+                    Some(p) => p.carried(&deployed).map_err(|e| (1, e))?,
+                    None => d.call.storage.clone(),
+                },
             };
             let generated = CallDoc {
                 calldata: format!("0x{}", hex::encode(&data)),
@@ -835,6 +842,31 @@ impl Report {
 }
 
 impl Divergence {
+    /// The starting storage the next call of a sequence has after this one, which starts on a
+    /// deployment that left `deployed`, as the harness renders it: the storage solc's bytecode left
+    /// when it returned, with each slot of `deployed` it left zero written as zero, else this
+    /// call's own starting storage (`main.rs` `check_inner`).
+    fn carried(&self, deployed: &[(U256, U256)]) -> Result<Vec<String>, String> {
+        let Some(rest) = self.solc.strip_prefix("returned out=") else {
+            return Ok(self.call.storage.clone());
+        };
+        let left = rest
+            .split_once("] storage={")
+            .and_then(|(_, entries)| entries.strip_suffix('}'))
+            .and_then(|entries| {
+                if entries.is_empty() { Some(BTreeMap::new()) } else { storage(entries.split(',')) }
+            })
+            .ok_or_else(|| format!("solc's leg {:?} shows no storage", self.solc))?;
+        let zeroed =
+            deployed.iter().filter(|(k, _)| !left.contains_key(k)).map(|(k, _)| (*k, U256::ZERO));
+        Ok(left
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .chain(zeroed)
+            .map(|(k, v)| format!("{k:x}:{v:x}"))
+            .collect())
+    }
+
     /// The kinds the harness records for this call from its rendered legs, in its order: with no
     /// SolidCore result only that, else solc's (when it finished) and solar's leg against
     /// SolidCore's; solc's leg against solar's when solc's finished; and, on the runtime route
@@ -1146,7 +1178,7 @@ fn constructor_draws(seed: u64, args: &[Vec<u8>]) -> Result<BTreeSet<u64>, Strin
         )
     };
     let n = args[0].len() / 32;
-    if n == 0 || args[0].len() % 32 != 0 {
+    if n == 0 || n > generator::MAX_WORDS || args[0].len() % 32 != 0 {
         return Err(refused());
     }
     let scalars = generator::scalars();

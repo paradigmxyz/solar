@@ -13,7 +13,7 @@
 //! It depends only on `U256`, which the including module provides.
 
 use super::U256;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 /// The caller's address.
 pub(crate) const CALLER: u64 = 0x2000;
@@ -29,12 +29,19 @@ pub(crate) const SEQUENCE_CALLS: usize = 6;
 pub(crate) const CONSTRUCTOR_TRIALS: usize = 3;
 /// The value of a payable function's extra call.
 pub(crate) const PAYABLE_VALUE: u64 = 1000;
+/// The most parameter words the generator builds a function's or a constructor's calls of: each
+/// word adds about eight argument lists, each called from four starting storages.
+pub(crate) const MAX_WORDS: usize = 32;
+/// The most calls the generator makes in one check.
+pub(crate) const MAX_CALLS: usize = 1 << 16;
 /// The random argument lists the constructor's trials are drawn from.
 const CONSTRUCTOR_RANDOM: usize = 1;
 /// The random argument lists a sequence call is drawn from.
 const SEQUENCE_RANDOM: usize = 2;
 /// The increment of [`Rng`]'s state per draw.
 const GOLDEN: u64 = 0x9e3779b97f4a7c15;
+/// The deepest nesting of arrays and tuples the generator reads in a type.
+const MAX_DEPTH: usize = 8;
 
 /// A word-sized parameter type the generator knows the clean range of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,24 +122,31 @@ pub(crate) fn scalars() -> Vec<Scalar> {
     out
 }
 
+/// A decimal numeral as a canonical type writes one: digits without a leading zero.
+fn numeral(n: &str) -> Option<usize> {
+    let canonical =
+        (1..=19).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()) && !n.starts_with('0');
+    if canonical { n.parse().ok() } else { None }
+}
+
+/// The word type `ty` names: `uintN` and `intN` for N a multiple of 8 from 8 to 256 (256
+/// without N), `address`, `bool`, and `bytesN` for N from 1 to 32.
 fn scalar(ty: &str) -> Option<Scalar> {
+    let width = |n: &str| if n.is_empty() { Some(256) } else { numeral(n) };
+    let integer = |n: &usize| (8..=256).contains(n) && n % 8 == 0;
     if let Some(n) = ty.strip_prefix("uint") {
-        return Some(Scalar::Uint(if n.is_empty() { 256 } else { n.parse().ok()? }));
+        return width(n).filter(integer).map(|n| Scalar::Uint(n as u32));
     }
     if let Some(n) = ty.strip_prefix("int") {
-        return Some(Scalar::Int(if n.is_empty() { 256 } else { n.parse().ok()? }));
+        return width(n).filter(integer).map(|n| Scalar::Int(n as u32));
     }
     match ty {
         "address" => return Some(Scalar::Address),
         "bool" => return Some(Scalar::Bool),
         _ => {}
     }
-    if let Some(n) = ty.strip_prefix("bytes")
-        && !n.is_empty()
-    {
-        return Some(Scalar::FixedBytes(n.parse().ok()?));
-    }
-    None
+    let n = numeral(ty.strip_prefix("bytes")?)?;
+    (1..=32).contains(&n).then_some(Scalar::FixedBytes(n as u32))
 }
 
 /// The comma-separated types of a canonical type list, split outside parentheses.
@@ -157,22 +171,38 @@ fn split_types(list: &str) -> Vec<&str> {
     out
 }
 
-/// The static words of a canonical type (a static array or tuple of words flattened).
-fn words(ty: &str) -> Result<Vec<Scalar>, String> {
+/// The static words of a canonical type (a static array or tuple of words flattened), nested at
+/// most [`MAX_DEPTH`] deep below `depth`, refused past [`MAX_WORDS`] words before they are built.
+fn words(ty: &str, depth: usize) -> Result<Vec<Scalar>, String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("{ty} nests arrays and tuples deeper than {MAX_DEPTH}"));
+    }
+    let too_many = || format!("{ty} has more than {MAX_WORDS} words");
     if ty.ends_with(']')
         && let Some(open) = ty.rfind('[')
     {
         let inner = &ty[..open];
         let len = &ty[open + 1..ty.len() - 1];
-        let n: usize =
-            len.parse().map_err(|_| format!("dynamic array {ty} inside a static type"))?;
-        let w = words(inner)?;
+        if len.is_empty() {
+            return Err(format!("dynamic array {ty} inside a static type"));
+        }
+        let n = numeral(len).ok_or_else(|| format!("array length {len:?} in {ty}"))?;
+        let w = words(inner, depth + 1)?;
+        if n.checked_mul(w.len()).is_none_or(|total| total > MAX_WORDS) {
+            return Err(too_many());
+        }
         return Ok((0..n).flat_map(|_| w.clone()).collect());
     }
     if let Some(list) = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        if list.is_empty() {
+            return Err(format!("empty tuple {ty}"));
+        }
         let mut out = vec![];
         for c in split_types(list) {
-            out.extend(words(c)?);
+            out.extend(words(c, depth + 1)?);
+            if out.len() > MAX_WORDS {
+                return Err(too_many());
+            }
         }
         return Ok(out);
     }
@@ -181,7 +211,7 @@ fn words(ty: &str) -> Result<Vec<Scalar>, String> {
 
 /// The parameters the generator builds for one parameter of canonical type `ty` (the type as a
 /// function's signature writes it, a tuple as its parenthesized components), or why it cannot.
-pub(crate) fn params(ty: &str) -> Result<Vec<Param>, String> {
+fn params(ty: &str) -> Result<Vec<Param>, String> {
     if ty == "bytes" || ty == "string" {
         return Ok(vec![Param::Bytes]);
     }
@@ -190,7 +220,22 @@ pub(crate) fn params(ty: &str) -> Result<Vec<Param>, String> {
             .map(|s| vec![Param::Array(s)])
             .ok_or_else(|| format!("dynamic array of {inner}"));
     }
-    Ok(words(ty)?.into_iter().map(Param::Word).collect())
+    Ok(words(ty, 0)?.into_iter().map(Param::Word).collect())
+}
+
+/// The parameters the generator builds for parameters of the canonical types `types`, or why it
+/// cannot: the first it cannot build, or more than [`MAX_WORDS`] in all.
+pub(crate) fn list_params<'a>(
+    types: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Param>, String> {
+    let mut out = vec![];
+    for ty in types {
+        out.extend(params(ty)?);
+        if out.len() > MAX_WORDS {
+            return Err(format!("more than {MAX_WORDS} parameter words"));
+        }
+    }
+    Ok(out)
 }
 
 /// The parameters of a function from its canonical signature `name(type,...)`, or why the
@@ -200,7 +245,7 @@ pub(crate) fn signature_params(signature: &str) -> Result<Vec<Param>, String> {
         .split_once('(')
         .and_then(|(_, rest)| rest.strip_suffix(')'))
         .ok_or_else(|| format!("{signature} is not a signature"))?;
-    split_types(list).into_iter().map(params).collect::<Result<Vec<_>, _>>().map(|v| v.concat())
+    list_params(split_types(list))
 }
 
 fn mask(bits: u32) -> U256 {
@@ -387,8 +432,8 @@ pub(crate) fn trial_draws(ctor: &[Param]) -> u64 {
 /// Where a planned call starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
-    /// From this storage, as (slot, value) pairs.
-    Given(Vec<(U256, U256)>),
+    /// From this storage, as (slot, value) pairs, shared by the calls that start from it.
+    Given(Rc<[(U256, U256)]>),
     /// At this step of its sequence, which starts from its deployment's storage and carries the
     /// storage of each call solc's bytecode returned from to the next.
     Sequence(usize),
@@ -424,30 +469,32 @@ pub(crate) struct Schedule {
 /// it draws three starting storages beside the deployment's own; each function it builds calls
 /// of is called on each of its argument lists from each of the four, once with value 1 on the
 /// all-zero list, and when payable once more with value 1000. The sequences follow, each from a
-/// deployment in turn, each call a random function on a random argument list.
+/// deployment in turn, each call a random function on a random argument list. Refuses to make
+/// more than [`MAX_CALLS`] calls.
 pub(crate) fn schedule(
     functions: &[(Option<&[Param]>, bool)],
     deployed: &[&BTreeMap<U256, U256>],
     rng: &mut Rng,
-) -> Schedule {
+) -> Result<Schedule, String> {
+    let too_many = || format!("the generator makes more than {MAX_CALLS} calls");
     let mut calls = vec![];
     for (d, storage) in deployed.iter().enumerate() {
-        let s0: Vec<(U256, U256)> = storage.iter().map(|(k, v)| (*k, *v)).collect();
+        let s0: Rc<[(U256, U256)]> = storage.iter().map(|(k, v)| (*k, *v)).collect();
         let mut slots: Vec<U256> = storage.keys().copied().collect();
         for k in 0..4u64 {
             if !slots.contains(&U256::from(k)) {
                 slots.push(U256::from(k));
             }
         }
-        let s_small: Vec<(U256, U256)> =
+        let s_small: Rc<[(U256, U256)]> =
             slots.iter().map(|k| (*k, U256::from(rng.below(1000)))).collect();
-        let s_wide: Vec<(U256, U256)> = slots.iter().map(|k| (*k, rng.word())).collect();
-        let s_high: Vec<(U256, U256)> =
+        let s_wide: Rc<[(U256, U256)]> = slots.iter().map(|k| (*k, rng.word())).collect();
+        let s_high: Rc<[(U256, U256)]> =
             slots.iter().map(|k| (*k, U256::MAX - U256::from(rng.below(4)))).collect();
         for (f, (params, payable)) in functions.iter().enumerate() {
             let Some(params) = params else { continue };
             let lists = arg_lists(params, RANDOM, rng);
-            let call = |args: &Vec<Arg>, value: u64, start: &Vec<(U256, U256)>| Planned {
+            let call = |args: &Vec<Arg>, value: u64, start: &Rc<[(U256, U256)]>| Planned {
                 function: f,
                 args: args.clone(),
                 value: U256::from(value),
@@ -462,6 +509,9 @@ pub(crate) fn schedule(
             calls.push(call(&lists[0], 1, &s0));
             if *payable {
                 calls.push(call(&lists[0], PAYABLE_VALUE, &s_small));
+            }
+            if calls.len() > MAX_CALLS {
+                return Err(too_many());
             }
         }
     }
@@ -485,7 +535,10 @@ pub(crate) fn schedule(
             });
         }
     }
-    Schedule { calls, singles }
+    if calls.len() > MAX_CALLS {
+        return Err(too_many());
+    }
+    Ok(Schedule { calls, singles })
 }
 
 /// How a list of constructor words is written in the Lean file and its output.

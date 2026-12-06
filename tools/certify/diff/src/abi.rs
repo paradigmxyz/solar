@@ -89,11 +89,8 @@ fn canonical(param: &AbiParam) -> String {
 
 /// The parameters the generator builds of `inputs`, by their canonical types.
 fn inputs(inputs: &[AbiParam]) -> Result<Vec<Param>, String> {
-    inputs
-        .iter()
-        .map(|p| generator::params(&canonical(p)))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|v| v.concat())
+    let types: Vec<String> = inputs.iter().map(canonical).collect();
+    generator::list_params(types.iter().map(String::as_str))
 }
 
 /// The external functions in `abi` with selectors from `hashes` (solc's method identifiers).

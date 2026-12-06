@@ -264,11 +264,11 @@ fn log_head(v: &Value) -> Option<Vec<String>> {
 
 /// Whether mutant `m` of `original` (`rederived` or as written) edits what the generator
 /// determines, so must be refused. Three edits it cannot tell, each resting on what the report
-/// does not hold: the starting storage of a sequence call after the sequence's first, which
-/// carries solc's results on earlier calls, so also a diverging call moved onto such a call of
-/// the same function and arguments; and one more call of a function per deployment, which a
-/// payable function makes (the report does not say which are), once the summary is re-derived to
-/// count it as stopped on solar's resource limit.
+/// does not hold: the starting storage of a sequence call after the sequence's first whose call
+/// before is not in the report, which carries solc's results on that call, so also a diverging
+/// call moved onto such a call of the same function and arguments; and one more call of a
+/// function per deployment, which a payable function makes (the report does not say which are),
+/// once the summary is re-derived to count it as stopped on solar's resource limit.
 fn generated(original: &Value, m: &Mutant, rederived: bool) -> bool {
     let shape = shape(&m.path);
     if shape == "lean.log" {
@@ -289,7 +289,14 @@ fn generated(original: &Value, m: &Mutant, rederived: bool) -> bool {
             return None;
         };
         let step = index.checked_sub(first_sequence_call).map(|n| (n / 6, n % 6));
-        function.ends_with(" (sequence)").then_some(step).flatten().filter(|(_, step)| *step > 0)
+        let before_shown = v["divergences"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| Some(r["index"].as_u64()) == Some(index.checked_sub(1)))
+        });
+        function
+            .ends_with(" (sequence)")
+            .then_some(step)
+            .flatten()
+            .filter(|(_, step)| *step > 0 && !before_shown)
     };
     if shape.starts_with("divergences[].call.storage") {
         let row = &m.path[..m.path.find("].call").unwrap() + 1];

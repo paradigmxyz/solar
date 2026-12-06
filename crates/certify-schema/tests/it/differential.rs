@@ -818,3 +818,147 @@ fn a_resource_stop_adds_no_call() {
     });
     refused(&more, "function a() has 26 calls, where the generator makes 15 single calls");
 }
+
+/// The harness's agreeing report with only a function's signature changed to one no compiler
+/// writes is refused, never generated from: a width outside the ABI's, a numeral not written
+/// canonically, a zero-length or empty type, and a static type of more words than the generator
+/// builds, however large, are each refused before any call is built.
+#[test]
+fn a_malformed_signature_is_refused() {
+    for signature in [
+        "inc(bytes33)",
+        "inc(bytes0)",
+        "inc(int0)",
+        "inc(uint7)",
+        "inc(uint264)",
+        "inc(uint08)",
+        "inc(uint+8)",
+        "inc(bytes33[])",
+        "inc(uint256[0])",
+        "inc(())",
+        "inc(uint256[33])",
+        "inc(uint256[4294967296])",
+        "inc(uint256[18446744073709551615])",
+        "inc(uint256[99999999999999999999])",
+        "inc(uint8[4][4][4])",
+        "inc((uint8,uint8)[17])",
+        "inc(((((((((((uint8)))))))))))",
+    ] {
+        let edited = ran_edited(harness("agree"), |r| r.functions[1].signature = signature.into());
+        refused(&edited, &format!("function {signature} records uncovered None"));
+    }
+    let wide = format!("inc({})", vec!["uint8"; 33].join(","));
+    let edited = ran_edited(harness("agree"), |r| r.functions[1].signature = wide.clone());
+    refused(&edited, "builds none: more than 32 parameter words");
+}
+
+/// The harness's report of a constructor check with deployment arguments of more words than the
+/// generator builds a constructor's calls of is refused before its trials are generated.
+#[test]
+fn a_constructor_of_too_many_words_is_refused() {
+    for words in [33, 4096] {
+        let edited = ran_edited(harness("ctor_agree"), |r| {
+            r.deployment.runs[0].args = format!("0x{}", "00".repeat(32 * words));
+        });
+        refused(&edited, "are not the trials the generator makes from seed");
+    }
+}
+
+/// The harness's report of a check with more functions than the generator makes calls of is
+/// refused before more than its most calls are built.
+#[test]
+fn a_check_of_too_many_calls_is_refused() {
+    let edited = ran_edited(harness("agree"), |r| {
+        let template = r.functions[1].clone();
+        for n in 0..128 {
+            let mut f = template.clone();
+            f.signature = format!("f{n}(uint256[32])");
+            r.functions.push(f);
+            r.calls += template.calls;
+            r.compared += template.compared;
+        }
+    });
+    refused(&edited, "the generator makes more than 65536 calls");
+}
+
+/// The harness's report of a constructor check whose call 45, a sequence call, shows solc's
+/// bytecode returning with empty storage, with only call 46's starting storage changed to
+/// `7:1`, is refused: call 46 starts from what call 45 left.
+#[test]
+fn a_sequence_call_carries_the_call_before() {
+    let carried = ran_edited(harness("ctor_deploy_diverge"), |r| {
+        let d = r.divergences.iter_mut().find(|d| d.index == 46).unwrap();
+        d.call.storage = vec!["7:1".into()];
+    });
+    refused(&carried, "the generator makes at 46");
+}
+
+/// Signatures built from the pieces of canonical types and their near misses, at random, and
+/// constructor arguments of every word count up to past the most the generator builds, are each
+/// read or refused, never crash the reader.
+#[test]
+fn malformed_reports_never_crash_the_reader() {
+    const PIECES: &[&str] = &[
+        "uint",
+        "int",
+        "bytes",
+        "address",
+        "bool",
+        "string",
+        "8",
+        "0",
+        "7",
+        "32",
+        "33",
+        "256",
+        "264",
+        "1",
+        "2",
+        "4294967296",
+        "18446744073709551616",
+        "+8",
+        "-1",
+        "[",
+        "]",
+        "[]",
+        "(",
+        ")",
+        ",",
+        "[32]",
+        "[33]",
+        "[1000000000000]",
+        " ",
+        "\u{e9}",
+    ];
+    let mut state = 0x2545f4914f6cdd1du64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let (mut read_ok, mut refused) = (0, 0);
+    for _ in 0..4000 {
+        let pieces = 1 + next(10);
+        let types: String = (0..pieces).map(|_| PIECES[next(PIECES.len())]).collect();
+        let edited =
+            ran_edited(harness("agree"), |r| r.functions[1].signature = format!("inc({types})"));
+        match read(&edited) {
+            Ok(_) => read_ok += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    for words in 1..=40 {
+        for fill in ["00", "ff", "01"] {
+            let edited = ran_edited(harness("ctor_agree"), |r| {
+                r.deployment.runs[0].args = format!("0x{}", fill.repeat(32 * words));
+            });
+            match read(&edited) {
+                Ok(_) => read_ok += 1,
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    println!("{read_ok} read, {refused} refused");
+    assert_eq!(read_ok + refused, 4000 + 120);
+}
