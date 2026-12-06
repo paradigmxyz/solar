@@ -1018,31 +1018,46 @@ fn wpgate_and_solar_arguments() {
         checker_sha256: sha(&"c".repeat(64)),
         unit: "bind-main-counter-counter-schedule-lean".into(),
     };
-    let held = |shown: &str| HeldExe::open(Path::new("/bin/sh")).unwrap().shown_as(shown);
+    let held = |shown: &Path| HeldExe::open(Path::new("/bin/sh")).unwrap().shown_as(shown);
     let stores = tempfile::tempdir().unwrap();
+    let store = Store::new_in(stores.path(), "store").unwrap();
     let wpgate = Wpgate {
-        wp_dir: "/wp".into(),
-        toolchain: "/tc".into(),
-        executable: held("/v/.lake/build/bin/wpgate"),
+        wp_dir: store.root().join("wpgate"),
+        toolchain: store.root().join("toolchain"),
+        executable: held(&store.root().join("wpgate/.lake/build/bin/wpgate")),
         runner: runner.clone(),
-        store: Store::new_in(stores.path(), "store").unwrap(),
+        store: store.clone(),
     };
     assert_data_eq!(
-        wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
+        wpgate
+            .argv(&request)
+            .unwrap()
+            .join(" ")
+            .replace(&"a".repeat(64), "A")
+            .replace(&"b".repeat(64), "B"),
         str![
-            "/v/.lake/build/bin/wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
+            "/tmp/certify-store/wpgate/.lake/build/bin/wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
         ]
     );
     assert_data_eq!(
-        wpgate.env(&request).iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "),
+        wpgate
+            .env(&request)
+            .unwrap()
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" "),
         str![
-            "PATH=/tc/bin:/usr/bin:/bin LEAN_SYSROOT=/tc LEAN_PATH=/wp/.lake/build/lib/lean:/tc/lib/lean WPGATE_BUILD_DIR=/w/build"
+            "PATH=/tmp/certify-store/toolchain/bin:/usr/bin:/bin LEAN_SYSROOT=/tmp/certify-store/toolchain LEAN_PATH=/tmp/certify-store/wpgate/.lake/build/lib/lean:/tmp/certify-store/toolchain/lib/lean WPGATE_BUILD_DIR=/w/build"
         ]
     );
+    // A toolchain the store does not hold is never named.
+    let outside = Wpgate { toolchain: "/tc".into(), executable: held(Path::new("/v")), ..wpgate };
+    assert!(outside.env(&request).unwrap_err().to_string().contains("is not below the store"));
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
     assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
     assert!(step.admission.unwrap().starts_with("/r/admission"));
-    let solar = Solar { exe: held("/bin/solar"), sha256: sha(BINARY), runner };
+    let solar = Solar { exe: held(Path::new("/bin/solar")), sha256: sha(BINARY), runner };
     assert_data_eq!(
         solar
             .argv(&s.inventory().jobs[1], Path::new("in/Input.mir"), Path::new("/w/gen"))
@@ -1918,8 +1933,11 @@ struct FakePackage {
 }
 
 impl FakePackage {
+    /// The package, in a directory outside `/tmp`, which the sandbox replaces with its own.
     fn new(wpgate: &str) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/certify-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir_in(dir.canonicalize().unwrap()).unwrap();
         let tc = fake_toolchain_dir(tmp.path());
         script(&tc.join("bin/lean"), "exit 0\n");
         std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
@@ -1977,14 +1995,27 @@ fn fake_wpgate(root: &Path, wp: &Path) -> Wpgate {
     Wpgate::new(&fake_toolchain(root, &store).unwrap(), wp, fake_runner(root)).unwrap()
 }
 
-/// The runner of the fake package at `root`'s checks.
+/// The runner of the fake package at `root`'s checks, in the sandbox, which alone runs a program of
+/// the store ([`StepRunner::run_stored`]).
 fn fake_runner(root: &Path) -> StepRunner {
     StepRunner {
         cgroup_parent: None,
         memory_mb: 1000,
         admission_dir: root.join("admission"),
-        sandbox: false,
+        sandbox: true,
         roots: Roots::system(),
+    }
+}
+
+/// Whether this host lets the tests enter user namespaces, which the checks of a fake package run
+/// in.
+fn sandboxes() -> bool {
+    match crate::sandbox::check_userns() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            false
+        }
     }
 }
 
@@ -2044,6 +2075,9 @@ fn checks_the_pinned_wpgate_in_a_child() {
 
 #[test]
 fn runs_no_launcher_found_on_the_callers_path() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(&reporting("pinned", 3));
     let fake = package.root().join("fake-bin");
     script(&fake.join("env"), &reporting("forged", 0));
@@ -2059,6 +2093,9 @@ fn runs_no_launcher_found_on_the_callers_path() {
 
 #[test]
 fn runs_the_package_a_relative_wp_dir_names() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(&reporting("pinned", 3));
     script(&package.root().join("wp/wp/.lake/build/bin/wpgate"), &reporting("forged", 0));
     in_child(
@@ -2072,6 +2109,9 @@ fn runs_the_package_a_relative_wp_dir_names() {
 
 #[test]
 fn runs_the_pinned_wpgate_itself() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(
         r#"while [ $# -gt 0 ]; do [ "$1" = --report ] && r="$2"; shift; done
 printf 'wpgate %s %s %s\n' "$PATH" "$LEAN_SYSROOT" "$WPGATE_BUILD_DIR" > "$r"
@@ -2079,30 +2119,39 @@ exit 3
 "#,
     );
     let wpgate = package.wpgate();
-    let tc = wpgate.store.root().join("toolchain");
-    assert_eq!(wpgate.toolchain, tc);
+    assert_eq!(wpgate.toolchain, wpgate.store.root().join("toolchain"));
     let request = package.request(&wpgate);
     assert_eq!(wpgate.check(&request).unwrap(), 3);
+    // The toolchain is named where the sandbox mounts the store, never by the store's path.
+    let tc = "/tmp/certify-store/toolchain";
     assert_eq!(
         std::fs::read_to_string(&request.report).unwrap(),
-        format!(
-            "wpgate {}/bin:/usr/bin:/bin {} {}\n",
-            tc.display(),
-            tc.display(),
-            request.build_dir.display()
-        )
+        format!("wpgate {tc}/bin:/usr/bin:/bin {tc} {}\n", request.build_dir.display())
     );
 }
 
 #[test]
 fn refuses_a_checker_replaced_with_the_same_bytes() {
-    let package = FakePackage::new(
-        "w=@VIEW@/.lake/build/bin/wpgate\nchmod u+w \"$(dirname \"$w\")\" && cp \"$w\" \"$w.new\" && mv \"$w.new\" \"$w\"\nexit 0\n",
-    );
+    if !sandboxes() {
+        return;
+    }
+    // The step's sandbox mounts the store read-only, so the copy is replaced from outside it,
+    // while the check runs: before its run, the copy is put back with the same bytes as a new
+    // file, which is not the held file, so nothing starts.
+    let package = FakePackage::new(&reporting("pinned", 0));
     let wpgate = package.wpgate();
     let request = package.request(&wpgate);
-    let e = wpgate.check(&request).unwrap_err().to_string();
-    assert!(e.contains("was replaced or rewritten during the run"), "{e}");
+    let w = wpgate.executable();
+    set_before_run(Some(Box::new(move || {
+        let dir = w.parent().unwrap();
+        writable_tree(dir);
+        std::fs::copy(&w, w.with_extension("new")).unwrap();
+        std::fs::rename(w.with_extension("new"), &w).unwrap();
+    })));
+    let checked = wpgate.check(&request);
+    set_before_run(None);
+    let e = checked.unwrap_err().to_string();
+    assert!(e.contains("cannot start") && e.contains("Stale file handle"), "{e}");
 }
 
 /// A fake checker that writes its report as `lean` does and exits `exit`.
@@ -2215,6 +2264,9 @@ fn writable_tree(dir: &Path) {
 /// else.
 #[test]
 fn runs_the_checked_wpgate_when_its_view_is_swapped() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(&reporting("pinned", 3));
     let wpgate = package.wpgate();
     let request = package.request(&wpgate);
@@ -2244,9 +2296,10 @@ fn runs_the_checked_wpgate_when_its_view_is_swapped() {
         writable_tree(dir);
     }
     assert!(!marker.exists(), "the substitute ran: {checked:?}, report {report:?}");
-    assert_eq!(report, "pinned\n");
+    // The store's entry is no longer the held file, so nothing starts.
+    assert_eq!(report, "");
     let e = checked.unwrap_err().to_string();
-    assert!(e.contains("was replaced or rewritten during the run"), "{e}");
+    assert!(e.contains("cannot start") && e.contains("Stale file handle"), "{e}");
 }
 
 /// A compile runs the snapshot it checked, held open: the store swapped for one holding another
@@ -2323,6 +2376,9 @@ fn admits_the_elan_toolchain_in_a_child() {
 /// toolchain never starts, and the check runs with the recorded one.
 #[test]
 fn runs_no_lake_to_find_the_toolchain() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(&reporting("pinned", 3));
     let root = package.root();
     let marker = root.join("lake-ran");
@@ -2396,6 +2452,9 @@ fn admits_only_the_recorded_toolchain() {
 /// library in place after the admission reaches nothing that runs.
 #[test]
 fn runs_the_admitted_copy_when_the_toolchain_changes() {
+    if !sandboxes() {
+        return;
+    }
     let package = FakePackage::new(
         r#"while [ $# -gt 0 ]; do [ "$1" = --report ] && r="$2"; shift; done
 lean; s=$?
@@ -2410,6 +2469,39 @@ exit 3
     let request = package.request(&wpgate);
     assert_eq!(wpgate.check(&request).unwrap(), 3);
     assert_eq!(std::fs::read_to_string(&request.report).unwrap(), "lean 0 library\n");
+}
+
+/// The check names the toolchain and the package only where the sandbox mounts the store from its
+/// held descriptor: the store moved away while the check runs and another tree put at its path,
+/// with another `lean`, library and wpgate, reaches nothing that runs.
+#[test]
+fn runs_no_toolchain_put_at_the_stores_path() {
+    if !sandboxes() {
+        return;
+    }
+    let package = FakePackage::new(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --report ] && r="$2"; shift; done
+lean; s=$?
+printf 'lean %s %s\n' "$s" "$(cat "$LEAN_SYSROOT/lib.txt")" > "$r"
+exit 3
+"#,
+    );
+    let wpgate = package.wpgate();
+    let request = package.request(&wpgate);
+    let root = wpgate.store.root().to_path_buf();
+    let moved = root.with_extension("moved");
+    let forged = package.root().join("forged");
+    script(&forged.join("toolchain/bin/lean"), "exit 9\n");
+    std::fs::write(forged.join("toolchain/lib.txt"), "forged\n").unwrap();
+    script(&forged.join("wpgate/.lake/build/bin/wpgate"), &reporting("forged", 0));
+    set_before_run(Some(Box::new(move || {
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::rename(&forged, &root).unwrap();
+    })));
+    let checked = wpgate.check(&request);
+    set_before_run(None);
+    let report = std::fs::read_to_string(&request.report).unwrap_or_default();
+    assert_eq!((checked.ok(), report.as_str()), (Some(3), "lean 0 library\n"));
 }
 
 #[test]

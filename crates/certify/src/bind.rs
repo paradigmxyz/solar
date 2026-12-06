@@ -669,6 +669,50 @@ impl StepRunner {
         step::run(&step, &self.roots, &argv)
     }
 
+    /// Runs the held executable `exe`, an entry of `store`, with the arguments `args`, in the
+    /// store's directory `cwd` (relative to it), writable only in `rw`, with only the variables
+    /// `env` gives: in the sandbox, which mounts the store from the descriptor it is held open at
+    /// ([`crate::sandbox::STORE_MOUNT`]), so every path below the store that the command is given,
+    /// or finds from its own path, resolves through that descriptor. Without the sandbox it runs
+    /// nothing. Returns its exit status.
+    ///
+    /// NOTE: the process opens the entry by its path in the mount, checks that it is the file
+    /// `exe` holds open and executes that file ([`crate::sandbox::spawn_held`]), so its own path
+    /// (`/proc/self/exe`) is the mount's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_stored(
+        &self,
+        unit: &str,
+        rw: &Path,
+        store: &Store,
+        cwd: &Path,
+        env: &[(&str, String)],
+        exe: &HeldExe,
+        args: &[String],
+    ) -> Result<i32> {
+        if !self.sandbox {
+            return Err(Error::refused(format!(
+                "{} runs from the store only through its held descriptor, which only the sandbox \
+                 mounts",
+                exe.path().display()
+            )));
+        }
+        let mounted = |rel: &Path| -> Result<PathBuf> {
+            let rel = store.relative(&store.root().join(rel))?;
+            Ok(Path::new(crate::sandbox::STORE_MOUNT).join(rel))
+        };
+        let mut argv = vec![mounted(&store.relative(exe.path())?)?.display().to_string()];
+        argv.extend(args.iter().cloned());
+        let rw = std::path::absolute(rw)
+            .map_err(|e| Error::io(format!("resolving the step directory {}", rw.display()), e))?;
+        let mut step = self.step(unit, &rw);
+        step.cwd = Some(mounted(cwd)?);
+        step.env = Some(env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        step.store_fd = Some(store.fd());
+        step.exec_fd = Some(exe.fd());
+        step::run(&step, &self.roots, &argv)
+    }
+
     /// The admissions the steps wrote.
     pub fn admissions(&self) -> Result<Vec<Admission>> {
         step::admissions(&self.admission_dir)
@@ -808,11 +852,13 @@ pub trait PairLean: Sync {
     }
 }
 
-/// The binding package's own build of wpgate, run from a read-only copy of the package in a
-/// store ([`package_view`]) as `<copy>/.lake/build/bin/wpgate pair --before F --before-sha256 H
-/// --after F --after-sha256 H --report PATH` in the copy, with only the copied toolchain's `bin`
-/// and the system's on `PATH`, that toolchain as `LEAN_SYSROOT`, the copy's and the toolchain's
-/// libraries as `LEAN_PATH` and the run's own build directory in `WPGATE_BUILD_DIR`.
+/// The binding package's own build of wpgate, run in the sandbox from a read-only copy of the
+/// package in a store ([`package_view`]), every path of the store named where the sandbox mounts
+/// it from its held descriptor ([`StepRunner::run_stored`]), as `<copy>/.lake/build/bin/wpgate pair
+/// --before F --before-sha256 H --after F --after-sha256 H --report PATH` in the copy, with only
+/// the copied toolchain's `bin` and the system's on `PATH`, that toolchain as `LEAN_SYSROOT`, the
+/// copy's and the toolchain's libraries as `LEAN_PATH` and the run's own build directory in
+/// `WPGATE_BUILD_DIR`.
 #[derive(Debug)]
 pub struct Wpgate {
     /// The read-only copy of the binding package in the store, a realpath: wpgate reads the
@@ -852,10 +898,11 @@ impl Wpgate {
         self.executable.path().to_path_buf()
     }
 
-    /// The argument words of a request.
-    pub fn argv(&self, request: &LeanRequest) -> Vec<String> {
-        vec![
-            self.executable().display().to_string(),
+    /// The argument words of a request: the program is the view's wpgate where the sandbox mounts
+    /// the store ([`crate::sandbox::STORE_MOUNT`]).
+    pub fn argv(&self, request: &LeanRequest) -> Result<Vec<String>> {
+        Ok(vec![
+            self.mounted(&self.executable())?.display().to_string(),
             "pair".into(),
             "--before".into(),
             request.before.display().to_string(),
@@ -867,22 +914,43 @@ impl Wpgate {
             request.after_sha256.to_string(),
             "--report".into(),
             request.report.display().to_string(),
-        ]
+        ])
     }
 
     /// The variables a check runs with: the toolchain first on `PATH` and as `LEAN_SYSROOT`, the
-    /// package's and the toolchain's libraries as `LEAN_PATH`, and the run's build directory.
-    pub fn env(&self, request: &LeanRequest) -> Vec<(&'static str, String)> {
-        let tc = self.toolchain.display();
-        vec![
+    /// package's and the toolchain's libraries as `LEAN_PATH`, and the run's build directory;
+    /// the toolchain and the package named where the sandbox mounts the store, never by the
+    /// store's own path.
+    pub fn env(&self, request: &LeanRequest) -> Result<Vec<(&'static str, String)>> {
+        let tc = self.mounted(&self.toolchain)?;
+        let tc = tc.display();
+        let lib = self.mounted(&self.wp_dir)?.join(".lake/build/lib/lean");
+        Ok(vec![
             ("PATH", format!("{tc}/bin:/usr/bin:/bin")),
             ("LEAN_SYSROOT", tc.to_string()),
-            (
-                "LEAN_PATH",
-                format!("{}:{tc}/lib/lean", self.wp_dir.join(".lake/build/lib/lean").display()),
-            ),
+            ("LEAN_PATH", format!("{}:{tc}/lib/lean", lib.display())),
             ("WPGATE_BUILD_DIR", request.build_dir.display().to_string()),
-        ]
+        ])
+    }
+
+    /// Where the sandbox mounts `path`, a path below the store.
+    fn mounted(&self, path: &Path) -> Result<PathBuf> {
+        Ok(Path::new(crate::sandbox::STORE_MOUNT).join(self.store.relative(path)?))
+    }
+
+    /// Checks that the store's entry at the executable's path is the file held open, reached
+    /// from the store's held descriptor.
+    fn executable_in_store(&self) -> Result<()> {
+        let executable = self.executable();
+        let rel = self.store.relative(&executable)?;
+        let held = self.executable.identity()?;
+        if self.store.entry_id(&rel)? != (held[0] as u64, held[1] as u64) {
+            return Err(Error::refused(format!(
+                "{} is no longer the checker executable held open",
+                executable.display()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -898,11 +966,12 @@ impl PairLean for Wpgate {
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
         // NOTE: the open copy must be the pinned executable before the run, by digest, and the
-        // same file, unchanged, after it; the view's path must still name it, since wpgate finds
-        // its package from its own path.
+        // same file, unchanged, after it; the store's entry, reached from the store's held
+        // descriptor, must be that file before and after, since wpgate runs and finds its package
+        // from its path in the store's mount.
         let executable = self.executable();
         let held = self.executable.identity()?;
-        let identity = file_identity(&executable)?;
+        self.executable_in_store()?;
         let before = self.executable.sha256().ok();
         if before != Some(request.checker_sha256) {
             return Err(Error::refused(format!(
@@ -914,17 +983,18 @@ impl PairLean for Wpgate {
         }
         #[cfg(test)]
         tests::before_run();
-        let exit = self.runner.run(
+        let exit = self.runner.run_stored(
             &request.unit,
             run_dir,
-            Some(&self.wp_dir),
-            Some(&self.env(request)),
+            &self.store,
+            &self.store.relative(&self.wp_dir)?,
+            &self.env(request)?,
             &self.executable,
-            &self.argv(request)[1..],
+            &self.argv(request)?[1..],
         )?;
         let after = self.executable.sha256().ok();
         executable_unchanged(&executable, before, after)?;
-        if self.executable.identity()? != held || file_identity(&executable)? != identity {
+        if self.executable.identity()? != held || self.executable_in_store().is_err() {
             return Err(Error::refused(format!(
                 "{} was replaced or rewritten during the run",
                 executable.display()
@@ -941,7 +1011,8 @@ impl PairLean for Wpgate {
 /// once.
 ///
 /// NOTE: wpgate finds its package from its own path (`IO.appPath`), whose fourth parent is the
-/// copy, and reads the package's sources, libraries and toolchain file there; every symbolic
+/// copy where the sandbox mounts the store ([`StepRunner::run_stored`]), and reads the package's
+/// sources, libraries and toolchain file there; every symbolic
 /// link in the copy resolves inside it ([`store::links_inside`]), so nothing the check reads is
 /// a file of the package that can change after the copy.
 pub fn package_view(wp_dir: &Path, store: &Store) -> Result<(PathBuf, HeldExe)> {
@@ -1034,26 +1105,6 @@ pub fn elan_toolchain(
         }
     };
     Ok(elan.join("toolchains").join(name.replace('/', "--").replace(':', "---")))
-}
-
-/// What identifies a file and its contents' last change: its device, inode, size, and
-/// modification and status change times. The file must be a regular file, not a symbolic link.
-fn file_identity(path: &Path) -> Result<[i64; 7]> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::symlink_metadata(path)
-        .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
-    if !m.file_type().is_file() {
-        return Err(Error::refused(format!("{} is not a regular file", path.display())));
-    }
-    Ok([
-        m.dev() as i64,
-        m.ino() as i64,
-        m.size() as i64,
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    ])
 }
 
 /// Points where a refusing control edits a run; every hook is a no-op by default.

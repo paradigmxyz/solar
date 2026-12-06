@@ -31,7 +31,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::Write as _,
     os::{
-        fd::OwnedFd,
+        fd::{AsRawFd, OwnedFd, RawFd},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
@@ -95,6 +95,49 @@ impl Store {
     /// The store's directory, a realpath.
     pub fn root(&self) -> &Path {
         &self.0.path
+    }
+
+    /// The descriptor the store's directory is held open at from its creation.
+    pub fn fd(&self) -> RawFd {
+        self.0.dir.as_raw_fd()
+    }
+
+    /// The path below the store's directory that `path` names, relative to it: plain names
+    /// only.
+    pub fn relative(&self, path: &Path) -> Result<PathBuf> {
+        let rel = path.strip_prefix(self.root()).ok().filter(|rel| descends(rel));
+        rel.map(Path::to_path_buf).ok_or_else(|| {
+            Error::refused(format!(
+                "{} is not below the store {}",
+                path.display(),
+                self.root().display()
+            ))
+        })
+    }
+
+    /// The device and inode of the entry `rel` below the store, plain names only, reached from
+    /// the held descriptor with `openat` and `fstatat` following no link, never by a path.
+    pub fn entry_id(&self, rel: &Path) -> Result<(u64, u64)> {
+        let shown = || self.root().join(rel).display().to_string();
+        let (Some(name), true) = (rel.file_name(), descends(rel)) else {
+            return Err(Error::refused(format!("{} is not below the store", rel.display())));
+        };
+        let mut held: Option<OwnedFd> = None;
+        for dir in rel.parent().into_iter().flat_map(Path::components) {
+            let at = held.as_ref().unwrap_or(&self.0.dir);
+            let next = nix::fcntl::openat(
+                at,
+                dir.as_os_str(),
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|e| Error::io(format!("opening {} in the store", shown()), e.into()))?;
+            held = Some(next);
+        }
+        let at = held.as_ref().unwrap_or(&self.0.dir);
+        let st = nix::sys::stat::fstatat(at, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
+            .map_err(|e| Error::io(format!("reading {} in the store", shown()), e.into()))?;
+        Ok((st.st_dev as u64, st.st_ino as u64))
     }
 
     /// A read-only executable copy of the file at `src`, read once, as the store's entry

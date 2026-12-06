@@ -64,6 +64,11 @@ pub struct Step {
     /// the descriptor so that a script's interpreter can read the script through it. Only a step
     /// run in this process ([`run()`]) has one: `solar-certify step` takes no such flag.
     pub exec_fd: Option<i32>,
+    /// The descriptor of the driver's store ([`crate::store::Store`]), held by this process, which
+    /// the sandbox mounts read-only at [`sandbox::STORE_MOUNT`]; needs [`Self::rw`], and no
+    /// [`Self::run_fd`]. Only a step run in this process ([`run()`]) has one: `solar-certify step`
+    /// takes no such flag.
+    pub store_fd: Option<i32>,
 }
 
 impl Step {
@@ -167,6 +172,14 @@ pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
     if let Some(env) = &step.env {
         cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
     }
+    if step.store_fd.is_some() {
+        if step.rw.is_none() {
+            return Err(Error::refused("step: the store is mounted only in a sandbox (--rw)"));
+        }
+        if step.run_fd.is_some() {
+            return Err(Error::refused("step: a sandbox mounts the store or the run, not both"));
+        }
+    }
     if let Some(fd) = step.run_fd {
         if step.rw.is_none() {
             return Err(Error::refused("step: --run-fd mounts the run only in a sandbox (--rw)"));
@@ -261,7 +274,16 @@ fn run_in(
                 }
                 cfg = cfg.with_run_sealed(fd, files, &writable);
             }
-            sandbox::spawn(cmd, &cfg)?
+            match (step.store_fd, step.exec_fd) {
+                // The program is the store's entry where the sandbox mounts it, opened there
+                // and checked to be the held executable before it runs.
+                (Some(store), Some(exe)) => {
+                    cfg = cfg.with_store(store);
+                    sandbox::spawn_held(cmd, &cfg, Path::new(program), exe)?
+                }
+                (Some(store), None) => sandbox::spawn(cmd, &cfg.with_store(store))?,
+                (None, _) => sandbox::spawn(cmd, &cfg)?,
+            }
         }
         None => util::retry_busy(|| cmd.spawn())
             .map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?,

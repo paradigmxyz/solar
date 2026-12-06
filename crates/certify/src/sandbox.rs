@@ -47,6 +47,12 @@ pub const TEMP_DIRS: [&str; 4] = ["/tmp", "/dev/shm", "/var/tmp", "/run/user"];
 /// sandbox's own fresh `/tmp`, which no process outside it can rename or replace.
 pub const RUN_MOUNT: &str = "/tmp/certify-run";
 
+/// Where a step that runs a program of the driver's store ([`crate::store::Store`]) sees that store
+/// ([`SandboxConfig::with_store`]): mounted from the descriptor the store is held open at, in the
+/// sandbox's own fresh `/tmp`, so no rename of the store or of a directory above it, and nothing
+/// put at its path later, reaches what the step runs or reads there.
+pub const STORE_MOUNT: &str = "/tmp/certify-store";
+
 /// Set for a build's lake by the step wrapper when [`RUN_MOUNT`] holds the run's directory, so
 /// that the further sandbox of each Lean process it starts ([`lean_iso`]) mounts it again over
 /// its own fresh `/tmp`.
@@ -156,6 +162,13 @@ impl SandboxConfig {
     /// ([`Mount::Held`]), with the mounts below it as they are.
     pub fn with_run(mut self, fd: RawFd) -> Self {
         self.mounts.push(Mount::Held { fd, at: PathBuf::from(RUN_MOUNT) });
+        self
+    }
+
+    /// This sandbox with the store open at `fd` mounted read-only at [`STORE_MOUNT`]
+    /// ([`Mount::Held`]).
+    pub fn with_store(mut self, fd: RawFd) -> Self {
+        self.mounts.push(Mount::Held { fd, at: PathBuf::from(STORE_MOUNT) });
         self
     }
 
@@ -779,6 +792,63 @@ pub fn sandboxed(cmd: &mut Command, cfg: &SandboxConfig) -> Result<()> {
         cmd.pre_exec(move || enter(&plan));
     }
     Ok(())
+}
+
+/// [`spawn`], with the process that runs `cmd`, once in the sandbox, opening the file at `path`
+/// there and putting it at descriptor `fd`, which must hold that same file (its device and inode):
+/// a command that executes `/proc/self/fd/<fd>` then runs the file held at `fd` and finds itself
+/// at `path`, a path only the sandbox's mounts resolve. A file at `path` other than the held one
+/// starts nothing (`ESTALE`).
+pub fn spawn_held(cmd: &mut Command, cfg: &SandboxConfig, path: &Path, fd: RawFd) -> Result<Child> {
+    check_userns()?;
+    sandboxed(cmd, cfg)?;
+    let path = c_path(path)?;
+    // SAFETY: the hook allocates nothing and makes only async-signal-safe calls; it runs after
+    // the sandbox's own, which registered first.
+    unsafe {
+        cmd.pre_exec(move || reopen(&path, fd));
+    }
+    crate::util::retry_busy(|| cmd.spawn()).map_err(|e| {
+        Error::refused(format!(
+            "cannot start {} in the sandbox: {e}",
+            cmd.get_program().to_string_lossy()
+        ))
+    })
+}
+
+/// Opens the regular file at `path`, following no link at its last component, and puts it at
+/// `fd` when it is the file already open there. Async-signal-safe.
+fn reopen(path: &CStr, fd: RawFd) -> io::Result<()> {
+    // SAFETY: open on a valid C string.
+    let new =
+        unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if new < 0 {
+        return Err(last_error());
+    }
+    let same = matches!((file_id(new), file_id(fd)), (Some(a), Some(b)) if a == b);
+    // SAFETY: dup3 and close on descriptors this process holds.
+    let moved = same && unsafe { libc::dup3(new, fd, 0) } == fd;
+    let e = if moved {
+        None
+    } else if same {
+        Some(last_error())
+    } else {
+        Some(io::Error::from_raw_os_error(libc::ESTALE))
+    };
+    // SAFETY: closing the descriptor opened above.
+    unsafe { libc::close(new) };
+    e.map_or(Ok(()), Err)
+}
+
+/// The device and inode of the regular file open at `fd`, or None when it is not one.
+/// Async-signal-safe.
+fn file_id(fd: RawFd) -> Option<Id> {
+    // SAFETY: fstat writes only the struct it is given, zeroed and large enough.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return None;
+    }
+    Some((st.st_dev as u64, st.st_ino as u64))
 }
 
 /// Checks user namespaces, then spawns `cmd` in the sandbox `cfg` describes.
