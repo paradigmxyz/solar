@@ -972,7 +972,7 @@ fn run() {
                 // A file that imports others is bound with the closure it was read from, as the
                 // spec export binds one, and its slots are the compiler's for the whole closure.
                 let path = path.display().to_string();
-                let sources = closure_of(Path::new(&path), &loaded.files, &cli.imports).map(|closure| loop_heads::Sources {
+                let sources = closure_of(Path::new(&path), &loaded, &cli.imports).map(|closure| loop_heads::Sources {
                     path: &path,
                     entry: &loaded.file,
                     files: &loaded.files,
@@ -1426,7 +1426,7 @@ fn emit_lean_spec(
     }
     // The manifest binds the file; a file that imports others is bound with every file it was read
     // from, as the stage manifest binds its compile, so a spec that reaches into them is bound too.
-    let closure = match closure_of(file, &loaded.files, &cli.imports) {
+    let closure = match closure_of(file, loaded, &cli.imports) {
         Ok(closure) => closure,
         Err(why) => {
             sess.dcx.err(format!("cannot export to Lean: {why}")).emit();
@@ -1487,10 +1487,12 @@ fn emit_lean_spec(
 /// The closure a file was read from, as the stage manifest binds a compile's: every loaded file by
 /// the path solar names it with and the SHA-256 of its bytes, the import remappings in order, and
 /// `manifest::closure_sha256` of both. `None` for a file that imports none; an error for a
-/// closure that cannot be bound (a remapping that does not parse, a path loaded twice).
+/// closure that cannot be bound (a remapping that does not parse, a path loaded twice) or that
+/// does not replay: whose files and remappings alone do not bind every import as the run did
+/// (`sources::replay`), as when an import was found through an include path.
 fn closure_of(
     given: &Path,
-    files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
+    loaded: &sources::Loaded<'_>,
     imports: &sources::ImportOpts,
 ) -> Result<Option<solar_certify_schema::spec::SpecClosure>, String> {
     use sha2::Digest;
@@ -1499,6 +1501,7 @@ fn closure_of(
         manifest::{Remapping, SourceFile, closure_sha256},
         spec::SpecClosure,
     };
+    let files = &loaded.files;
     if files.len() <= 1 {
         return Ok(None);
     }
@@ -1527,11 +1530,18 @@ fn closure_of(
         return Err(sources::absolute_remappings_why(&absolute));
     }
     let remappings: Vec<Remapping> = parsed
-        .into_iter()
-        .map(|r| Remapping { context: r.context, prefix: r.prefix, path: r.path })
+        .iter()
+        .map(|r| Remapping {
+            context: r.context.clone(),
+            prefix: r.prefix.clone(),
+            path: r.path.clone(),
+        })
         .collect();
     let source_closure_sha256 = closure_sha256(&sources, &remappings)?;
     let closure = SpecClosure { sources, remappings, source_closure_sha256 };
     closure.validate().map_err(|why| format!("the closure does not hold: {}", why.join("; ")))?;
+    // Bound only by what it records: an import some other input bound would replay otherwise.
+    let names: Vec<String> = closure.sources.iter().map(|s| s.path.clone()).collect();
+    sources::replay(loaded, &names, &parsed, imports)?;
     Ok(Some(closure))
 }

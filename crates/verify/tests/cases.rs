@@ -4222,7 +4222,8 @@ struct ClosureHeadsLoop {
 /// slots the compiler lays out for the derived contract, not none. The loop of the inherited
 /// function names the base's file. The manifest checks against itself and is stale for an edited
 /// base; a one-file document names no closure; a closure whose imports resolve only through
-/// `--include-path` is refused with the reason, and nothing is written.
+/// `--include-path` does not replay from what it records, and is refused with the reason before
+/// anything is written.
 #[test]
 fn loop_heads_closure() {
     use sha2::Digest;
@@ -4359,7 +4360,8 @@ fn loop_heads_closure() {
     let total = sum.loops[0].vars.iter().find(|v| v.name == "total").unwrap();
     assert_eq!(total.slot.as_ref().map(|s| s.to_string()).as_deref(), Some("2"));
 
-    // Imports found through an include path are not resolved by the layout: refused, not written.
+    // An import found through an include path does not replay from the closure: refused, not
+    // written.
     let refused = tmp.join("refused.doc.json");
     let o = run(
         here,
@@ -4368,10 +4370,9 @@ fn loop_heads_closure() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("the compiler rejects the closure")
-            && err
-                .contains("an import found through --base-path or --include-path is not resolved")
-            && err.contains("bounds/Clamp.sol"),
+        err.contains(
+            "loop-head manifest: the closure does not replay: the import `bounds/Clamp.sol`"
+        ) && err.contains(&format!("this run found it through `--include-path {dir}`")),
         "{err}"
     );
     assert!(!refused.exists());
@@ -4508,6 +4509,81 @@ fn spec_export_closure_replays() {
     assert_eq!(again.source_closure_sha256, closure.source_closure_sha256);
     assert_eq!(json2, json);
     assert_eq!(lean2, lean);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A closure whose import resolves only through `--include-path` does not replay from the files and
+/// remappings it records: the spec export refuses it before writing either output, naming the
+/// import and the include path. An include path that binds no import changes nothing: the export
+/// with it is the export without it, and replays from its closure alone byte for byte.
+#[test]
+fn spec_export_closure_include_path() {
+    use solar_certify_schema::{Body, spec::SpecExport};
+    let src = std::fs::canonicalize("tests/snapshots/imports/spec_closure").unwrap();
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-include-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let project = tmp.join("project");
+    for f in ["Entry.sol", "lib/Base.sol", "bounds/Clamp.sol"] {
+        let to = project.join("src").join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(src.join(f), to).unwrap();
+    }
+    let (lean, json) = (tmp.join("out.lean"), tmp.join("out.json"));
+    let run = |root: &Path, outs: &[&str], args: &[&str]| {
+        let _ = std::fs::remove_file(&lean);
+        let _ = std::fs::remove_file(&json);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        c.current_dir(root).env("NO_COLOR", "1");
+        if outs.contains(&"lean") {
+            c.args(["--emit-lean-spec", lean.to_str().unwrap()]);
+            c.args(["--lean-spec-module", "SolidCore.Spec.Export.Entry"]);
+        }
+        if outs.contains(&"json") {
+            c.args(["--emit-spec-json", json.to_str().unwrap()]);
+        }
+        c.args(args).output().expect("run solar-verify")
+    };
+    for outs in [&["lean"][..], &["json"], &["lean", "json"]] {
+        let o = run(&project, outs, &["-I", "src", "src/Entry.sol"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{outs:?}: {err}");
+        assert!(
+            err.contains(
+                "cannot export to Lean: the closure does not replay: the import `bounds/Clamp.sol` \
+                 in src/Entry.sol binds src/bounds/Clamp.sol in this run, but from the closure's \
+                 files and remappings alone it names bounds/Clamp.sol, which is no file of the \
+                 closure: this run found it through `--include-path src`"
+            ),
+            "{outs:?}: {err}"
+        );
+        assert!(!lean.exists() && !json.exists(), "{outs:?} wrote an output");
+    }
+    let both = ["lean", "json"];
+    let read =
+        || (std::fs::read_to_string(&lean).unwrap(), std::fs::read_to_string(&json).unwrap());
+    let o = run(&project, &both, &["bounds/=src/bounds/", "src/Entry.sol"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let first = read();
+    let o = run(&project, &both, &["-I", "src", "bounds/=src/bounds/", "src/Entry.sol"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(read(), first, "an include path that binds nothing changed the export");
+    let closure =
+        SpecExport::read(&first.1).unwrap().closure.expect("the export names its closure");
+    let replay = tmp.join("replay");
+    for file in &closure.sources {
+        let to = replay.join(&file.path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(project.join(&file.path), to).unwrap();
+    }
+    let remappings: Vec<String> =
+        closure.remappings.iter().map(|r| format!("{}={}", r.prefix, r.path)).collect();
+    assert_eq!(remappings, ["bounds/=src/bounds/"]);
+    let mut args: Vec<&str> = remappings.iter().map(String::as_str).collect();
+    args.push(&closure.sources.last().unwrap().path);
+    let o = run(&replay, &both, &args);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(read(), first, "the closure did not replay byte for byte");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

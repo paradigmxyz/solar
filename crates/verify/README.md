@@ -460,9 +460,9 @@ obligations are checked the same way; a loop without one is verified for partial
   with its SHA-256 and the remappings, as `--emit-spec-json` names it; `null`, or no field in the
   manifest, for one file). The slots are the compiler's layout of the whole closure, so state an
   imported base declares has the slot the deployed contract gives it, and a loop of a function
-  inherited from an imported file names that file. The layout reads the closure by the files'
-  names and the remappings only: an import found through `--base-path` or `--include-path` is
-  refused, with the compiler's error.
+  inherited from an imported file names that file. The closure must replay, as for the spec
+  export: an import found through `--include-path` is refused, naming the import and the include
+  path, and nothing is written.
 
 ## Limits
 
@@ -558,10 +558,23 @@ named by `--lean-spec-compiler` and the runtime bytecode sha256 given by `--lean
 file stem that does not make one (a non-ASCII letter, say) is refused: give the namespace. The
 export fails closed: a file with front-end errors, ghost code that is not erasable, a closure
 whose remapping maps to an absolute path (the closure names its files relative to the base path,
-so it could not be read back from them; give each target relative to the base path), or a
+so it could not be read back from them; give each target relative to the base path), a closure
+that does not replay (below), or a
 construct the Lean side has no meaning for yet (casts, computed shifts, `~`, `bytesN` mapping keys,
 `@custom:check`, assembly, arrays of structs, `keccak256` and the return data builtins in specs)
 writes nothing and exits 1. Loop invariants are exported but have no meaning on the Lean side yet.
+
+A closure must replay from what it records. Before writing anything, the export resolves every
+import and `@custom:spec-import` again from the closure alone: its files placed at their names
+under one directory that is both the base path and the current directory, its remappings, no
+include paths and no other file. Each must bind the file it bound in the run; otherwise the
+export names the import and the input the closure does not record, writes nothing and exits 1.
+Of the resolver's inputs, the remappings are recorded, and the base path reaches the closure
+through the files' names, which are from it. The include paths, the current directory, symbolic
+links and the file system's case folding are not recorded: the check refuses a binding one of
+them made and accepts them where they bind nothing (an include path no import needs, a symbolic
+link on the way to a file the closure names). The verifier reads no standard input, takes no
+allowed paths, and reads no environment variable that changes how imports resolve.
 
 `--emit-spec-json OUT.json` writes the same specs as a `spec_export` document of the
 certification schema ([`crates/certify-schema`](../certify-schema), `spec::SpecExport`), alone or

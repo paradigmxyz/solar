@@ -15,8 +15,8 @@ use solar_parse::{
     Parser,
     ast::{self, ImportItems, ItemKind, SourceUnit, visit::Visit},
     interface::{
-        Session, Span,
-        config::ImportRemapping,
+        Session, SourceMap, Span,
+        config::{CompileOpts, ImportRemapping},
         data_structures::{
             Never,
             map::{FxHashMap, FxHashSet},
@@ -27,7 +27,7 @@ use solar_parse::{
 };
 use std::{
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -90,6 +90,10 @@ pub(crate) struct Loaded<'a> {
     /// Semantic analysis must bind every directive alike (see `hir::read`), and a `--jobs`
     /// worker must load the same graph (see `sources_digest`).
     pub imports: Vec<(usize, usize, usize)>,
+    /// Every import path and `@custom:spec-import` path the files name, as written: the index in
+    /// `files` of the file it is in, the path, and the index of the file it resolves to. A closure
+    /// is replayed from its files only if each resolves alike (see `replay`).
+    pub bindings: Vec<(usize, String, usize)>,
 }
 
 /// Why a file did not load. Its diagnostics are emitted either way.
@@ -177,13 +181,14 @@ impl<'s, 'a> Loader<'s, 'a> {
             units: vec![],
             imports: vec![],
             edges: vec![],
+            bindings: vec![],
             broken: false,
             recovered: false,
             refused: 0,
         };
         let errors = self.sess.dcx.err_count();
         load.visit(root.clone());
-        let Load { units, imports, edges, broken, recovered, refused, .. } = load;
+        let Load { units, imports, edges, bindings, broken, recovered, refused, .. } = load;
         // Every error the traversal reports but a refused import is broken input, so a refusal
         // never hides one that no flag above names.
         let broken = broken || self.sess.dcx.err_count() - errors > refused;
@@ -229,7 +234,11 @@ impl<'s, 'a> Loader<'s, 'a> {
         {
             std::mem::swap(&mut a.2, &mut b.2);
         }
-        Ok(Loaded { file: root, files, units, imports: graph })
+        let bindings = bindings
+            .into_iter()
+            .filter_map(|(from, path, to)| Some((*index.get(&from)?, path, *index.get(&to)?)))
+            .collect();
+        Ok(Loaded { file: root, files, units, imports: graph, bindings })
     }
 
     /// Reports names that two files define: resolving names globally would pick one of them.
@@ -488,6 +497,9 @@ struct Load<'l, 's, 'a> {
     /// Each import directive: the file it is in, its index among the file's items, and the file
     /// it resolves to.
     edges: Vec<(Arc<SourceFile>, usize, Arc<SourceFile>)>,
+    /// Each import path and spec import resolved: the file it is in, the path as written, and the
+    /// file it resolves to.
+    bindings: Vec<(Arc<SourceFile>, String, Arc<SourceFile>)>,
     /// A file could not be read, resolved or parsed.
     broken: bool,
     /// A file the parser returned a tree for reported lexer or parser errors.
@@ -541,6 +553,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                 continue;
             };
             if let Some(imported) = self.resolve(path, span, parent) {
+                self.bindings.push((file.clone(), path.to_string(), imported.clone()));
                 if flattenable {
                     self.imports.push((file.clone(), import, imported.clone()));
                     self.edges.push((file.clone(), item_index, imported.clone()));
@@ -563,6 +576,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                     continue;
                 }
                 if let Some(imported) = self.resolve(path, span, parent) {
+                    self.bindings.push((file.clone(), path.to_string(), imported.clone()));
                     self.visit(imported);
                 }
             }
@@ -766,4 +780,81 @@ pub(crate) fn absolute_remappings_why(absolute: &[&str]) -> String {
          paths, which name no file it read (give each target relative to the base path)",
         absolute.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
     )
+}
+
+/// Whether a closure replays: whether its files, named `names` (`loaded`'s files, in their order),
+/// and its remappings bind every import path and spec import of `loaded` as the run did, read as a
+/// replay reads them. A replay places each file at its name under one directory, which is the base
+/// path and the current directory, and gives the remappings and nothing else: no include paths, and
+/// no file but the closure's. The base path reaches the closure through its names, which are from
+/// the base path; the run's other resolver inputs are not recorded (the include paths, the current
+/// directory, symbolic links on the way to a file, the file system's case folding), so a binding
+/// one of them made differs here and is refused, naming the import and the input that made it.
+pub(crate) fn replay(
+    loaded: &Loaded<'_>,
+    names: &[String],
+    remappings: &[ImportRemapping],
+    imports: &ImportOpts,
+) -> Result<(), String> {
+    // A directory no file is read from: the resolver may only bind the files placed in it.
+    let root = std::env::temp_dir().join("solar-verify-closure-replay");
+    let source_map = SourceMap::empty();
+    let mut files = Vec::with_capacity(names.len());
+    for (name, file) in names.iter().zip(&loaded.files) {
+        if !Path::new(name).components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(format!(
+                "the closure names {name}, which is not a path under the base path: a replay \
+                 cannot place it"
+            ));
+        }
+        let placed = source_map.new_source_file(root.join(name), file.src.as_str());
+        files.push(placed.map_err(|e| format!("cannot place {name}: {e}"))?);
+    }
+    let mut resolver = FileResolver::new(&source_map);
+    resolver.configure_from_opts(&CompileOpts { no_import_callback: true, ..Default::default() });
+    resolver.set_current_dir(&root);
+    resolver.set_base_path(&root);
+    resolver.add_import_remappings(remappings.iter().cloned());
+    for (from, path, to) in &loaded.bindings {
+        let parent = files[*from].name.as_real().unwrap_or(&root);
+        let replayed = resolver.resolve_file(Path::new(path), Some(parent));
+        let at = replayed.as_ref().ok().and_then(|f| files.iter().position(|g| Arc::ptr_eq(f, g)));
+        if at == Some(*to) {
+            continue;
+        }
+        let got = match at {
+            Some(at) => format!("binds {}", names[at]),
+            None => format!(
+                "names {}, which is no file of the closure",
+                resolver.import_unit_name(Path::new(path), parent).display()
+            ),
+        };
+        return Err(format!(
+            "the closure does not replay: the import `{path}` in {} binds {} in this run, but from \
+             the closure's files and remappings alone it {got}: {}",
+            names[*from],
+            names[*to],
+            unrecorded(&loaded.files[*to], imports)
+        ));
+    }
+    Ok(())
+}
+
+/// Which input the closure does not record bound an import to `file` in this run.
+fn unrecorded(file: &SourceFile, imports: &ImportOpts) -> String {
+    let current_dir = std::env::current_dir().ok();
+    let under = |dir: &Path| {
+        let dir = absolute_path(current_dir.as_deref(), dir);
+        file.name.as_real().is_some_and(|path| path.starts_with(&dir))
+    };
+    if let Some(include) = imports.include_paths.iter().find(|dir| under(dir)) {
+        return format!(
+            "this run found it through `--include-path {}`, which the closure does not record \
+             (give it as a remapping relative to the base path)",
+            include.display()
+        );
+    }
+    "this run bound it through an input the closure does not record (the current directory, a \
+     symbolic link, or the file system's case folding)"
+        .to_string()
 }
