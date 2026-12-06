@@ -1,4 +1,5 @@
 //! What each SSA term at every loop head denotes (solar-verify's `--emit-loop-heads`).
+//! [`v2_3`] reads the shape of versions 2.0 to 2.3, which name no closure.
 
 use crate::{Int, Sha256, interface::Span};
 use serde::{Deserialize, Serialize};
@@ -116,4 +117,32 @@ pub struct LoopHeads {
     pub functions: Vec<FunctionHeads>,
     /// The digest of the solar-verify binary that wrote it, when it knows it.
     pub exporter_sha256: Option<Sha256>,
+    /// The import closure it read, when it read one; `null` for one file.
+    pub closure: Option<crate::spec::SpecClosure>,
+}
+
+/// The `loop_heads` shape of versions 2.0 to 2.3, which names no closure, and its reading as
+/// the current one: the heads of one file.
+pub mod v2_3 {
+    use super::{FunctionHeads, HeadOptions};
+    use crate::Sha256;
+    use serde::{Deserialize, Serialize};
+
+    /// `LoopHeads` at 2.3: without `closure`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct LoopHeads {
+        pub source: crate::manifest::SourceFile,
+        pub compiler: String,
+        pub options: HeadOptions,
+        pub functions: Vec<FunctionHeads>,
+        pub exporter_sha256: Option<Sha256>,
+    }
+
+    /// The heads as the current version states them, without a closure.
+    pub fn upgrade(old: LoopHeads) -> super::LoopHeads {
+        let LoopHeads { source, compiler, options, functions, exporter_sha256 } = old;
+        super::LoopHeads { source, compiler, options, functions, exporter_sha256, closure: None }
+    }
 }

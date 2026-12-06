@@ -188,12 +188,13 @@ requires nor verifies the compiler's recorded build provenance, so it cannot sho
 was built from a clean tree, and no record it writes counts as a result on this page. The Rust
 driver (`crates/certify`) is to replace it as the record writer. Regeneration through it is pending: it
 calls the checker's `modules` command, which the pinned checker at solidity-lean `0751c3cc` does not
-expose yet. The Rust driver writes schema 2.3 and reads 2.0 to 2.3, refusing an earlier
-document 2.3 cannot state; 2.2 added each lake package's content digest to the pins, and 2.3 the
+expose yet. The Rust driver writes schema 2.4 and reads 2.0 to 2.4, refusing an earlier
+document 2.4 cannot state; 2.2 added each lake package's content digest to the pins, 2.3 the
 source closure's digest, each source loop's parent and exits, and the loop that a loop's leaves or
-candidate invariant are about. The checker at `0751c3cc` reads exactly 2.1 and the checker at the
-generic driver's pin (`46492dc3e`) reads requests at 2.4 to 2.7 only, so neither reads the Rust
-driver's requests until its schema reaches 2.4. `scripts/certify` stops with an error when a
+candidate invariant are about, and 2.4 solc's closure units, the spec export's closure, `mod` in
+the tree words, the source differential and the non-vacuity companions. The checker at
+`0751c3cc` reads exactly 2.1; the checker at the generic driver's pin (`46492dc3e`) reads 2.4
+to 2.7, and the Rust driver stays on `0751c3cc` until it moves to that pin. `scripts/certify` stops with an error when a
 step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
 `CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the

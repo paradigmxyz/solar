@@ -4,7 +4,8 @@
 //!
 //! A [`ContractExport`]'s `bundle` is the Lean module's `def C : Bundle` exactly; what the
 //! module states in its own constants (`C_ghostSets`, `C_ctor`, `C_ctorGhostSets`...) is in
-//! the export's other fields. [`v2_0`] reads the shape of version 2.0.
+//! the export's other fields. [`v2_0`] reads the shape of version 2.0, and [`v2_3`] that of
+//! versions 2.1 to 2.3, which name no closure.
 
 use crate::{Int, Sha256};
 use serde::{Deserialize, Serialize};
@@ -319,6 +320,70 @@ pub struct SpecExport {
     pub contracts: Vec<ContractExport>,
     /// What the export trusts, in words.
     pub trusted: Vec<String>,
+    /// The import closure the export read, when it read one; `null` for an export of one file.
+    pub closure: Option<SpecClosure>,
+}
+
+/// The files an export read and the remappings it resolved imports with, with the stage
+/// manifest's encoding (its `sources`, `remappings` and `source_closure_sha256`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpecClosure {
+    /// Every file it read, with its SHA-256.
+    pub sources: Vec<crate::manifest::SourceFile>,
+    /// The remappings, in order.
+    pub remappings: Vec<crate::manifest::Remapping>,
+    /// [`crate::manifest::closure_sha256`] of `sources` and `remappings`.
+    pub source_closure_sha256: Sha256,
+}
+
+impl SpecClosure {
+    /// Checks what the closure states, and returns every way it does not hold: a path listed
+    /// twice, and a digest other than [`crate::manifest::closure_sha256`] of its sources and
+    /// remappings.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        let mut paths = std::collections::BTreeSet::new();
+        for s in &self.sources {
+            if !paths.insert(s.path.as_str()) {
+                errors.push(format!("source {} is listed twice", s.path));
+            }
+        }
+        // NOTE: a path listed twice has no digest, and is refused above already.
+        if let Ok(digest) = crate::manifest::closure_sha256(&self.sources, &self.remappings)
+            && digest != self.source_closure_sha256
+        {
+            errors.push(format!(
+                "source_closure_sha256 {} is not {digest}, the digest of its sources and remappings",
+                self.source_closure_sha256
+            ));
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
+    }
+}
+
+/// The `spec_export` shape of versions 2.1 to 2.3, which names no closure, and its reading as
+/// the current one: an export of one file.
+pub mod v2_3 {
+    use super::{ContractExport, SpecManifest};
+    use serde::{Deserialize, Serialize};
+
+    /// `SpecExport` at 2.3: without `closure`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct SpecExport {
+        pub manifest: SpecManifest,
+        pub contracts: Vec<ContractExport>,
+        pub trusted: Vec<String>,
+    }
+
+    /// The export as the current version states it, without a closure.
+    pub fn upgrade(old: SpecExport) -> super::SpecExport {
+        let SpecExport { manifest, contracts, trusted } = old;
+        super::SpecExport { manifest, contracts, trusted, closure: None }
+    }
 }
 
 /// The `spec_export` shape of version 2.0, and its reading as the current one.
@@ -388,7 +453,7 @@ pub mod v2_0 {
     pub fn upgrade(export: SpecExport) -> Result<super::SpecExport, String> {
         let SpecExport { manifest, contracts, trusted } = export;
         let contracts = contracts.into_iter().map(contract).collect::<Result<_, _>>()?;
-        Ok(super::SpecExport { manifest, contracts, trusted })
+        Ok(super::SpecExport { manifest, contracts, trusted, closure: None })
     }
 
     fn contract(c: ContractExport) -> Result<super::ContractExport, String> {

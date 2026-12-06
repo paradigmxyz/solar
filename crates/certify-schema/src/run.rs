@@ -200,12 +200,14 @@ pub struct RunManifest {
     pub receipts: BTreeMap<String, Sha256>,
 }
 
-/// The 2.0 and 2.1 shape of a [`Record`], which has no `source_closure_sha256`.
+/// The 2.0 to 2.2 shape of a [`Record`], which has no `source_closure_sha256` and whose replay
+/// names no companion.
 pub mod v2_1 {
-    use super::{BTreeMap, ReplayReceipt, Sha256, Status};
+    use super::{BTreeMap, Sha256, Status};
+    use crate::lean::v2_3::{ReplayReceipt, upgrade_receipt};
     use serde::Deserialize;
 
-    /// A [`super::Record`] as 2.0 and 2.1 wrote it.
+    /// A [`super::Record`] as 2.0 to 2.2 wrote it.
     #[derive(Clone, Debug, PartialEq, Deserialize)]
     #[serde(deny_unknown_fields)]
     #[allow(missing_docs)]
@@ -224,7 +226,8 @@ pub mod v2_1 {
         pub rest: BTreeMap<String, serde_json::Value>,
     }
 
-    /// The record as the current version states it: a run without a frozen closure.
+    /// The record as the current version states it: a run without a frozen closure, whose
+    /// replay covered the theorem alone.
     pub fn upgrade(r: Record) -> super::Record {
         super::Record {
             name: r.name,
@@ -232,11 +235,108 @@ pub mod v2_1 {
             status: r.status,
             statuses: r.statuses,
             end_to_end_statement: r.end_to_end_statement,
-            replay: r.replay,
+            replay: r.replay.map(upgrade_receipt),
             stage_manifest_sha256: r.stage_manifest_sha256,
             source_closure_sha256: None,
             caveats: r.caveats,
             rest: r.rest,
+        }
+    }
+}
+
+/// The 2.0 to 2.3 shape of a [`RunManifest`], and the 2.3 shape of a [`Record`]: their replay
+/// names no companion.
+pub mod v2_3 {
+    use super::{Admission, BTreeMap, Code, Hashes, Sha256, Status, Verdict};
+    use crate::lean::v2_3::{ReplayReceipt, upgrade_receipt};
+    use serde::Deserialize;
+
+    /// A [`super::Record`] as 2.3 wrote it.
+    #[derive(Clone, Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct Record {
+        pub name: String,
+        pub contract: String,
+        pub status: Status,
+        #[serde(deserialize_with = "crate::strict::value_map")]
+        pub statuses: BTreeMap<String, serde_json::Value>,
+        #[serde(deserialize_with = "crate::strict::map")]
+        pub end_to_end_statement: BTreeMap<String, Option<String>>,
+        pub replay: Option<ReplayReceipt>,
+        pub stage_manifest_sha256: Option<Sha256>,
+        pub source_closure_sha256: Option<Sha256>,
+        pub caveats: Vec<String>,
+        #[serde(deserialize_with = "crate::strict::value_map")]
+        pub rest: BTreeMap<String, serde_json::Value>,
+    }
+
+    /// A [`super::RunManifest`] as 2.0 to 2.3 wrote it.
+    #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct RunManifest {
+        pub code: Code,
+        pub command: Vec<String>,
+        #[serde(deserialize_with = "crate::strict::map")]
+        pub env: BTreeMap<String, String>,
+        pub options: Vec<String>,
+        pub source: String,
+        pub verdict: Verdict,
+        pub record_sha256: Sha256,
+        pub hashes: Hashes,
+        pub replay: Option<ReplayReceipt>,
+        pub negatives: Vec<String>,
+        pub admission: Vec<Admission>,
+        #[serde(deserialize_with = "crate::strict::map")]
+        pub receipts: BTreeMap<String, Sha256>,
+    }
+
+    /// The record as the current version states it: its replay covered the theorem alone.
+    pub fn upgrade_record(r: Record) -> super::Record {
+        super::Record {
+            name: r.name,
+            contract: r.contract,
+            status: r.status,
+            statuses: r.statuses,
+            end_to_end_statement: r.end_to_end_statement,
+            replay: r.replay.map(upgrade_receipt),
+            stage_manifest_sha256: r.stage_manifest_sha256,
+            source_closure_sha256: r.source_closure_sha256,
+            caveats: r.caveats,
+            rest: r.rest,
+        }
+    }
+
+    /// The manifest as the current version states it: its replay covered the theorem alone.
+    pub fn upgrade_manifest(m: RunManifest) -> super::RunManifest {
+        let RunManifest {
+            code,
+            command,
+            env,
+            options,
+            source,
+            verdict,
+            record_sha256,
+            hashes,
+            replay,
+            negatives,
+            admission,
+            receipts,
+        } = m;
+        super::RunManifest {
+            code,
+            command,
+            env,
+            options,
+            source,
+            verdict,
+            record_sha256,
+            hashes,
+            replay: replay.map(upgrade_receipt),
+            negatives,
+            admission,
+            receipts,
         }
     }
 }

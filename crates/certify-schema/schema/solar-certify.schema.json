@@ -268,6 +268,9 @@
         }
       ]
     },
+    "Ast": {
+      "description": "solc's compact AST of one source unit, as solc wrote it: opaque to this crate and to the\ndriver, which carry it to Lean's source front end and never read into it. Its objects are read\nrefusing a key twice, at any depth."
+    },
     "BackendModule": {
       "additionalProperties": false,
       "description": "A backend proof module the run composes with: its name, file and digest.",
@@ -372,7 +375,8 @@
         "xor",
         "shl",
         "shr",
-        "byte"
+        "byte",
+        "mod"
       ],
       "type": "string"
     },
@@ -759,6 +763,33 @@
       ],
       "type": "object"
     },
+    "CallDoc": {
+      "additionalProperties": false,
+      "description": "A call as the report shows it: hex call data and value, storage as `slot:value` hex.",
+      "properties": {
+        "calldata": {
+          "description": "The call data, `0x` and hex.",
+          "type": "string"
+        },
+        "storage": {
+          "description": "The storage before the call, `slot:value` hex.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "value": {
+          "description": "The value, hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "calldata",
+        "storage",
+        "value"
+      ],
+      "type": "object"
+    },
     "CallKind": {
       "description": "`SolarTV.CallKind`.",
       "oneOf": [
@@ -1064,6 +1095,67 @@
       ],
       "type": "object"
     },
+    "Closure": {
+      "additionalProperties": false,
+      "description": "`closure.json`: the entry, every file of the closure with its SHA-256, the remappings the\ncompile resolves imports with, and the closure's digest.",
+      "properties": {
+        "entry": {
+          "description": "The source solar compiles, relative to the closure's directory.",
+          "type": "string"
+        },
+        "remappings": {
+          "description": "The remappings, in the order solar is given them.",
+          "items": {
+            "$ref": "#/$defs/Remapping"
+          },
+          "type": "array"
+        },
+        "source_closure_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "[`manifest::closure_sha256`] of `sources` and `remappings`."
+        },
+        "sources": {
+          "description": "Every file of the closure, relative to the closure's directory, with its SHA-256, sorted\nby path.",
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entry",
+        "remappings",
+        "source_closure_sha256",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "ClosureUnit": {
+      "additionalProperties": false,
+      "description": "One unit of solc's output for a closure.",
+      "properties": {
+        "ast": {
+          "$ref": "#/$defs/Ast",
+          "description": "Its compact AST."
+        },
+        "path": {
+          "description": "Its path, as the listing names it.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "The source id solc gave it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ast",
+        "path",
+        "source_id"
+      ],
+      "type": "object"
+    },
     "Cmp": {
       "description": "The comparison that ends a counted loop, as `counter OP limit`.",
       "enum": [
@@ -1140,6 +1232,26 @@
         "version"
       ],
       "type": "object"
+    },
+    "ConstructStatus": {
+      "description": "What SolidCore's construction (with no arguments) did.",
+      "oneOf": [
+        {
+          "const": "returned",
+          "description": "It returned.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It failed.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "It did not run.",
+          "type": "string"
+        }
+      ]
     },
     "Constructor": {
       "additionalProperties": false,
@@ -1652,6 +1764,95 @@
       ],
       "type": "object"
     },
+    "DeployRun": {
+      "additionalProperties": false,
+      "description": "One deployment on both EVM legs.",
+      "properties": {
+        "args": {
+          "description": "The constructor's arguments as the deployment ABI-encodes them, `0x` and lowercase hex of\nwhole bytes: `\"0x\"` for a constructor without arguments.",
+          "type": "string"
+        },
+        "divergences": {
+          "description": "How the legs differ.",
+          "items": {
+            "$ref": "#/$defs/DivergenceKind"
+          },
+          "type": "array"
+        },
+        "solar": {
+          "$ref": "#/$defs/Deployed",
+          "description": "What solar's creation code left."
+        },
+        "solc": {
+          "$ref": "#/$defs/Deployed",
+          "description": "What solc's creation code left."
+        }
+      },
+      "required": [
+        "args",
+        "divergences",
+        "solar",
+        "solc"
+      ],
+      "type": "object"
+    },
+    "Deployed": {
+      "anyOf": [
+        {
+          "description": "The storage after construction.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/Reverted",
+          "description": "The constructor reverted."
+        }
+      ],
+      "description": "A deployment's storage as `slot:value` hex, or `\"reverted\"`."
+    },
+    "Deployment": {
+      "additionalProperties": false,
+      "description": "The deployments: SolidCore's construction and each deployment on both EVM legs.",
+      "properties": {
+        "divergences": {
+          "description": "How the deployments differ.",
+          "items": {
+            "$ref": "#/$defs/DivergenceKind"
+          },
+          "type": "array"
+        },
+        "runs": {
+          "description": "Each deployment on both EVM legs.",
+          "items": {
+            "$ref": "#/$defs/DeployRun"
+          },
+          "type": "array"
+        },
+        "solidcore": {
+          "description": "The storage SolidCore's construction left, `slot:value` hex, when it returned.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "solidcore_status": {
+          "$ref": "#/$defs/ConstructStatus",
+          "description": "What SolidCore's construction did."
+        }
+      },
+      "required": [
+        "divergences",
+        "runs",
+        "solidcore",
+        "solidcore_status"
+      ],
+      "type": "object"
+    },
     "DigestChain": {
       "additionalProperties": false,
       "description": "What binds a job's export together: compiler, source, options, stages and runtime.",
@@ -1731,6 +1932,90 @@
         "stages"
       ],
       "type": "object"
+    },
+    "Divergence": {
+      "additionalProperties": false,
+      "description": "One call on which the legs differ, with each leg's observable rendered on one line.",
+      "properties": {
+        "call": {
+          "$ref": "#/$defs/CallDoc",
+          "description": "The call."
+        },
+        "function": {
+          "description": "The function it calls.",
+          "type": "string"
+        },
+        "index": {
+          "description": "The call's index among the generated calls.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kinds": {
+          "description": "How the legs differ.",
+          "items": {
+            "$ref": "#/$defs/DivergenceKind"
+          },
+          "type": "array"
+        },
+        "solar": {
+          "description": "What solar's runtime bytecode observed.",
+          "type": "string"
+        },
+        "solc": {
+          "description": "What solc's bytecode observed.",
+          "type": "string"
+        },
+        "solidcore": {
+          "description": "What SolidCore's semantics of the source observed.",
+          "type": "string"
+        },
+        "solidcore_runtime": {
+          "description": "What SolidCore's semantics of the runtime observed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "call",
+        "function",
+        "index",
+        "kinds",
+        "solar",
+        "solc",
+        "solidcore",
+        "solidcore_runtime"
+      ],
+      "type": "object"
+    },
+    "DivergenceKind": {
+      "description": "How two legs differ on one call.",
+      "oneOf": [
+        {
+          "const": "solc-vs-solidcore",
+          "description": "solc's bytecode and SolidCore's semantics differ.",
+          "type": "string"
+        },
+        {
+          "const": "solar-vs-solidcore",
+          "description": "solar's runtime bytecode and SolidCore's semantics differ.",
+          "type": "string"
+        },
+        {
+          "const": "solc-vs-solar",
+          "description": "solc's and solar's bytecode differ.",
+          "type": "string"
+        },
+        {
+          "const": "solidcore-no-result",
+          "description": "SolidCore's semantics gave no result.",
+          "type": "string"
+        },
+        {
+          "const": "solidcore-runtime-vs-solidcore",
+          "description": "SolidCore's semantics of the runtime and of the source differ.",
+          "type": "string"
+        }
+      ]
     },
     "DocumentRef": {
       "additionalProperties": false,
@@ -2730,6 +3015,42 @@
         "selector",
         "signature",
         "span"
+      ],
+      "type": "object"
+    },
+    "FunctionDoc": {
+      "additionalProperties": false,
+      "description": "One external function's coverage.",
+      "properties": {
+        "calls": {
+          "description": "The calls generated for it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compared": {
+          "description": "The calls compared on every leg.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signature": {
+          "description": "Its signature.",
+          "type": "string"
+        },
+        "uncovered": {
+          "description": "Why the generator builds no calls of it, if it builds none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "calls",
+        "compared",
+        "signature",
+        "uncovered"
       ],
       "type": "object"
     },
@@ -4050,6 +4371,11 @@
           "const": "spec_application",
           "description": "Specifications applied to a pinned source tree ([`spec_apply::SpecApplication`]).",
           "type": "string"
+        },
+        {
+          "const": "source_differential",
+          "description": "The differential harness's report of one contract\n([`differential::SourceDifferential`]).",
+          "type": "string"
         }
       ]
     },
@@ -4072,6 +4398,50 @@
       "required": [
         "facts",
         "out"
+      ],
+      "type": "object"
+    },
+    "LeanDoc": {
+      "additionalProperties": false,
+      "description": "The Lean leg's resources.",
+      "properties": {
+        "log": {
+          "description": "Lean's log text: the lines it printed (at most 12, without its per-call result lines and\nits resident-memory line), not the name of a file.",
+          "type": "string"
+        },
+        "memory_cap_mb": {
+          "description": "Its memory cap, in MB.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peak_rss_kb": {
+          "description": "Its peak resident memory, in KB, when measured.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "secs": {
+          "description": "Its wall time, in seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "timeout_secs": {
+          "description": "Its time limit, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "log",
+        "memory_cap_mb",
+        "peak_rss_kb",
+        "secs",
+        "timeout_secs"
       ],
       "type": "object"
     },
@@ -4138,6 +4508,13 @@
       "additionalProperties": false,
       "description": "What Lean checked of one generated module (the `#certify` command's report).",
       "properties": {
+        "capabilities": {
+          "description": "What the tool checks beyond the theorems' own statements ([`NONVACUITY`]: each headline\ntheorem's companion), each once; an open list, carried as written, empty when none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "module": {
           "description": "The module.",
           "type": "string"
@@ -4160,6 +4537,7 @@
         }
       },
       "required": [
+        "capabilities",
         "module",
         "probes",
         "theorems",
@@ -4349,6 +4727,17 @@
       "additionalProperties": false,
       "description": "What each SSA term at every loop head denotes.",
       "properties": {
+        "closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecClosure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The import closure it read, when it read one; `null` for one file."
+        },
         "compiler": {
           "description": "The compiler version the manifest's storage layout is from.",
           "type": "string"
@@ -4381,6 +4770,7 @@
         }
       },
       "required": [
+        "closure",
         "compiler",
         "exporter_sha256",
         "functions",
@@ -5156,6 +5546,21 @@
       ],
       "type": "object"
     },
+    "Pipeline": {
+      "description": "Which pipeline compiled the solc leg.",
+      "oneOf": [
+        {
+          "const": "legacy",
+          "description": "The legacy code generator.",
+          "type": "string"
+        },
+        {
+          "const": "via-ir",
+          "description": "The IR pipeline (`--via-ir`).",
+          "type": "string"
+        }
+      ]
+    },
     "Place": {
       "description": "`Place`.",
       "oneOf": [
@@ -5617,6 +6022,13 @@
           "$ref": "#/$defs/Sha256",
           "description": "The SHA-256 of the closure's plan."
         },
+        "companion": {
+          "description": "The full name of `theorem`'s non-vacuity companion when the replay covered it together\nwith `theorem`, or `null` when it covered `theorem` alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "constants": {
           "description": "Every constant and its kind.",
           "items": {
@@ -5664,6 +6076,17 @@
           "description": "The statement it must have.",
           "type": "string"
         },
+        "statement_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The SHA-256 of the canonical printing of `statement`'s value, as Lean's statement dump\nprints it: what binds the replay to the statement the run checked. Always written, and\nrequired at the current version, whose reader refuses `null`; only a receipt read from a\nversion before it, which bound no digest, holds `null`."
+        },
         "theorem": {
           "description": "The theorem.",
           "type": "string"
@@ -5709,12 +6132,14 @@
         "checker",
         "closure",
         "closure_sha256",
+        "companion",
         "constants",
         "kinds",
         "replayed_count",
         "shards",
         "sorry_present",
         "statement",
+        "statement_sha256",
         "theorem",
         "theorem_proofs",
         "toolchain",
@@ -5764,6 +6189,158 @@
         "shard"
       ],
       "type": "object"
+    },
+    "Report": {
+      "additionalProperties": false,
+      "description": "A check that ran its legs.",
+      "properties": {
+        "calls": {
+          "description": "The calls generated.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compared": {
+          "description": "The calls compared on every leg.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "contract": {
+          "description": "The contract.",
+          "type": "string"
+        },
+        "deployment": {
+          "$ref": "#/$defs/Deployment",
+          "description": "The deployments."
+        },
+        "divergences": {
+          "description": "The calls on which the legs differ.",
+          "items": {
+            "$ref": "#/$defs/Divergence"
+          },
+          "type": "array"
+        },
+        "fuel": {
+          "description": "SolidCore's fuel.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "functions": {
+          "description": "Each external function's coverage.",
+          "items": {
+            "$ref": "#/$defs/FunctionDoc"
+          },
+          "type": "array"
+        },
+        "incomplete_functions": {
+          "description": "The functions not compared on every call generated for them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lean": {
+          "$ref": "#/$defs/LeanDoc",
+          "description": "The Lean leg's resources."
+        },
+        "seed": {
+          "description": "The seed of the call generator.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_resource_limit": {
+          "description": "The calls left uncompared because solar's runtime bytes stopped on a resource limit (solc's\nare counted in `skipped_solc_resource_limit` and `solc_resource_limited`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_solc_resource_limit": {
+          "description": "Calls left uncounted because solc's bytecode stopped on a resource limit while the other\nlegs agreed: no completed solc result, so no agreement.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "solar_deployed_runtime_matches": {
+          "description": "Whether solar's deployment left that runtime.",
+          "type": "boolean"
+        },
+        "solar_runtime_overridden": {
+          "description": "Whether that runtime was given, rather than compiled by the harness.",
+          "type": "boolean"
+        },
+        "solar_runtime_sha256": {
+          "description": "The SHA-256 of the runtime bytecode the solar leg ran.",
+          "type": "string"
+        },
+        "solc_pipeline": {
+          "$ref": "#/$defs/Pipeline",
+          "description": "Its pipeline."
+        },
+        "solc_resource_limited": {
+          "description": "The calls on which solc's bytecode stopped on a resource limit.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "solc_sha256": {
+          "description": "The SHA-256 of the solc that compiled the solc leg.",
+          "type": "string"
+        },
+        "solidcore_source": {
+          "description": "The source SolidCore's leg read.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Its source.",
+          "type": "string"
+        },
+        "source_sha256": {
+          "description": "The source's SHA-256.",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict2",
+          "description": "What the check concluded."
+        }
+      },
+      "required": [
+        "calls",
+        "compared",
+        "contract",
+        "deployment",
+        "divergences",
+        "fuel",
+        "functions",
+        "incomplete_functions",
+        "lean",
+        "seed",
+        "skipped_resource_limit",
+        "skipped_solc_resource_limit",
+        "solar_deployed_runtime_matches",
+        "solar_runtime_overridden",
+        "solar_runtime_sha256",
+        "solc_pipeline",
+        "solc_resource_limited",
+        "solc_sha256",
+        "solidcore_source",
+        "source",
+        "source_sha256",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "Reverted": {
+      "description": "A constructor that reverted.",
+      "oneOf": [
+        {
+          "const": "reverted",
+          "description": "`\"reverted\"`.",
+          "type": "string"
+        }
+      ]
     },
     "Route": {
       "description": "How a loop function is certified.",
@@ -6166,7 +6743,19 @@
       "description": "solc's compact AST of a source, from the pinned solc.",
       "properties": {
         "ast": {
-          "description": "solc's `--ast-compact-json` output for the source, as solc wrote it."
+          "$ref": "#/$defs/Ast",
+          "description": "solc's `--ast-compact-json` output for the source, as solc wrote it: in a closure run,\nthe entry's unit."
+        },
+        "closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SolcClosure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The frozen import closure solc compiled, with every unit's AST; `null` for a run of one\nsource, exactly when the request's `source_closure_sha256` is `null`\n([`SolcAst::check_request`])."
         },
         "solc": {
           "$ref": "#/$defs/SolcPin",
@@ -6174,13 +6763,41 @@
         },
         "source": {
           "$ref": "#/$defs/SourceFile",
-          "description": "The source."
+          "description": "The source: the run's copy of the entry, `closure/ENTRY`, in a closure run."
         }
       },
       "required": [
         "ast",
+        "closure",
         "solc",
         "source"
+      ],
+      "type": "object"
+    },
+    "SolcClosure": {
+      "additionalProperties": false,
+      "description": "The closure a `solc_ast` of a closure run was compiled from.",
+      "properties": {
+        "listing": {
+          "$ref": "#/$defs/Closure",
+          "description": "`closure.json`'s body, verbatim."
+        },
+        "root": {
+          "description": "The directory of the frozen copies, relative to the request (`closure`).",
+          "type": "string"
+        },
+        "units": {
+          "description": "Every unit of solc's output, unfiltered, sorted by source id.",
+          "items": {
+            "$ref": "#/$defs/ClosureUnit"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "listing",
+        "root",
+        "units"
       ],
       "type": "object"
     },
@@ -6202,6 +6819,19 @@
         "version"
       ],
       "type": "object"
+    },
+    "SourceDifferential": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Report",
+          "description": "A check that ran its legs."
+        },
+        {
+          "$ref": "#/$defs/Stopped",
+          "description": "A check that stopped before comparing."
+        }
+      ],
+      "description": "The differential harness's report of one contract."
     },
     "SourceFacts": {
       "additionalProperties": false,
@@ -6452,10 +7082,51 @@
       ],
       "type": "object"
     },
+    "SpecClosure": {
+      "additionalProperties": false,
+      "description": "The files an export read and the remappings it resolved imports with, with the stage\nmanifest's encoding (its `sources`, `remappings` and `source_closure_sha256`).",
+      "properties": {
+        "remappings": {
+          "description": "The remappings, in order.",
+          "items": {
+            "$ref": "#/$defs/Remapping"
+          },
+          "type": "array"
+        },
+        "source_closure_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "[`crate::manifest::closure_sha256`] of `sources` and `remappings`."
+        },
+        "sources": {
+          "description": "Every file it read, with its SHA-256.",
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "remappings",
+        "source_closure_sha256",
+        "sources"
+      ],
+      "type": "object"
+    },
     "SpecExport": {
       "additionalProperties": false,
       "description": "solar-verify's export of a source's specifications (`--emit-spec-json`).",
       "properties": {
+        "closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecClosure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The import closure the export read, when it read one; `null` for an export of one file."
+        },
         "contracts": {
           "description": "Each contract's bundle.",
           "items": {
@@ -6476,6 +7147,7 @@
         }
       },
       "required": [
+        "closure",
         "contracts",
         "manifest",
         "trusted"
@@ -6845,6 +7517,46 @@
           "type": "string"
         }
       ]
+    },
+    "Stopped": {
+      "additionalProperties": false,
+      "description": "A check that stopped before comparing: an error (the harness's exit 2), or the front end\nrefusing the contract (exit 3, with the functions it would have covered).",
+      "properties": {
+        "contract": {
+          "description": "The contract.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Why it stopped.",
+          "type": "string"
+        },
+        "functions": {
+          "description": "The functions it would have covered, when the front end refused the contract.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Its source.",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict2",
+          "description": "What the check concluded."
+        }
+      },
+      "required": [
+        "contract",
+        "error",
+        "functions",
+        "source",
+        "verdict"
+      ],
+      "type": "object"
     },
     "StorageVar": {
       "additionalProperties": false,
@@ -7746,6 +8458,13 @@
             "null"
           ]
         },
+        "companion_of": {
+          "description": "The full name of the headline theorem this result is the non-vacuity companion of\n(`Certified.NAME.Final.final` on `Certified.NAME.Final.satisfiable`), or `null` when it\nis no companion.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "error": {
           "anyOf": [
             {
@@ -7783,6 +8502,7 @@
       "required": [
         "axioms",
         "class",
+        "companion_of",
         "error",
         "name",
         "statement",
@@ -8175,6 +8895,31 @@
       ],
       "type": "object"
     },
+    "Verdict2": {
+      "description": "What a check concluded.",
+      "oneOf": [
+        {
+          "const": "agree",
+          "description": "Every compared call agreed on every leg, and every function was compared.",
+          "type": "string"
+        },
+        {
+          "const": "diverge",
+          "description": "Some call or deployment differs between the legs.",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "The legs agreed where compared, but not everything was compared.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The check failed.",
+          "type": "string"
+        }
+      ]
+    },
     "WExpr": {
       "description": "`WExpr`: a word of the call.",
       "oneOf": [
@@ -8547,7 +9292,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.3. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.4. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8562,7 +9307,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8586,7 +9331,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8610,7 +9355,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8634,7 +9379,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8658,7 +9403,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8682,7 +9427,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8706,7 +9451,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8730,7 +9475,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8754,7 +9499,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8778,7 +9523,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8802,7 +9547,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8826,7 +9571,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8850,7 +9595,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8874,7 +9619,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8898,7 +9643,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8922,7 +9667,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8946,7 +9691,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8970,7 +9715,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -8994,7 +9739,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -9018,7 +9763,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -9042,7 +9787,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -9066,7 +9811,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -9090,7 +9835,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
         }
       },
       "required": [
@@ -9114,7 +9859,31 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.3"
+          "const": "2.4"
+        }
+      },
+      "required": [
+        "body",
+        "kind",
+        "schema",
+        "version"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SourceDifferential"
+        },
+        "kind": {
+          "const": "source_differential"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "const": "2.4"
         }
       },
       "required": [

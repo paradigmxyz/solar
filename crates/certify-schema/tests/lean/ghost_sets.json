@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.0",
+  "version": "2.3",
   "kind": "spec_export",
   "body": {
     "contracts": [
@@ -23,64 +23,7 @@
             "specs": [
               {
                 "ensures": [],
-                "ghostSets": [
-                  [
-                    "calls",
-                    [
-                      [
-                        {
-                          "env": {
-                            "v": "sender"
-                          }
-                        }
-                      ],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [
-                                {
-                                  "env": {
-                                    "v": "sender"
-                                  }
-                                }
-                              ],
-                              "name": "calls"
-                            }
-                          },
-                          "b": {
-                            "lit": {
-                              "v": "1"
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ],
-                  [
-                    "total",
-                    [
-                      [],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [],
-                              "name": "total"
-                            }
-                          },
-                          "b": {
-                            "arg": {
-                              "i": 0
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "Vault.deposit",
                 "params": [
                   {
@@ -127,6 +70,72 @@
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [],
+        "ghost_sets": [
+          [
+            "Vault.deposit",
+            [
+              3065306917,
+              [
+                [
+                  "calls",
+                  [
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "calls"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
         "name": "Vault"
       }
     ],

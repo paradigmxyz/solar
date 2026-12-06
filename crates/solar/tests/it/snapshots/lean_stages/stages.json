@@ -40,7 +40,7 @@
         "pass": "lower-evm-shaped",
         "pass_run": 0,
         "previous": null,
-        "sha256": "7e3073370f124b45937eadfd5f532bfbd327aa2d1222c74ec58229fa2c5dd0c4"
+        "sha256": "c1a1bdc83b7b03ceb8821dbe85f441842c83596c644883238a1b95f27d6e6e78"
       },
       {
         "definition": "sched",
@@ -50,7 +50,7 @@
         "pass": "stack-schedule",
         "pass_run": 0,
         "previous": "Stage0.json",
-        "sha256": "81143f62eae52f64b78550db9168baa82f0b7c8e9845908ba7a37664aaabc028"
+        "sha256": "b6733da71b5826629ba1121a28fb8266fdd4dd42afc04640dff18089f5090ff7"
       },
       {
         "definition": "evm1",
@@ -60,7 +60,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "99ae419d870dca4a53eb0a1758a99f17acd6d05b359517116bb30b8fb2a0829a"
+        "sha256": "8785cdacb922e0019512c6e9481d20a72ea84ac1e50497a25ca34cd4dfe74aea"
       },
       {
         "definition": "evm2",
@@ -70,7 +70,7 @@
         "pass": "share-reverts",
         "pass_run": 0,
         "previous": "Evm1.json",
-        "sha256": "08c7f53c989f11c0f2d95204e590e6bb91cf588cdb724a089fff218d3d402886"
+        "sha256": "a402be6592a022668fde71ac0ddb4a10b3421b75918a9fd0d2cea6842f540b12"
       },
       {
         "definition": "evm3",
@@ -80,7 +80,7 @@
         "pass": "terminal-dedup",
         "pass_run": 0,
         "previous": "Evm2.json",
-        "sha256": "6dc9aa57179e4d9583ad372c38eedfe2c18b21a9c97bf870c8d43d8197be988c"
+        "sha256": "abd10119949d10c697ebc476d8ece9ae5d760a9a4e5d2b4d7a4285bbd027fcf4"
       },
       {
         "definition": "evm4",
@@ -90,11 +90,11 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "94e2d4a89202b897ebfef3aa9ad711f321bcb334c4ecb51b6dfbe5960a19d9f5"
+        "sha256": "88c390df561abab3dd36ae0bf58fa39423131cb5754daf84ed9ffee6a3272486"
       }
     ]
   },
   "kind": "stage_manifest",
   "schema": "solar-certify",
-  "version": "2.3"
+  "version": "2.4"
 }

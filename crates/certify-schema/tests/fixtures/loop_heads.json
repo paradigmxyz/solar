@@ -1,8 +1,28 @@
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "loop_heads",
   "body": {
+    "closure": {
+      "remappings": [
+        {
+          "context": "",
+          "path": "lib/",
+          "prefix": "counter/"
+        }
+      ],
+      "source_closure_sha256": "5d26624872217f11a0df0989efe7ae7deaf0776ae5d15affd8df41a2a999ba8a",
+      "sources": [
+        {
+          "path": "Bump.sol",
+          "sha256": "4242424242424242424242424242424242424242424242424242424242424242"
+        },
+        {
+          "path": "lib/Counter.sol",
+          "sha256": "4343434343434343434343434343434343434343434343434343434343434343"
+        }
+      ]
+    },
     "compiler": "0.8.35",
     "exporter_sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
     "functions": [

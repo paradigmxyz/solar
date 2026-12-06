@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.0",
+  "version": "2.3",
   "kind": "loop_leaves",
   "body": {
     "cases": [
@@ -261,6 +261,7 @@
         }
       }
     ],
+    "loop": 0,
     "nargs": 1,
     "nhw": 2,
     "selector": 3758407082,

@@ -168,7 +168,7 @@ CASES = ("noop", "fresh", "reset")
 
 SCHEMA_ID = "solar-certify"
 # The versions whose stage documents solar's certify-schema decodes as stage::Stage.
-STAGE_VERSIONS = ("2.0", "2.1", "2.2", "2.3")
+STAGE_VERSIONS = ("2.0", "2.1", "2.2", "2.3", "2.4")
 
 
 class PathError(Exception):

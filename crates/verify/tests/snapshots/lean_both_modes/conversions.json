@@ -1,5 +1,6 @@
 {
   "body": {
+    "closure": null,
     "contracts": [
       {
         "bundle": {
@@ -867,5 +868,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.3"
+  "version": "2.4"
 }

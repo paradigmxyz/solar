@@ -169,6 +169,8 @@ pub fn bin_eval(op: BinOp, a: U256, b: U256) -> U256 {
                 U256::ZERO
             }
         }
+        // NOTE: the inference builds no `mod` word; this evaluates one the schema reads.
+        BinOp::Mod => a.checked_rem(b).unwrap_or_default(),
     }
 }
 

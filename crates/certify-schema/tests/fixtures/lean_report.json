@@ -1,8 +1,9 @@
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "lean_report",
   "body": {
+    "capabilities": [],
     "module": "entry_f4f02513.Final",
     "probes": {
       "fresh": {
@@ -17,6 +18,7 @@
           "propext"
         ],
         "class": null,
+        "companion_of": null,
         "error": null,
         "name": "Certified.entry_f4f02513.Final.final",
         "statement": "Certified.entry_f4f02513.Final.Statement",

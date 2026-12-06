@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "solc_ast",
   "body": {
     "ast": {
@@ -8,6 +8,7 @@
       "nodeType": "SourceUnit",
       "nodes": []
     },
+    "closure": null,
     "solc": {
       "sha256": "3535353535353535353535353535353535353535353535353535353535353535",
       "version": "0.8.35"

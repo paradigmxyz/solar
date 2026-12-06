@@ -1,0 +1,15 @@
+{
+  "schema": "solar-certify",
+  "version": "2.4",
+  "kind": "source_differential",
+  "body": {
+    "contract": "Vault",
+    "error": "the front end does not read the contract: an external call",
+    "functions": [
+      "deposit()",
+      "withdraw(uint256)"
+    ],
+    "source": "Vault.sol",
+    "verdict": "incomplete"
+  }
+}

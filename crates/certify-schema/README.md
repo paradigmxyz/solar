@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.3", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.4", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -30,18 +30,19 @@ Every file is an envelope:
 | `schedule` | `solar -Zemit-lean-stages` | driver | where stack scheduling put each MIR block and value |
 | `interface` | `solar -Zemit-certify-facts` | driver, Lean | selectors, signatures, ABI words, events, constructor, immutables, storage layout, linearization, NatSpec |
 | `source_facts` | `solar -Zemit-certify-facts` | driver | loops (nesting, exits, counters, bounds, trip counts), recursion, features outside the subset |
-| `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, and the constructor's spec |
-| `loop_heads` | `solar-verify --emit-loop-heads-doc` | driver | what each SSA term at every loop head denotes |
+| `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, the constructor's spec, and the import closure the export read |
+| `loop_heads` | `solar-verify --emit-loop-heads-doc` | driver | what each SSA term at every loop head denotes, and the import closure it was read from |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
 | `backend_output` | driver | Lean | the backend proof modules a run composes with its stages, with their digests and fork |
 | `spec_application` | driver | driver, reviewers | specifications applied to a pinned source tree: inputs and outputs with digests, every section's single match and the lines added |
 | `loop_leaves` | Lean | driver | a loop function's cut-point leaves, the input of the driver's invariant inference |
 | `loop_candidate` | driver | Lean | a loop function's invariant candidates (untrusted; the kernel re-checks them) |
 | `asm_cert`, `loop_fuel` | driver | Lean | untrusted certificates the kernel re-checks |
-| `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |
+| `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module, with each headline theorem's non-vacuity companion and the tool's capabilities; the kernel replay of a closure, with the digest of the statement it replayed and the companion it covered |
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
 | `certify_request` | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names, the succeeds-if witness, each loop function's route, any-caller, constructor widths and the negative control it is |
-| `solc_ast` | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end |
+| `solc_ast` | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end; in a closure run, the closure's listing and every unit's AST |
+| `source_differential` | driver (the differential harness) | driver, reviewers | the differential harness's report of one contract: solc's bytecode, solar's runtime bytecode and SolidCore's semantics of the source compared call by call |
 | `binding_inventory`, `binding_report` | the stage-pair binding's owner; driver | driver; reviewers | the exact jobs and stage pairs a binding run must check, and the fail-closed report of checking them |
 
 ## The driver and Lean
@@ -92,6 +93,21 @@ exit's span is empty, a parent is not an earlier loop of the same function one l
 that holds it, a loop at depth 0 has a parent or a deeper one none, or exits are out of source
 order or outside their loop. A `loop_leaves` or `loop_candidate` names its loop by its index in
 the contract's `source_facts.loops`; readers that hold both check it with `check_loop`.
+A `solc_ast` is refused when its closure does not hold (`SolcAst::validate`): its listing names
+a path twice, a path that is not plain and relative, an entry it does not list or a digest other
+than `closure_sha256` of its sources and remappings; its root is not a plain relative path; its
+source is not the root's entry with the entry's listed digest; its units are not the listed paths,
+are out of source id order or repeat an id; or its `ast` is not the entry's unit. The driver also
+checks it against its request (`SolcAst::check_request`): a closure exactly when the request's
+`source_closure_sha256` is not null, with that digest. A `spec_export` or `loop_heads` is
+refused when its closure lists a path twice or its digest is not `closure_sha256` of its sources
+and remappings. solc's AST is opaque (`source::Ast`): read refusing a key twice, and never
+indexed. A `source_differential` is a check that ran or one that stopped, each read strictly.
+A `lean_report` is refused when a theorem's `companion_of` names no theorem of the report or one
+that is itself a companion, when a headline theorem has two companions, or when a capability is
+listed twice (`LeanReport::validate`); capabilities are an open list, carried as written.
+A `replay_receipt` is refused when its `statement_sha256`, the digest of the replayed statement's
+printed value, is null; only one of a version before it reads without one.
 
 ## Versioning
 
@@ -136,6 +152,26 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   `source_facts` without loops reads as 2.3 states it; one with loops, and any 2.0, 2.1 or 2.2
   `loop_leaves` or `loop_candidate`, is refused with why (`source::v2_1`, `invariant::v2_1`).
   Every other kind's 2.2 shape is its 2.3 shape, and reads with the same types.
+- **2.4**: `solc_ast` adds `closure`, null for a run of one source, else the root of the run's
+  frozen copies (`closure`), `closure.json`'s listing verbatim and every unit of solc's output
+  (`path`, `source_id`, `ast`) sorted by source id, which the reader validates; `spec_export`
+  and `loop_heads` add `closure`, null for one file, else the files read with their digests, the
+  remappings and `source_closure_sha256` (`spec::SpecClosure`), which the reader validates. A
+  2.0 to 2.3 one of these kinds reads with null (`source::v2_3`, `spec::v2_3`, `loops::v2_3`;
+  2.0's `spec_export` through `spec::v2_0`). The tree words' `BinOp` adds `mod`, appended
+  last: a 2.3 `loop_leaves` or `loop_candidate` that uses it is refused, and one that does not
+  reads as at 2.4. The new kind `source_differential` holds the differential harness's report
+  and reads only at 2.4. `lean_report` adds `capabilities` (an open list, `nonvacuity` when the
+  tool checks each headline theorem's companion) and each theorem's `companion_of`, the full
+  name of the headline theorem it is the non-vacuity companion of, or null, which the reader
+  validates; `replay_receipt`, and the replay a `record` or `run_manifest` holds, add
+  `companion`, the companion the replay covered with the theorem, or null, and
+  `statement_sha256`, the digest of the replayed statement's printed value, which a 2.4
+  `replay_receipt` must not leave null. A 2.0 to 2.3 one of these kinds reads with no
+  capability, null companions and no statement digest (`lean::v2_3`, `run::v2_3`,
+  `run::v2_1`), and a 2.0 to 2.3 `lean_report` whose theorem has a class 2.4 adds
+  (`nonvacuity_missing`, `nonvacuity_failed`) is refused. Every other kind's 2.3 shape is its
+  2.4 shape, and reads with the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

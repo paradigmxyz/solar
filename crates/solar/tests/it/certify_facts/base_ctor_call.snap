@@ -1,7 +1,7 @@
 == B/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -34,7 +34,7 @@
 == B/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "B",
@@ -59,7 +59,7 @@
 == C/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -108,7 +108,7 @@
 == C/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "C",
@@ -120,7 +120,7 @@
 == D/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -173,7 +173,7 @@
 == D/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "D",
@@ -185,7 +185,7 @@
 == E/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -234,7 +234,7 @@
 == E/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "E",
@@ -259,7 +259,7 @@
 == F/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -312,7 +312,7 @@
 == F/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "F",
@@ -337,7 +337,7 @@
 == P/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -382,7 +382,7 @@
 == P/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "P",

@@ -1132,6 +1132,7 @@ pub fn run_prepare(
                     tool: "solar-certify".into(),
                     theorems: Vec::new(),
                     probes: BTreeMap::new(),
+                    capabilities: Vec::new(),
                 };
                 (Status::Rejected, Outcome::Rejected(message), report, None)
             }

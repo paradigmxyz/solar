@@ -1,0 +1,54 @@
+{
+  "schema": "solar-certify",
+  "version": "2.4",
+  "kind": "source_differential",
+  "body": {
+    "calls": 64,
+    "compared": 64,
+    "contract": "Entry",
+    "deployment": {
+      "divergences": [],
+      "runs": [
+        {
+          "args": "0x",
+          "divergences": [],
+          "solar": [],
+          "solc": []
+        }
+      ],
+      "solidcore": [],
+      "solidcore_status": "returned"
+    },
+    "divergences": [],
+    "fuel": 4096,
+    "functions": [
+      {
+        "calls": 64,
+        "compared": 64,
+        "signature": "echo(bool,uint256)",
+        "uncovered": null
+      }
+    ],
+    "incomplete_functions": [],
+    "lean": {
+      "log": "DEPLOY returned st=\nEND",
+      "memory_cap_mb": 6000,
+      "peak_rss_kb": 2048000,
+      "secs": 12.5,
+      "timeout_secs": 600
+    },
+    "seed": 1,
+    "skipped_resource_limit": 0,
+    "skipped_solc_resource_limit": 0,
+    "solar_deployed_runtime_matches": true,
+    "solar_runtime_overridden": true,
+    "solar_runtime_sha256": "b9aaaf38441c3c4a82a8c9e32a0b0fdac4ba95c9808e9d052470afacf2ef7aa9",
+    "solc_pipeline": "legacy",
+    "solc_resource_limited": 0,
+    "solc_sha256": "3535353535353535353535353535353535353535353535353535353535353535",
+    "solidcore_source": "Entry.sol",
+    "source": "Entry.sol",
+    "source_sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1",
+    "verdict": "agree"
+  }
+}

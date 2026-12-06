@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "record",
   "body": {
     "caveats": [],
@@ -30,6 +30,7 @@
       },
       "closure": 36504,
       "closure_sha256": "e38639e2dc8f4dff0718e4b09ae98bb3548ab62bb9f0ef38c5e994c776bd57df",
+      "companion": null,
       "constants": [
         [
           "Nat",
@@ -57,6 +58,7 @@
       ],
       "sorry_present": false,
       "statement": "Certified.entry_f4f02513.Final.Statement",
+      "statement_sha256": "1515151515151515151515151515151515151515151515151515151515151515",
       "theorem": "Certified.entry_f4f02513.Final.final",
       "theorem_proofs": 14825,
       "toolchain": "/opt/lean",

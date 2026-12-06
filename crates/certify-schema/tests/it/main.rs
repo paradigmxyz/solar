@@ -1,12 +1,18 @@
 //! The interchange's schema, versions and examples.
 
+mod binop_mod;
+mod differential;
 mod examples;
 mod loops;
+mod nonvacuity;
+mod solc_closure;
+mod spec_closure;
+mod statement;
 mod strict;
 
 use snapbox::assert_data_eq;
 use solar_certify_schema::{
-    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version, spec::v2_0, stage::Stage,
+    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version, stage::Stage,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -18,6 +24,7 @@ const RELEASED: &[(&str, &str)] = &[
     ("2.1", "8a3304a64f36ac155c93e23a3942f5234daa7e91c6f5c358d3516797b1a88774"),
     ("2.2", "4b8d513015e3a0acf71d398b08a6ff2aa741f3657f00848494d5095e802ac50a"),
     ("2.3", "eaeb1c826cce7fdd3962d4216313f3984a95cae4afc3c1f3a9d540ba52e41cef"),
+    ("2.4", "bf86958cbec8e6ceda0f772114d537362f41de7ef9bb3c4f630fa88151d6cc37"),
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -166,6 +173,12 @@ fn examples_round_trip() {
     check_example("stage_evm", examples::evm_stage());
     check_example("asm_cert_recursive", examples::recursive_asm_cert());
     check_example("verdict_blocked", examples::blocked_verdict());
+    check_example("solc_ast_closure", examples::closure_solc_ast());
+    check_example("spec_export_closure", examples::closure_spec_export());
+    check_example("source_differential_diverge", examples::diverging_differential());
+    check_example("source_differential_stopped", examples::stopped_differential());
+    check_example("lean_report_nonvacuity", examples::nonvacuity_report());
+    check_example("replay_receipt_companion", examples::companion_replay());
 }
 
 /// Entry's runtime digest is the SHA-256 of its runtime bytecode.
@@ -375,57 +388,34 @@ fn binding_report_matches_its_inventory() {
     refuse(&|r| r.jobs[1].leftovers = vec!["gen/Unsupported/Stage0.json".into()]);
 }
 
-/// Documents Lean wrote at version 2.0 with its own `ToJson` on real Lean values (`tests/lean/`):
-/// each reads in Rust, and its body writes back byte for byte, at the current version for the
-/// kinds whose shape the current version kept and with the 2.0 types for `spec_export` and
-/// `loop_leaves`, so the two sides agree on every shape they hold (nested frame calls and ghost
-/// assignments, the while header's exit list). The 2.0 `loop_leaves` names no loop, so it is
-/// refused at its version.
+/// The documents Lean's own writers wrote at 2.3 (`frames`, the while route's header leaves and
+/// a spec export with ghost sets, copied from its golden files) read at their version and write
+/// back at the current one byte for byte, but for the version and the spec export's `closure`,
+/// `null` for an export of one file, which 2.4 adds.
 #[test]
 fn lean_written_documents_round_trip() {
-    let text = String::from_utf8(read("tests/lean/frames.json")).unwrap();
-    let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("frames: {e}"));
-    assert_eq!(doc.version.to_string(), "2.0");
-    let current = text.replacen(r#""version": "2.0""#, &format!(r#""version": "{VERSION}""#), 1);
-    assert_eq!(doc.to_json(), current, "frames does not write back as Lean wrote it");
+    for name in ["frames", "while_header", "ghost_sets"] {
+        let text = String::from_utf8(read(&format!("tests/lean/{name}.json"))).unwrap();
+        let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(doc.version.to_string(), "2.3", "{name}");
+        let mut now =
+            text.replacen(r#""version": "2.3""#, &format!(r#""version": "{VERSION}""#), 1);
+        if doc.document.kind() == Kind::SpecExport {
+            now = now.replacen("\"body\": {\n", "\"body\": {\n    \"closure\": null,\n", 1);
+        }
+        assert_eq!(doc.to_json(), now, "{name} does not write back as Lean wrote it");
+    }
 
     let text = String::from_utf8(read("tests/lean/while_header.json")).unwrap();
-    let e = Envelope::from_json(&text).unwrap_err();
-    assert!(
-        matches!(e, ReadError::Json(_))
-            && e.to_string().contains("a version 2.0 loop_leaves names no loop"),
-        "{e}"
-    );
-    let lean: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let body = serde_json::to_string(&lean["body"]).unwrap();
-    let old: solar_certify_schema::invariant::v2_1::LoopLeaves =
-        solar_certify_schema::strict::from_str(&body).unwrap();
-    let mut again = serde_json::to_value(&old).unwrap();
-    solar_certify_schema::sort_keys(&mut again);
-    assert_eq!(
-        serde_json::to_string_pretty(&again).unwrap(),
-        serde_json::to_string_pretty(&lean["body"]).unwrap(),
-        "while_header does not write back as Lean wrote it"
-    );
-    // Named by the loop it is about, it is a current document.
-    let leaves = old.about(0);
+    let Document::LoopLeaves(leaves) = Envelope::from_json(&text).unwrap().document else {
+        panic!("not loop leaves")
+    };
+    assert_eq!(leaves.r#loop, 0);
     assert_eq!(leaves.header.as_ref().unwrap().exits.len(), 2);
-    let current = Envelope::new(leaves.clone()).to_json();
-    assert_eq!(Envelope::from_json(&current).unwrap().document, leaves.into());
 
-    let text = String::from_utf8(read("tests/lean/ghost_sets.json")).unwrap();
-    let lean: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let body = serde_json::to_string(&lean["body"]).unwrap();
-    let old: v2_0::SpecExport = solar_certify_schema::strict::from_str(&body).unwrap();
-    let mut again = serde_json::to_value(&old).unwrap();
-    solar_certify_schema::sort_keys(&mut again);
-    assert_eq!(
-        serde_json::to_string_pretty(&again).unwrap(),
-        serde_json::to_string_pretty(&lean["body"]).unwrap(),
-        "ghost_sets does not write back as Lean wrote it"
-    );
-    // At 2.1 the function's ghost assignments are its ghost transition beside the bundle; the
+    // The function's ghost assignments are its ghost transition beside the bundle; the
     // constructor spec, which no `ctor_export` holds, stays in the bundle.
+    let text = String::from_utf8(read("tests/lean/ghost_sets.json")).unwrap();
     let Document::SpecExport(doc) = Envelope::from_json(&text).unwrap().document else {
         panic!("not a spec export")
     };
@@ -437,7 +427,6 @@ fn lean_written_documents_round_trip() {
         (name.as_str(), *selector, sets.len()),
         ("Vault.deposit", c.bundle.spec.specs[0].selector, 2)
     );
-    assert_eq!(old.contracts[0].bundle.spec.specs[0].ghost_sets, *sets);
     assert!(c.bundle.spec.ctor.is_some());
 }
 
@@ -527,9 +516,11 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     );
 }
 
-/// Every kind whose shape 2.3 kept (all but `spec_export`, `pins`, `certify_request`, `record` and
-/// the loop kinds `source_facts`, `loop_leaves` and `loop_candidate`, whose earlier versions their
-/// own tests read) reads at 2.0, 2.1 and 2.2 as the same document it is at the current version.
+/// Every kind whose shape 2.4 kept (all but `spec_export`, `pins`, `certify_request`, `record`,
+/// the loop kinds `source_facts`, `loop_leaves` and `loop_candidate`, `solc_ast`, `loop_heads`,
+/// `lean_report`, `replay_receipt` and `run_manifest`, whose earlier versions their own tests
+/// read, and `source_differential`, new at 2.4) reads at 2.0, 2.1, 2.2 and 2.3 as the same
+/// document it is at the current version.
 #[test]
 fn other_kinds_read_at_earlier_versions() {
     let mut examples: Vec<Document> = Kind::ALL.iter().map(|&k| examples::example(k)).collect();
@@ -546,10 +537,17 @@ fn other_kinds_read_at_earlier_versions() {
         Kind::SourceFacts,
         Kind::LoopLeaves,
         Kind::LoopCandidate,
+        Kind::SolcAst,
+        Kind::LoopHeads,
+        Kind::LeanReport,
+        Kind::ReplayReceipt,
+        Kind::RunManifest,
+        // New at its version, with no earlier shape.
+        Kind::SourceDifferential,
     ];
     for document in examples.into_iter().filter(|d| !changed.contains(&d.kind())) {
         let text = Envelope::new(document.clone()).to_json();
-        for version in ["2.0", "2.1", "2.2"] {
+        for version in ["2.0", "2.1", "2.2", "2.3"] {
             let current = format!(r#""version": "{VERSION}""#);
             let old = text.replacen(&current, &format!(r#""version": "{version}""#), 1);
             assert_ne!(old, text);
@@ -603,25 +601,36 @@ fn pins_before_2_2_read_without_packages() {
 
 /// A `certify_request` or `record` written at 2.0, 2.1 or 2.2, which has no
 /// `source_closure_sha256`, reads as a run without a frozen closure; the current shape, which has
-/// one, is refused at those versions, and the old shape at the current one.
+/// one, is refused at those versions, and the old shape at the current one. A record's replay
+/// names no companion and binds no statement digest at those versions
+/// (`replay_receipts_before_2_4_read_without_a_companion` reads it), so both are left out of the
+/// old shapes here.
 #[test]
 fn requests_and_records_before_closures_read_without_one() {
-    use solar_certify_schema::{request::CertifyRequest, run::Record};
+    use solar_certify_schema::{lean::ReplayReceipt, request::CertifyRequest, run::Record};
     let without = |document: Document| -> Document {
         match document {
             Document::CertifyRequest(r) => {
                 CertifyRequest { source_closure_sha256: None, ..r }.into()
             }
-            Document::Record(r) => Record { source_closure_sha256: None, ..r }.into(),
+            Document::Record(r) => Record {
+                source_closure_sha256: None,
+                replay: r.replay.map(|p| ReplayReceipt { statement_sha256: None, ..p }),
+                ..r
+            }
+            .into(),
             other => other,
         }
     };
+    let old_replay =
+        |t: &str| drop_line(&drop_line(t, "\"companion\": null,"), "\"statement_sha256\": null,");
     for kind in [Kind::CertifyRequest, Kind::Record] {
         let document = without(examples::example(kind));
         let text = Envelope::new(document.clone()).to_json();
         let field = "  \"source_closure_sha256\": null,\n";
         assert_eq!(text.matches(field).count(), 1, "{kind}");
-        let old = text.replacen(field, "", 1);
+        let without_closure = text.replacen(field, "", 1);
+        let old = old_replay(&without_closure);
         for version in ["2.0", "2.1", "2.2"] {
             let at = |t: &str| {
                 t.replacen(
@@ -633,12 +642,12 @@ fn requests_and_records_before_closures_read_without_one() {
             let read = Envelope::from_json(&at(&old)).unwrap_or_else(|e| panic!("{kind}: {e}"));
             assert_eq!(read.version.to_string(), version);
             assert_eq!(read.document, document, "{kind} at {version}");
-            let current = Envelope::new(examples::example(kind)).to_json();
+            let current = old_replay(&text);
             let err = Envelope::from_json(&at(&current)).unwrap_err().to_string();
             assert!(err.contains("unknown field `source_closure_sha256`"), "{kind}: {err}");
         }
         if VERSION.to_string() != "2.1" {
-            let err = Envelope::from_json(&old).unwrap_err().to_string();
+            let err = Envelope::from_json(&without_closure).unwrap_err().to_string();
             assert!(err.contains("missing field `source_closure_sha256`"), "{kind}: {err}");
         }
     }
@@ -666,7 +675,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.3","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.4","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"
@@ -680,4 +689,9 @@ fn kinds_are_named_once() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), Kind::ALL.len());
+}
+
+/// `text` without its lines that read `line` once trimmed.
+fn drop_line(text: &str, line: &str) -> String {
+    text.split_inclusive('\n').filter(|l| l.trim() != line).collect()
 }

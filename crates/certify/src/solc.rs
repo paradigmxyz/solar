@@ -285,7 +285,9 @@ pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &S
     SolcAst {
         source: SourceFile { path: path.to_string(), sha256: source_sha256 },
         solc: solc.clone(),
-        ast: compiled.ast.clone(),
+        ast: compiled.ast.clone().into(),
+        // NOTE: the driver compiles one source; a closure run is not ported yet.
+        closure: None,
     }
 }
 
@@ -849,7 +851,7 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         let (c, doc) =
             solc_ast(&solc, &pinned, &fixture("Entry.sol"), "Entry.sol", &out, &store()).unwrap();
         assert!(c.contracts.get("C").is_some());
-        assert_eq!(doc.ast["nodeType"], "SourceUnit");
+        assert_eq!(doc.ast.decode::<serde_json::Value>().unwrap()["nodeType"], "SourceUnit");
         assert_eq!(SolcAst::read(&util::read_to_string(&out).unwrap()).unwrap(), doc);
         let e = solc_ast(&solc, &pinned, &fixture("Imports.sol"), "Imports.sol", &out, &store())
             .unwrap_err();

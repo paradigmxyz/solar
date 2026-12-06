@@ -1,0 +1,113 @@
+//! The replayed statement's digest: a replay receipt's `statement_sha256`, what the reader refuses
+//! of it, and the shapes before it.
+
+use super::examples;
+use serde_json::Value;
+use solar_certify_schema::{
+    Document, Envelope, Kind, ReadError, VERSION, Version, lean::ReplayReceipt, readable_versions,
+};
+
+/// The kinds that hold a replay: the receipt itself, and the record and run manifest.
+const HOLDERS: [Kind; 3] = [Kind::ReplayReceipt, Kind::Record, Kind::RunManifest];
+
+/// `document` with its replay binding no statement digest, as a receipt of a version before the
+/// digest reads.
+pub(crate) fn without_statement_digest(document: Document) -> Document {
+    let clear = |r: ReplayReceipt| ReplayReceipt { statement_sha256: None, ..r };
+    match document {
+        Document::ReplayReceipt(r) => clear(r).into(),
+        Document::Record(mut r) => {
+            r.replay = r.replay.map(clear);
+            r.into()
+        }
+        Document::RunManifest(mut m) => {
+            m.replay = m.replay.map(clear);
+            m.into()
+        }
+        other => other,
+    }
+}
+
+/// The replay a document of `kind` holds: the body of a `replay_receipt`, else its `replay`.
+fn replay_of(kind: Kind, body: &mut Value) -> &mut Value {
+    if kind == Kind::ReplayReceipt { body } else { &mut body["replay"] }
+}
+
+/// `kind`'s example written at `version`, its replay edited by `edit` as a JSON value.
+fn written_at(kind: Kind, version: Version, edit: &dyn Fn(&mut Value)) -> String {
+    let mut v: Value =
+        serde_json::from_str(&Envelope::new(examples::example(kind)).to_json()).unwrap();
+    edit(replay_of(kind, &mut v["body"]));
+    v["version"] = version.to_string().into();
+    v.to_string()
+}
+
+fn remove(object: &mut Value, key: &str) {
+    assert!(object.as_object_mut().unwrap().remove(key).is_some(), "no {key}");
+}
+
+/// The examples bind the statement's digest, and read back with it.
+#[test]
+fn replay_examples_bind_the_statement_digest() {
+    for kind in HOLDERS {
+        let text = written_at(kind, VERSION, &|r| assert!(r["statement_sha256"].is_string()));
+        let read = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(read.document, examples::example(kind), "{kind}");
+    }
+}
+
+/// A `replay_receipt` of the current version whose `statement_sha256` is `null` is refused.
+#[test]
+fn replay_receipt_refuses_a_null_statement_digest() {
+    let text = written_at(Kind::ReplayReceipt, VERSION, &|r| r["statement_sha256"] = Value::Null);
+    let err = Envelope::from_json(&text).unwrap_err();
+    assert!(
+        matches!(err, ReadError::Json(_))
+            && err.to_string().contains("a replay_receipt whose statement_sha256 is null"),
+        "{err}"
+    );
+}
+
+/// A replay of the current version without `statement_sha256` is refused, in a receipt and in
+/// the record and run manifest that hold one.
+#[test]
+fn replays_refuse_a_missing_statement_digest() {
+    for kind in HOLDERS {
+        let text = written_at(kind, VERSION, &|r| remove(r, "statement_sha256"));
+        let err = Envelope::from_json(&text).unwrap_err().to_string();
+        assert!(err.contains("missing field `statement_sha256`"), "{kind}: {err}");
+    }
+}
+
+/// A replay of a version before the digest reads without one, and one that writes it is refused
+/// at those versions.
+#[test]
+fn replays_before_the_digest_read_without_one() {
+    for kind in HOLDERS {
+        let earlier: Vec<Version> = readable_versions(kind).filter(|v| *v != VERSION).collect();
+        assert!(!earlier.is_empty(), "{kind}");
+        for version in earlier {
+            // A record before 2.3 also has no source_closure_sha256.
+            let before_closures = kind == Kind::Record && version < "2.3".parse().unwrap();
+            let old = |r: &mut Value| {
+                remove(r, "companion");
+                remove(r, "statement_sha256");
+            };
+            let mut v: Value = serde_json::from_str(&written_at(kind, version, &old)).unwrap();
+            let mut expected = without_statement_digest(examples::example(kind));
+            if before_closures {
+                remove(&mut v["body"], "source_closure_sha256");
+                let Document::Record(r) = &mut expected else { unreachable!() };
+                r.source_closure_sha256 = None;
+            }
+            let read = Envelope::from_json(&v.to_string())
+                .unwrap_or_else(|e| panic!("{kind} at {version}: {e}"));
+            assert_eq!(read.document, expected, "{kind} at {version}");
+
+            let mut with = v.clone();
+            replay_of(kind, &mut with["body"])["statement_sha256"] = Value::Null;
+            let err = Envelope::from_json(&with.to_string()).unwrap_err().to_string();
+            assert!(err.contains("unknown field `statement_sha256`"), "{kind} at {version}: {err}");
+        }
+    }
+}

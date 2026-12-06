@@ -6,12 +6,18 @@
 //! ([`check_loop_ref`]). [`SourceFacts::validate`] checks what one document states of its loops,
 //! and the decoder refuses a `source_facts` it does not hold for. [`v2_1`] reads the shape of
 //! versions 2.0 and 2.1.
+//!
+//! solc's AST of the run's source ([`SolcAst`]) carries, in a closure run, the closure's listing
+//! and every unit's AST; [`SolcAst::validate`] checks what one document states of them, and
+//! [`SolcAst::check_request`] the document against its request. [`v2_3`] reads its shape of
+//! versions 2.0 to 2.3.
 
 use crate::{
     Int,
     interface::{Function, Interface, Span},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The kind of a loop statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -353,18 +359,176 @@ fn show(span: &Span) -> String {
     format!("{}:{}..{}", span.file, span.start, span.end)
 }
 
+/// solc's compact AST of one source unit, as solc wrote it: opaque to this crate and to the
+/// driver, which carry it to Lean's source front end and never read into it. Its objects are read
+/// refusing a key twice, at any depth.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct Ast(#[serde(deserialize_with = "crate::strict::value")] serde_json::Value);
+
+impl Ast {
+    /// The AST as a value of a type that states the part of it a reader needs, such as a unit's
+    /// `absolutePath`.
+    pub fn decode<T: serde::de::DeserializeOwned>(&self) -> serde_json::Result<T> {
+        T::deserialize(&self.0)
+    }
+}
+
+impl From<serde_json::Value> for Ast {
+    fn from(value: serde_json::Value) -> Self {
+        Self(value)
+    }
+}
+
 /// solc's compact AST of a source, from the pinned solc.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SolcAst {
-    /// The source.
+    /// The source: the run's copy of the entry, `closure/ENTRY`, in a closure run.
     pub source: crate::manifest::SourceFile,
     /// The solc that wrote it, as the pins name it.
     pub solc: crate::pins::SolcPin,
-    /// solc's `--ast-compact-json` output for the source, as solc wrote it.
-    #[serde(deserialize_with = "crate::strict::value")]
-    pub ast: serde_json::Value,
+    /// solc's `--ast-compact-json` output for the source, as solc wrote it: in a closure run,
+    /// the entry's unit.
+    pub ast: Ast,
+    /// The frozen import closure solc compiled, with every unit's AST; `null` for a run of one
+    /// source, exactly when the request's `source_closure_sha256` is `null`
+    /// ([`SolcAst::check_request`]).
+    pub closure: Option<SolcClosure>,
+}
+
+/// The closure a `solc_ast` of a closure run was compiled from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SolcClosure {
+    /// The directory of the frozen copies, relative to the request (`closure`).
+    pub root: String,
+    /// `closure.json`'s body, verbatim.
+    pub listing: crate::closure::Closure,
+    /// Every unit of solc's output, unfiltered, sorted by source id.
+    pub units: Vec<ClosureUnit>,
+}
+
+/// One unit of solc's output for a closure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ClosureUnit {
+    /// Its path, as the listing names it.
+    pub path: String,
+    /// The source id solc gave it.
+    pub source_id: u64,
+    /// Its compact AST.
+    pub ast: Ast,
+}
+
+impl SolcAst {
+    /// Checks what the document states of its closure, and returns every way it does not hold:
+    /// the listing's own errors ([`crate::closure::Closure::check_listing`]: plain relative
+    /// paths, none listed twice, the entry listed, the digest of the listed sources and
+    /// remappings), a root that is not a plain relative path, a source other than the root's
+    /// entry with its listed digest, units whose paths are not the listed ones, units out of
+    /// source id order or with an id twice, and an `ast` that is not the entry's unit.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let Some(c) = &self.closure else { return Ok(()) };
+        let mut errors = c.listing.check_listing();
+        if !crate::closure::is_plain(&c.root, false) {
+            errors.push(format!("the root {:?} is not a plain relative path", c.root));
+        }
+        let entry = format!("{}/{}", c.root, c.listing.entry);
+        if self.source.path != entry {
+            errors.push(format!(
+                "the source is {}, not the closure's entry {entry}",
+                self.source.path
+            ));
+        }
+        if let Some(listed) = c.listing.sources.iter().find(|s| s.path == c.listing.entry)
+            && listed.sha256 != self.source.sha256
+        {
+            errors.push(format!(
+                "the source's SHA-256 is {}, not the entry's listed {}",
+                self.source.sha256, listed.sha256
+            ));
+        }
+        let listed: BTreeSet<&str> = c.listing.sources.iter().map(|s| s.path.as_str()).collect();
+        let mut units = BTreeSet::new();
+        for u in &c.units {
+            if !units.insert(u.path.as_str()) {
+                errors.push(format!("unit {} is given twice", u.path));
+            }
+        }
+        for path in units.difference(&listed) {
+            errors.push(format!("unit {path} is not a listed source"));
+        }
+        for path in listed.difference(&units) {
+            errors.push(format!("the listed source {path} has no unit"));
+        }
+        for w in c.units.windows(2) {
+            if w[1].source_id == w[0].source_id {
+                errors.push(format!(
+                    "units {} and {} have the same source id {}",
+                    w[0].path, w[1].path, w[0].source_id
+                ));
+            } else if w[1].source_id < w[0].source_id {
+                errors.push(format!(
+                    "unit {} (source id {}) comes after {} (source id {}): units are sorted by source id",
+                    w[1].path, w[1].source_id, w[0].path, w[0].source_id
+                ));
+            }
+        }
+        if let Some(u) = c.units.iter().find(|u| u.path == c.listing.entry)
+            && u.ast != self.ast
+        {
+            errors.push(format!("the ast is not the unit of the entry {}", c.listing.entry));
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
+    }
+
+    /// Checks the document against the request that names it: it carries a closure exactly when
+    /// the request's `source_closure_sha256` is not `null`, and then its listing's digest is the
+    /// request's.
+    pub fn check_request(&self, request: &crate::request::CertifyRequest) -> Result<(), String> {
+        match (&self.closure, request.source_closure_sha256) {
+            (None, None) => Ok(()),
+            (Some(c), Some(d)) if c.listing.source_closure_sha256 == d => Ok(()),
+            (Some(c), Some(d)) => Err(format!(
+                "the solc_ast's closure digest is {}, not the request's source_closure_sha256 {d}",
+                c.listing.source_closure_sha256
+            )),
+            (Some(c), None) => Err(format!(
+                "the solc_ast carries a closure ({}), and the request's source_closure_sha256 is null",
+                c.listing.source_closure_sha256
+            )),
+            (None, Some(d)) => Err(format!(
+                "the solc_ast carries no closure, and the request's source_closure_sha256 is {d}"
+            )),
+        }
+    }
+}
+
+/// The shape of `solc_ast` at versions 2.0 to 2.3, which carries no closure.
+pub mod v2_3 {
+    use super::Ast;
+    use serde::{Deserialize, Serialize};
+
+    /// `SolcAst` at 2.3: without `closure`.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct SolcAst {
+        pub source: crate::manifest::SourceFile,
+        pub solc: crate::pins::SolcPin,
+        pub ast: Ast,
+    }
+
+    /// The document as the current version states it: a run of one source, without a closure.
+    pub fn upgrade(old: SolcAst) -> super::SolcAst {
+        let SolcAst { source, solc, ast } = old;
+        super::SolcAst { source, solc, ast, closure: None }
+    }
 }
 
 /// The shape of `source_facts` at versions 2.0 and 2.1, which name neither a loop's parent nor its

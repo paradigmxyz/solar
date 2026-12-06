@@ -430,6 +430,9 @@ pub(crate) fn document(
         options,
         functions,
         exporter_sha256: exporter_sha256(),
+        // NOTE: the heads do not report the files they were read from yet, so they name no
+        // closure.
+        closure: None,
     })
 }
 

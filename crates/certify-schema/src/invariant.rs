@@ -38,6 +38,7 @@ pub enum BinOp {
     Shl,
     Shr,
     Byte,
+    Mod,
 }
 
 /// `WExpr`: a word of the call.
@@ -261,7 +262,69 @@ pub struct LoopLeaves {
     pub header: Option<WhileHeader>,
 }
 
+impl WExpr {
+    /// Whether `op` occurs in the word.
+    pub fn uses(&self, op: BinOp) -> bool {
+        match self {
+            Self::Lit { .. } | Self::Arg { .. } | Self::Init { .. } | Self::Caller => false,
+            Self::Un { a, .. } | Self::Sinit { k: a } => a.uses(op),
+            Self::Bin { op: o, a, b } => *o == op || a.uses(op) || b.uses(op),
+            Self::Hash { a, b } => a.uses(op) || b.uses(op),
+            Self::Sel { c, a, b } => c.uses(op) || a.uses(op) || b.uses(op),
+        }
+    }
+}
+
+impl F {
+    /// Whether `op` occurs in one of the formula's words.
+    pub fn uses(&self, op: BinOp) -> bool {
+        match self {
+            Self::Fact { e, .. } => e.uses(op),
+            Self::Le { a, b } | Self::Lt { a, b } | Self::Eq { a, b } => a.uses(op) || b.uses(op),
+            Self::Lin { a, b, c, d } => [a, b, c, d].iter().any(|w| w.uses(op)),
+            Self::Or { f, g } => f.uses(op) || g.uses(op),
+            Self::Not { f } => f.uses(op),
+        }
+    }
+}
+
+impl Invariant {
+    /// Whether `op` occurs in a conjunct or the measure.
+    pub fn uses(&self, op: BinOp) -> bool {
+        self.conjuncts.iter().any(|f| f.uses(op)) || self.measure.uses(op)
+    }
+}
+
+impl Tree {
+    /// Whether `op` occurs in one of the outcomes' words.
+    pub fn uses(&self, op: BinOp) -> bool {
+        match self {
+            Self::Halt { out, writes, .. } => {
+                out.iter().any(|b| matches!(b, OByte::ByteOf { e, .. } if e.uses(op)))
+                    || writes.iter().any(|(k, v)| k.uses(op) || v.uses(op))
+            }
+            Self::Ite { c, t, e } => c.uses(op) || t.uses(op) || e.uses(op),
+        }
+    }
+}
+
+impl Leaf {
+    /// Whether `op` occurs in the leaf's facts or where it goes.
+    pub fn uses(&self, op: BinOp) -> bool {
+        self.facts.iter().any(|f| f.e.uses(op))
+            || match &self.out {
+                Out::Exit { tree } => tree.uses(op),
+                Out::Back { words } => words.iter().any(|w| w.uses(op)),
+            }
+    }
+}
+
 impl LoopCandidate {
+    /// Whether `op` occurs in one of the invariants.
+    pub fn uses(&self, op: BinOp) -> bool {
+        self.source_invariant.as_ref().is_some_and(|i| i.uses(op)) || self.invariant.uses(op)
+    }
+
     /// The loop the candidates are about, in their contract's source facts and interface:
     /// refused when `loop` is not one of its loops, or one outside `function` or its `selector`.
     pub fn check_loop<'a>(
@@ -274,6 +337,18 @@ impl LoopCandidate {
 }
 
 impl LoopLeaves {
+    /// Whether `op` occurs in one of the document's words.
+    pub fn uses(&self, op: BinOp) -> bool {
+        let words = |ws: &[WExpr]| ws.iter().any(|w| w.uses(op));
+        self.cases.iter().flatten().any(|f| f.e.uses(op))
+            || self.entry.iter().chain(&self.iteration).any(|l| l.uses(op))
+            || self.tree.as_ref().is_some_and(|t| t.uses(op))
+            || self
+                .header
+                .as_ref()
+                .is_some_and(|h| words(&h.exits) || words(&h.steps) || words(&h.inits))
+    }
+
     /// The loop whose leaves these are, in their contract's source facts and interface: refused
     /// when `loop` is not one of its loops, one outside `selector`'s function, or one outside
     /// `function` when that is given.

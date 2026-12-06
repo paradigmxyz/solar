@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.0",
+  "version": "2.3",
   "kind": "asm_cert",
   "body": {
     "bytecode_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

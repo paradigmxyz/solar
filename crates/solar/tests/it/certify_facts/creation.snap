@@ -1,7 +1,7 @@
 == Child/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -73,7 +73,7 @@
 == Child/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "Child",
@@ -85,7 +85,7 @@
 == Creations/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -221,7 +221,7 @@
 == Creations/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "Creations",
@@ -294,7 +294,7 @@
 == Made/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -358,7 +358,7 @@
 == Made/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "source_facts",
   "body": {
     "contract": "Made",

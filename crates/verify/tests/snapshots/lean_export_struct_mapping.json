@@ -1,8 +1,6 @@
 {
-  "schema": "solar-certify",
-  "version": "2.3",
-  "kind": "spec_export",
   "body": {
+    "closure": null,
     "contracts": [
       {
         "bundle": {
@@ -430,5 +428,8 @@
       "sourceSha256": "496f6f04134ff6eee6f6b7278bd5a90ca7c992a40247aa26e7caa9e9ac0d886c"
     },
     "trusted": []
-  }
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.4"
 }

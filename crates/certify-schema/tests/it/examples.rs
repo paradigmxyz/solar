@@ -14,12 +14,16 @@ use solar_certify_schema::{
         StageDigest,
     },
     cert::{AsmCert, AsmRoute, Cert, Frames, Limit},
+    differential::{
+        ConstructStatus, DeployRun, Deployed, Deployment, DivergenceKind, FunctionDoc, LeanDoc,
+        Pipeline, Report, Reverted, SourceDifferential, Stopped, Verdict as DiffVerdict,
+    },
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
     loops::{FunctionHeads, HeadOptions, HeadTerm, HeadVar, Loop, LoopHeads, VarKind},
     manifest::{
-        Bytecode, Compiler, Schedule, ScheduledBlock, ScheduledCall, ScheduledFunction, Slot,
-        SourceFile, StageEntry, StageKind, StageManifest,
+        Bytecode, Compiler, Remapping, Schedule, ScheduledBlock, ScheduledCall, ScheduledFunction,
+        Slot, SourceFile, StageEntry, StageKind, StageManifest,
     },
     pins::{BinaryPin, GitPin, PackagePin, Pins, SolcPin, ToolchainPin},
     request::{
@@ -33,7 +37,7 @@ use solar_certify_schema::{
     },
     spec::{
         BinOp, Bundle, ContractExport, ContractSpec, EnvVar, FnFacts, FnSpec, MappingSlots, Place,
-        SpecExport, SpecManifest, Term, Ty,
+        SpecClosure, SpecExport, SpecManifest, Term, Ty,
     },
     stage::{
         Program, Stage,
@@ -121,6 +125,9 @@ fn replay() -> ReplayReceipt {
         unit: "constants".into(),
         theorem: "Certified.entry_f4f02513.Final.final".into(),
         statement: "Certified.entry_f4f02513.Final.Statement".into(),
+        // Illustrative: the digest of the statement's printed value.
+        statement_sha256: Some(illustrative(0x15)),
+        companion: None,
         closure_sha256: digest(ENTRY_CLOSURE_SHA256),
         // Illustrative: the closure's 36504 constants split by kind.
         kinds: [("definition".to_string(), 21679), ("theorem".to_string(), 14825)].into(),
@@ -444,6 +451,8 @@ pub(crate) fn example(kind: Kind) -> Document {
                     ctor_export: None,
                 }],
                 trusted: vec![],
+                // An export of one file names no closure.
+                closure: None,
             }
             .into()
         }
@@ -487,6 +496,8 @@ pub(crate) fn example(kind: Kind) -> Document {
                 failures: vec![],
             }],
             exporter_sha256: Some(illustrative(0xe5)),
+            // Illustrative: Bump.sol and the file it imports.
+            closure: Some(bump_closure()),
         }
         .into(),
         Kind::SourceFacts => SourceFacts {
@@ -649,8 +660,10 @@ pub(crate) fn example(kind: Kind) -> Document {
                 why: None,
                 error: None,
                 class: None,
+                companion_of: None,
             }],
             probes: [("fresh".to_string(), serde_json::json!({ "bytes": 53 }))].into(),
+            capabilities: vec![],
         }
         .into(),
         Kind::ReplayReceipt => replay().into(),
@@ -787,9 +800,12 @@ pub(crate) fn example(kind: Kind) -> Document {
         Kind::SolcAst => solar_certify_schema::source::SolcAst {
             source: entry_source(),
             solc: SolcPin { version: "0.8.35".into(), sha256: illustrative(0x35) },
-            ast: serde_json::json!({ "absolutePath": "Entry.sol", "nodeType": "SourceUnit", "nodes": [] }),
+            ast: entry_ast(),
+            // A run of one source carries no closure.
+            closure: None,
         }
         .into(),
+        Kind::SourceDifferential => SourceDifferential::Ran(Box::new(agreeing_report())).into(),
         Kind::Admission => admission().into(),
         Kind::Verdict => verdict().into(),
         Kind::Record => Record {
@@ -1102,6 +1118,189 @@ pub(crate) fn blocked_verdict() -> Document {
         record: Some("runs/reentrancy/record.json".into()),
         line: "BLOCKED: external call (2x, first function withdraw: a low-level call)".into(),
         exit: 3,
+    }
+    .into()
+}
+
+/// solc's AST of Entry's unit (illustrative: only its root).
+fn entry_ast() -> solar_certify_schema::source::Ast {
+    serde_json::json!({ "absolutePath": "Entry.sol", "nodeType": "SourceUnit", "nodes": [] }).into()
+}
+
+/// The `solc_ast` of a closure run of Entry, which imports nothing: the run's copy of the entry,
+/// `closure.json`'s listing and the one unit (the AST is illustrative).
+pub(crate) fn closure_solc_ast() -> Document {
+    solar_certify_schema::source::SolcAst {
+        source: SourceFile {
+            path: "closure/Entry.sol".into(),
+            sha256: digest(ENTRY_SOURCE_SHA256),
+        },
+        solc: SolcPin { version: "0.8.35".into(), sha256: illustrative(0x35) },
+        ast: entry_ast(),
+        closure: Some(solar_certify_schema::source::SolcClosure {
+            root: "closure".into(),
+            listing: solar_certify_schema::closure::Closure {
+                entry: "Entry.sol".into(),
+                sources: vec![entry_source()],
+                remappings: vec![],
+                source_closure_sha256: entry_closure(),
+            },
+            units: vec![solar_certify_schema::source::ClosureUnit {
+                path: "Entry.sol".into(),
+                source_id: 0,
+                ast: entry_ast(),
+            }],
+        }),
+    }
+    .into()
+}
+
+/// An illustrative closure: Bump.sol and the library it imports through a remapping.
+fn bump_closure() -> SpecClosure {
+    let sources = vec![
+        SourceFile { path: "Bump.sol".into(), sha256: illustrative(0x42) },
+        SourceFile { path: "lib/Counter.sol".into(), sha256: illustrative(0x43) },
+    ];
+    let remappings =
+        vec![Remapping { context: String::new(), prefix: "counter/".into(), path: "lib/".into() }];
+    let source_closure_sha256 =
+        solar_certify_schema::manifest::closure_sha256(&sources, &remappings).unwrap();
+    SpecClosure { sources, remappings, source_closure_sha256 }
+}
+
+/// The `spec_export` example as a closure run of Entry, which imports nothing, exports it: with
+/// the closure it read.
+pub(crate) fn closure_spec_export() -> Document {
+    let Document::SpecExport(export) = example(Kind::SpecExport) else { unreachable!() };
+    let closure = SpecClosure {
+        sources: vec![entry_source()],
+        remappings: vec![],
+        source_closure_sha256: entry_closure(),
+    };
+    SpecExport { closure: Some(closure), ..export }.into()
+}
+
+/// The differential harness's report of Entry: every generated call agrees on every leg
+/// (illustrative counts, seed, solc digest and resources).
+fn agreeing_report() -> Report {
+    Report {
+        contract: "Entry".into(),
+        source: "Entry.sol".into(),
+        source_sha256: ENTRY_SOURCE_SHA256.into(),
+        solidcore_source: "Entry.sol".into(),
+        solc_sha256: illustrative(0x35).to_string(),
+        solc_pipeline: Pipeline::Legacy,
+        solar_runtime_sha256: ENTRY_RUNTIME_SHA256.into(),
+        solar_runtime_overridden: true,
+        solar_deployed_runtime_matches: true,
+        seed: 1,
+        fuel: 4096,
+        calls: 64,
+        compared: 64,
+        skipped_resource_limit: 0,
+        skipped_solc_resource_limit: 0,
+        solc_resource_limited: 0,
+        functions: vec![FunctionDoc {
+            signature: "echo(bool,uint256)".into(),
+            calls: 64,
+            compared: 64,
+            uncovered: None,
+        }],
+        incomplete_functions: vec![],
+        deployment: Deployment {
+            solidcore: Some(vec![]),
+            solidcore_status: ConstructStatus::Returned,
+            runs: vec![DeployRun {
+                args: "0x".into(),
+                solc: Deployed::Storage(vec![]),
+                solar: Deployed::Storage(vec![]),
+                divergences: vec![],
+            }],
+            divergences: vec![],
+        },
+        divergences: vec![],
+        lean: LeanDoc {
+            secs: 12.5,
+            peak_rss_kb: Some(2_048_000),
+            memory_cap_mb: 6000,
+            timeout_secs: 600,
+            log: "DEPLOY returned st=\nEND".into(),
+        },
+        verdict: DiffVerdict::Agree,
+    }
+}
+
+/// A report of a contract whose calls agree but whose deployment diverges: solc's creation code
+/// stores its argument and solar's reverts (illustrative).
+pub(crate) fn diverging_differential() -> Document {
+    let agree = agreeing_report();
+    SourceDifferential::Ran(Box::new(Report {
+        contract: "Counter".into(),
+        source: "Counter.sol".into(),
+        source_sha256: illustrative(0xc0).to_string(),
+        solidcore_source: "Counter.sol".into(),
+        solar_runtime_sha256: illustrative(0xc1).to_string(),
+        solar_deployed_runtime_matches: false,
+        calls: 32,
+        compared: 32,
+        functions: vec![FunctionDoc {
+            signature: "count()".into(),
+            calls: 32,
+            compared: 32,
+            uncovered: None,
+        }],
+        deployment: Deployment {
+            solidcore: Some(vec!["0:7".into()]),
+            solidcore_status: ConstructStatus::Returned,
+            runs: vec![DeployRun {
+                args: format!("0x{:064x}", 7),
+                solc: Deployed::Storage(vec!["0:7".into()]),
+                solar: Deployed::Reverted(Reverted::Reverted),
+                divergences: vec![DivergenceKind::SolcVsSolar],
+            }],
+            divergences: vec![DivergenceKind::SolcVsSolar],
+        },
+        lean: LeanDoc { log: "DEPLOY returned st=0:7\nEND".into(), ..agree.lean.clone() },
+        verdict: DiffVerdict::Diverge,
+        ..agree
+    }))
+    .into()
+}
+
+/// A report of a check the front end stopped: the contract is outside what it reads, with the
+/// functions the check would have covered (illustrative).
+pub(crate) fn stopped_differential() -> Document {
+    SourceDifferential::Stopped(Stopped {
+        contract: "Vault".into(),
+        source: "Vault.sol".into(),
+        verdict: DiffVerdict::Incomplete,
+        error: "the front end does not read the contract: an external call".into(),
+        functions: Some(vec!["deposit()".into(), "withdraw(uint256)".into()]),
+    })
+    .into()
+}
+
+/// `check_final`'s report with the non-vacuity capability: the headline theorem and its
+/// companion (illustrative: the companion's name and statement).
+pub(crate) fn nonvacuity_report() -> Document {
+    let Document::LeanReport(mut report) = example(Kind::LeanReport) else { unreachable!() };
+    let headline = report.theorems[0].clone();
+    report.theorems.push(TheoremResult {
+        name: "Certified.entry_f4f02513.Final.satisfiable".into(),
+        statement: Some("Certified.entry_f4f02513.Final.Satisfiable".into()),
+        companion_of: Some(headline.name),
+        ..headline
+    });
+    report.capabilities = vec![solar_certify_schema::lean::NONVACUITY.into()];
+    report.into()
+}
+
+/// The kernel replay of the headline theorem's closure together with its non-vacuity companion
+/// (illustrative: the companion's name).
+pub(crate) fn companion_replay() -> Document {
+    ReplayReceipt {
+        companion: Some("Certified.entry_f4f02513.Final.satisfiable".into()),
+        ..replay()
     }
     .into()
 }

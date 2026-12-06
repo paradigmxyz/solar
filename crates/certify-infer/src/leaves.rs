@@ -217,6 +217,8 @@ pub fn bin_name(op: BinOp) -> &'static str {
         BinOp::Shl => "shl",
         BinOp::Shr => "shr",
         BinOp::Byte => "byte",
+        // NOTE: the inference builds no `mod` word; this only names one the schema reads.
+        BinOp::Mod => "mod",
     }
 }
 

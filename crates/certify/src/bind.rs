@@ -2989,6 +2989,7 @@ pub mod testing {
                     why: None,
                     error: None,
                     class: None,
+                    companion_of: None,
                 };
             let statement =
                 instantiate(FAKE_STATEMENT, &request.before_definition, &request.after_definition);
@@ -3006,6 +3007,7 @@ pub mod testing {
                     ("package_imports".to_string(), package),
                 ]
                 .into(),
+                capabilities: vec![],
             };
             if (self.edit)(request, &mut report).is_some() {
                 util::write(&request.report, report.write())?;

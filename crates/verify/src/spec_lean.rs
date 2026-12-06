@@ -2832,7 +2832,10 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         .collect();
     assumes.sort();
     trusted.extend(assumes);
-    Ok(Export { doc: S::SpecExport { manifest, contracts, trusted }, lean_only })
+    // NOTE: the export does not report the files it read yet, so it names no closure; the
+    // driver keeps its read-set caveat for a closure run's export until it does.
+    let closure = None;
+    Ok(Export { doc: S::SpecExport { manifest, contracts, trusted, closure }, lean_only })
 }
 
 /// A count as the spec language's `Nat`.

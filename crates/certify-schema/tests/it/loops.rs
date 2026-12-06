@@ -126,9 +126,11 @@ fn refused(edit: &dyn Fn(&mut SourceFacts), why: &str) {
     assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{why}: {e}");
 }
 
-/// Every version before the current one that reads `kind`.
+/// Every version before 2.3, which named loops' parents and exits and the loop of leaves and
+/// candidates, that reads `kind`.
 fn earlier(kind: Kind) -> Vec<Version> {
-    let versions: Vec<Version> = readable_versions(kind).filter(|v| *v != VERSION).collect();
+    let named: Version = "2.3".parse().unwrap();
+    let versions: Vec<Version> = readable_versions(kind).filter(|v| *v < named).collect();
     assert!(!versions.is_empty(), "{kind}");
     versions
 }

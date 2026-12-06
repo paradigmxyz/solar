@@ -1,8 +1,9 @@
 {
   "schema": "solar-certify",
-  "version": "2.3",
+  "version": "2.4",
   "kind": "spec_export",
   "body": {
+    "closure": null,
     "contracts": [
       {
         "bundle": {

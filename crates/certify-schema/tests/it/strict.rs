@@ -40,7 +40,7 @@ fn duplicate_envelope_key() {
         "duplicate key `kind`",
     );
     refused(
-        &edit(&text, r#""version":"2.3""#, r#""version":"2.3","version":"2.3""#),
+        &edit(&text, r#""version":"2.4""#, r#""version":"2.4","version":"2.4""#),
         "duplicate key `version`",
     );
     let body = text.find(r#""body":"#).unwrap();

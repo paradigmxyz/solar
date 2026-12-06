@@ -1,5 +1,6 @@
 {
   "body": {
+    "closure": null,
     "compiler": "0.8.39+commit.00000000.solar.0.0.0",
     "exporter_sha256": null,
     "functions": [
@@ -124,5 +125,5 @@
   },
   "kind": "loop_heads",
   "schema": "solar-certify",
-  "version": "2.3"
+  "version": "2.4"
 }
