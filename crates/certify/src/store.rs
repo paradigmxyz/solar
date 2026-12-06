@@ -9,17 +9,31 @@
 //! on. Changing the original afterwards changes nothing that runs.
 //!
 //! The store's path goes into search paths (`PATH`, `LEAN_PATH`), so it may hold no `:` and no
-//! control character, and its parent may not let another user rename it away.
+//! control character, and no directory above it may let another user rename what it holds: each
+//! belongs to this user or to root and is writable by no one else, or is sticky. The store is
+//! made and removed through descriptors held from its creation, never by its path again, so a
+//! directory renamed above it afterwards cannot point the removal at another tree.
 //!
-//! NOTE: a process of the driver's own user can still make a copy writable again, and an
-//! ancestor of the store's parent that another user may rename is not checked; the store guards
-//! against whoever controls the original, not against the driver's own user or the host's
+//! A symbolic link in a copy must name a path down from its own directory, plain names only, so
+//! resolving it, and every link it reaches, never leaves the copy, not even through a directory
+//! outside it and back.
+//!
+//! NOTE: a process of the driver's own user can still make a copy writable again; the store
+//! guards against whoever controls the original, not against the driver's own user or the host's
 //! administrators.
 
 use crate::{Error, Result, util::HeldExe};
+use nix::{
+    fcntl::OFlag,
+    sys::stat::{FileStat, Mode},
+};
 use std::{
+    ffi::{OsStr, OsString},
     io::Write as _,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::OwnedFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -32,31 +46,43 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct Store(Arc<Root>);
 
-/// The store's directory, a realpath.
+/// The store's directory: its realpath, and descriptors of it and of its parent held from its
+/// creation, through which it is removed.
 #[derive(Debug)]
-struct Root(PathBuf);
+struct Root {
+    path: PathBuf,
+    dir: OwnedFd,
+    parent: OwnedFd,
+    name: OsString,
+}
 
 impl Store {
     /// A store in the new directory `dir`.
     pub fn new(dir: &Path) -> Result<Self> {
         searchable(dir)?;
-        make_dir(dir)?;
-        Self::adopt(dir)
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+            return Err(Error::refused(format!("{} names no new directory", dir.display())));
+        };
+        let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+        let held = Parent::open(parent)?;
+        held.make(name)
+            .map_err(|e| Error::io(format!("making {}", dir.display()), e))
+            .and_then(|made| made)
     }
 
     /// A store in a new directory under `parent`, named `<prefix>.<pid>.<nanos>.<n>`.
     pub fn new_in(parent: &Path, prefix: &str) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         searchable(parent)?;
+        let held = Parent::open(parent)?;
         for _ in 0..64 {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!("{prefix}.{}.{nanos}.{n}", std::process::id()));
-            searchable(&dir)?;
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => return Self::adopt(&dir),
+            let name = format!("{prefix}.{}.{nanos}.{n}", std::process::id());
+            match held.make(OsStr::new(&name)) {
+                Ok(made) => return made,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => {
                     return Err(Error::io(format!("making a store in {}", parent.display()), e));
@@ -66,42 +92,9 @@ impl Store {
         Err(Error::refused(format!("no free store name in {}", parent.display())))
     }
 
-    /// The store at `dir`, just made: a directory, not a link, of this process's user that no
-    /// other user may enter, in a directory no other user may rename it out of.
-    fn adopt(dir: &Path) -> Result<Self> {
-        let root = std::fs::canonicalize(dir)
-            .map_err(|e| Error::io(format!("resolving the store {}", dir.display()), e))?;
-        // From here on, dropping the value removes the directory.
-        let store = Self(Arc::new(Root(root.clone())));
-        searchable(&root)?;
-        let meta = std::fs::symlink_metadata(&root)
-            .map_err(|e| Error::io(format!("reading the store {}", root.display()), e))?;
-        let uid = nix::unistd::geteuid().as_raw();
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-            return Err(Error::refused(format!(
-                "the store {} is not a directory of this user that only it may enter",
-                root.display()
-            )));
-        }
-        if let Some(parent) = root.parent() {
-            let p = std::fs::metadata(parent)
-                .map_err(|e| Error::io(format!("reading {}", parent.display()), e))?;
-            let foreign = p.uid() != uid && p.uid() != 0;
-            let shared = p.mode() & 0o022 != 0 && p.mode() & 0o1000 == 0;
-            if foreign || shared {
-                return Err(Error::refused(format!(
-                    "the store {} is in {}, where another user may rename it",
-                    root.display(),
-                    parent.display()
-                )));
-            }
-        }
-        Ok(store)
-    }
-
     /// The store's directory, a realpath.
     pub fn root(&self) -> &Path {
-        &self.0.0
+        &self.0.path
     }
 
     /// A read-only executable copy of the file at `src`, read once, as the store's entry
@@ -114,7 +107,8 @@ impl Store {
     }
 
     /// A read-only copy of the directory at `src` as the store's entry `name` ([`copy_tree`]),
-    /// whose symbolic links all resolve inside the copy. The caller checks what the copy holds.
+    /// whose symbolic links all name paths down from their own directories and resolve inside
+    /// the copy. The caller checks what the copy holds.
     pub fn tree(&self, src: &Path, name: &str) -> Result<PathBuf> {
         let to = self.entry(name)?;
         copy_tree(src, &to)?;
@@ -152,8 +146,201 @@ impl Eq for Store {}
 
 impl Drop for Root {
     fn drop(&mut self) {
-        writable(&self.0);
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Everything below the held directory goes, then the directory itself, only while the
+        // held parent's entry is still that directory.
+        remove_below(&self.dir);
+        let held = nix::sys::stat::fstat(&self.dir);
+        let named = nix::sys::stat::fstatat(
+            &self.parent,
+            self.name.as_os_str(),
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        );
+        if let (Ok(held), Ok(named)) = (held, named)
+            && same_file(&held, &named)
+        {
+            let _ = nix::unistd::unlinkat(
+                &self.parent,
+                self.name.as_os_str(),
+                nix::unistd::UnlinkatFlags::RemoveDir,
+            );
+        }
+    }
+}
+
+/// The directory a store is made in, held open and checked: it and every directory above it
+/// belong to this user or to root and let no other user rename what they hold.
+struct Parent {
+    path: PathBuf,
+    fd: OwnedFd,
+}
+
+impl Parent {
+    /// The directory at `parent`, resolved to its realpath, opened and checked.
+    fn open(parent: &Path) -> Result<Self> {
+        let path = std::fs::canonicalize(parent)
+            .map_err(|e| Error::io(format!("resolving {}", parent.display()), e))?;
+        searchable(&path)?;
+        let fd =
+            open_dir(&path).map_err(|e| Error::io(format!("opening {}", path.display()), e))?;
+        let held = nix::sys::stat::fstat(&fd)
+            .map_err(|e| Error::io(format!("reading {}", path.display()), e.into()))?;
+        let named = std::fs::symlink_metadata(&path)
+            .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+        if (held.st_dev as u64, held.st_ino as u64) != (named.dev(), named.ino()) {
+            return Err(Error::refused(format!("{} changed while opened", path.display())));
+        }
+        for dir in path.ancestors() {
+            let meta = std::fs::symlink_metadata(dir)
+                .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
+            if !keeps_entries(meta.uid(), meta.mode()) {
+                return Err(Error::refused(format!(
+                    "a store in {} is under {}, where another user may rename it",
+                    path.display(),
+                    dir.display()
+                )));
+            }
+        }
+        Ok(Self { path, fd })
+    }
+
+    /// The store in the new directory `name` of this one, made and opened through the held
+    /// descriptor; the outer error is the making's own, for a caller trying another name.
+    fn make(&self, name: &OsStr) -> std::io::Result<Result<Store>> {
+        let dir = self.path.join(name);
+        if let Err(e) = searchable(&dir) {
+            return Ok(Err(e));
+        }
+        nix::sys::stat::mkdirat(&self.fd, name, Mode::from_bits_truncate(0o700))?;
+        let fd = match nix::fcntl::openat(
+            &self.fd,
+            name,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(e) => {
+                let _ =
+                    nix::unistd::unlinkat(&self.fd, name, nix::unistd::UnlinkatFlags::RemoveDir);
+                return Ok(Err(Error::io(format!("opening {}", dir.display()), e.into())));
+            }
+        };
+        let parent = match self.fd.try_clone() {
+            Ok(parent) => parent,
+            Err(e) => {
+                let _ =
+                    nix::unistd::unlinkat(&self.fd, name, nix::unistd::UnlinkatFlags::RemoveDir);
+                return Ok(Err(Error::io(format!("holding {}", self.path.display()), e)));
+            }
+        };
+        // From here on, dropping the value removes the directory.
+        let store = Store(Arc::new(Root { path: dir, dir: fd, parent, name: name.to_owned() }));
+        Ok(store.check().map(|()| store))
+    }
+}
+
+impl Store {
+    /// Checks the directory just made: of this process's user, and only it may enter.
+    fn check(&self) -> Result<()> {
+        let st = nix::sys::stat::fstat(&self.0.dir).map_err(|e| {
+            Error::io(format!("reading the store {}", self.root().display()), e.into())
+        })?;
+        let uid = nix::unistd::geteuid().as_raw();
+        let dir = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        if !dir || st.st_uid != uid || st.st_mode & 0o077 != 0 {
+            return Err(Error::refused(format!(
+                "the store {} is not a directory of this user that only it may enter",
+                self.root().display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a directory of owner `uid` and mode `mode` lets no user but this one and root rename
+/// what it holds: it is this user's or root's, and writable by no one else unless sticky.
+fn keeps_entries(uid: u32, mode: u32) -> bool {
+    let ours = uid == nix::unistd::geteuid().as_raw() || uid == 0 || Some(uid) == unmapped_uid();
+    let shared = mode & 0o022 != 0 && mode & 0o1000 == 0;
+    ours && !shared
+}
+
+/// The owner a file of a user outside this process's user namespace reads as (the kernel's
+/// overflow uid), when the process is in a user namespace that does not map every user: there
+/// root's own directories, `/` and `/tmp`, read as that owner, which outside one is the real user
+/// `nobody` and counts as another user.
+///
+/// NOTE: an unmapped owner may be any user outside the namespace; a namespace that maps only some
+/// users trusts whoever set it up to have kept other users' directories off the store's path.
+fn unmapped_uid() -> Option<u32> {
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+        let whole = map.split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"];
+        if whole {
+            return None;
+        }
+        std::fs::read_to_string("/proc/sys/kernel/overflowuid").ok()?.trim().parse().ok()
+    })
+}
+
+/// The directory at `path`, opened following no link at its last component.
+fn open_dir(path: &Path) -> std::io::Result<OwnedFd> {
+    nix::fcntl::open(
+        path,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(Into::into)
+}
+
+/// Whether two stats are of the same file.
+fn same_file(a: &FileStat, b: &FileStat) -> bool {
+    (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+}
+
+/// Removes everything below the held directory `dir`, through descriptors only: each directory
+/// is made writable by its owner, entered with `openat` following no link, emptied and unlinked
+/// relative to the directory holding it.
+fn remove_below(dir: &OwnedFd) {
+    let _ = nix::sys::stat::fchmod(dir, Mode::from_bits_truncate(0o700));
+    let Ok(mut list) = nix::dir::Dir::openat(
+        dir,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let names: Vec<std::ffi::CString> = list
+        .iter()
+        .flatten()
+        .map(|e| e.file_name().to_owned())
+        .filter(|n| n.as_bytes() != b"." && n.as_bytes() != b"..")
+        .collect();
+    for name in names {
+        let Ok(st) =
+            nix::sys::stat::fstatat(dir, name.as_c_str(), nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
+        else {
+            continue;
+        };
+        if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            if let Ok(sub) = nix::fcntl::openat(
+                dir,
+                name.as_c_str(),
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            ) {
+                remove_below(&sub);
+            }
+            let _ =
+                nix::unistd::unlinkat(dir, name.as_c_str(), nix::unistd::UnlinkatFlags::RemoveDir);
+        } else {
+            let _ = nix::unistd::unlinkat(
+                dir,
+                name.as_c_str(),
+                nix::unistd::UnlinkatFlags::NoRemoveDir,
+            );
+        }
     }
 }
 
@@ -180,39 +367,37 @@ pub fn held_copy(path: &Path, bytes: &[u8]) -> Result<HeldExe> {
 }
 
 /// Copies the directory `from` to the new directory `to`: directories, regular files (read
-/// once, executable when the original is) and symbolic links whose target is relative and stays
-/// inside `from` as written. Any other entry, and a link that is absolute or climbs out, is
-/// refused.
+/// once, executable when the original is) and symbolic links whose target is a path down from
+/// the link's own directory ([`descends`]). Any other entry, and any other link, is refused.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let meta = std::fs::symlink_metadata(from)
         .map_err(|e| Error::io(format!("reading {}", from.display()), e))?;
     if !meta.is_dir() {
         return Err(Error::refused(format!("{} is not a directory", from.display())));
     }
-    copy_dir(from, to, 0)
+    copy_dir(from, to)
 }
 
-/// Copies the directory `from`, `depth` levels below the copied tree's root, to the new
-/// directory `to`.
-fn copy_dir(from: &Path, to: &Path, depth: usize) -> Result<()> {
+/// Copies the directory `from` to the new directory `to`.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     make_dir(to)?;
     let entries =
         std::fs::read_dir(from).map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
-        copy_entry(&entry.path(), &to.join(entry.file_name()), depth)?;
+        copy_entry(&entry.path(), &to.join(entry.file_name()))?;
     }
     Ok(())
 }
 
-/// Copies the entry `from` of a directory `depth` levels below the copied tree's root to the
-/// new path `to`, as [`copy_tree`] copies each entry.
-pub fn copy_entry(from: &Path, to: &Path, depth: usize) -> Result<()> {
+/// Copies the entry `from` of a directory to the new path `to`, as [`copy_tree`] copies each
+/// entry.
+pub fn copy_entry(from: &Path, to: &Path) -> Result<()> {
     let meta = std::fs::symlink_metadata(from)
         .map_err(|e| Error::io(format!("reading {}", from.display()), e))?;
     let kind = meta.file_type();
     if kind.is_dir() {
-        copy_dir(from, to, depth + 1)
+        copy_dir(from, to)
     } else if kind.is_file() {
         let mut src = std::fs::OpenOptions::new()
             .read(true)
@@ -227,9 +412,9 @@ pub fn copy_entry(from: &Path, to: &Path, depth: usize) -> Result<()> {
     } else if kind.is_symlink() {
         let target = std::fs::read_link(from)
             .map_err(|e| Error::io(format!("reading {}", from.display()), e))?;
-        if !stays_inside(&target, depth) {
+        if !descends(&target) {
             return Err(Error::refused(format!(
-                "{} links to {}, outside the tree copied",
+                "{} links to {}, which is not a path down from its own directory",
                 from.display(),
                 target.display()
             )));
@@ -244,22 +429,11 @@ pub fn copy_entry(from: &Path, to: &Path, depth: usize) -> Result<()> {
     }
 }
 
-/// Whether the link target `target`, read in a directory `depth` levels below a tree's root,
-/// is relative and never climbs above that root as written.
-fn stays_inside(target: &Path, depth: usize) -> bool {
-    let mut at = depth;
-    for c in target.components() {
-        match c {
-            Component::Normal(_) => at += 1,
-            Component::CurDir => {}
-            Component::ParentDir => match at.checked_sub(1) {
-                Some(up) => at = up,
-                None => return false,
-            },
-            Component::RootDir | Component::Prefix(_) => return false,
-        }
-    }
-    !target.as_os_str().is_empty()
+/// Whether the link target `target` is a path down from the link's own directory: plain names
+/// only, no `.`, `..` or root. Resolving such a link, and any link it reaches, which is one too,
+/// only ever enters directories below the link's own, so it never leaves the tree.
+pub fn descends(target: &Path) -> bool {
+    !target.as_os_str().is_empty() && target.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Writes `bytes` to the new file `to` and gives it `mode`.
@@ -310,18 +484,6 @@ pub fn seal(dir: &Path) -> Result<()> {
     set_mode(dir, 0o555)
 }
 
-/// Makes `dir` and every directory under it writable by its owner again, following no link, so
-/// it can be removed.
-fn writable(dir: &Path) {
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        if entry.file_type().is_ok_and(|k| k.is_dir()) {
-            writable(&entry.path());
-        }
-    }
-}
-
 /// Refuses a symbolic link under `dir` that does not resolve to a file or directory inside
 /// `root`, a realpath: a link out would reach bytes nobody checked.
 pub fn links_inside(root: &Path, dir: &Path) -> Result<()> {
@@ -364,12 +526,12 @@ mod tests {
         std::fs::write(src.join("bin/tool"), "tool").unwrap();
         set_mode(&src.join("bin/tool"), 0o755).unwrap();
         std::fs::write(src.join("data"), "data").unwrap();
-        std::os::unix::fs::symlink("../data", src.join("bin/data")).unwrap();
+        std::os::unix::fs::symlink("data", src.join("link")).unwrap();
         let store = Store::new(&tmp.path().join("store")).unwrap();
         let root = store.root().to_path_buf();
         let copy = store.tree(&src, "tree").unwrap();
         std::fs::write(src.join("data"), "changed").unwrap();
-        assert_eq!(std::fs::read_to_string(copy.join("bin/data")).unwrap(), "data");
+        assert_eq!(std::fs::read_to_string(copy.join("link")).unwrap(), "data");
         let modes = [&copy, &copy.join("bin"), &copy.join("bin/tool"), &copy.join("data")];
         assert_eq!(modes.map(|p| mode(p)), [0o555, 0o555, 0o555, 0o444]);
         assert_eq!(mode(&root), 0o700);
@@ -384,22 +546,23 @@ mod tests {
     fn refuses_a_link_out_of_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new_in(tmp.path(), "s").unwrap();
-        for (i, target) in ["/etc/passwd", "../../x", "../d/../../x", ""].into_iter().enumerate() {
-            if target.is_empty() {
-                continue;
-            }
+        // Any link that is not plain names down from its own directory, even one that stays
+        // inside the tree as written.
+        for (i, target) in ["/etc/passwd", "../../x", "../d/../../x", "..", ".", "./x", "x/../x"]
+            .into_iter()
+            .enumerate()
+        {
             let src = tmp.path().join(format!("src{i}"));
             std::fs::create_dir_all(src.join("d")).unwrap();
             std::os::unix::fs::symlink(target, src.join("d/link")).unwrap();
             let e = store.tree(&src, &format!("t{i}")).unwrap_err().to_string();
-            assert!(e.contains("outside the tree copied"), "{target}: {e}");
+            assert!(e.contains("is not a path down from its own directory"), "{target}: {e}");
         }
-        // A link that climbs out only through another link is refused once resolved in the copy.
-        let src = tmp.path().join("src-loop");
+        // A link down to nothing is refused once resolved in the copy.
+        let src = tmp.path().join("src-dangling");
         std::fs::create_dir(&src).unwrap();
-        std::os::unix::fs::symlink(".", src.join("d")).unwrap();
-        std::os::unix::fs::symlink("d/d/..", src.join("up")).unwrap();
-        let e = store.tree(&src, "loop").unwrap_err().to_string();
+        std::os::unix::fs::symlink("missing", src.join("d")).unwrap();
+        let e = store.tree(&src, "dangling").unwrap_err().to_string();
         assert!(e.contains("links outside"), "{e}");
         // So is any entry that is not a directory, a file or a link.
         let src = tmp.path().join("src-fifo");
@@ -442,6 +605,54 @@ mod tests {
         assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0, "the refused store is removed");
         set_mode(&shared, 0o1777).unwrap();
         Store::new_in(&shared, "s").unwrap();
+    }
+
+    #[test]
+    fn refuses_a_link_chain_that_leaves_the_copy() {
+        // `d/x` names the copy's root and `d/y` goes through it to the directory above the copy
+        // and back in by the copy's own name: inside as written and once resolved, but read
+        // through a directory outside the copy.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new_in(tmp.path(), "s").unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("d")).unwrap();
+        std::fs::write(src.join("f"), "f").unwrap();
+        std::os::unix::fs::symlink("..", src.join("d/x")).unwrap();
+        std::os::unix::fs::symlink("x/../t/f", src.join("d/y")).unwrap();
+        let e = store.tree(&src, "t").unwrap_err().to_string();
+        assert!(e.contains("is not a path down from its own directory"), "{e}");
+    }
+
+    #[test]
+    fn removes_the_store_it_made_not_what_its_path_names_later() {
+        // The store's grandparent is renamed and another tree put at its path: removing the
+        // store removes the directory made, and leaves the tree now at its old path alone.
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("a/b");
+        std::fs::create_dir_all(&parent).unwrap();
+        let store = Store::new_in(&parent, "s").unwrap();
+        let root = store.root().to_path_buf();
+        std::fs::write(root.join("own"), "own").unwrap();
+        let name = root.file_name().unwrap().to_owned();
+        std::fs::rename(tmp.path().join("a"), tmp.path().join("moved")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("canary"), "canary").unwrap();
+        drop(store);
+        assert!(root.join("canary").exists(), "removed what the path names now");
+        assert!(!tmp.path().join("moved/b").join(name).exists(), "left the store made");
+    }
+
+    #[test]
+    fn refuses_an_ancestor_another_user_may_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        std::fs::create_dir_all(shared.join("inner")).unwrap();
+        set_mode(&shared, 0o777).unwrap();
+        let e = Store::new_in(&shared.join("inner"), "s").unwrap_err().to_string();
+        assert!(e.contains("where another user may rename it"), "{e}");
+        assert_eq!(std::fs::read_dir(shared.join("inner")).unwrap().count(), 0);
+        set_mode(&shared, 0o1777).unwrap();
+        Store::new_in(&shared.join("inner"), "s").unwrap();
     }
 
     #[test]

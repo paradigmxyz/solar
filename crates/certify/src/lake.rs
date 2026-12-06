@@ -407,7 +407,8 @@ fn certify_step(verb: &str) -> String {
     format!("lake env {FROZEN_CERTIFY} {verb}")
 }
 
-/// What must not change while a run's modules build: every file of the toolchain, the frozen
+/// What must not change while a run's modules build: every file of the toolchain and its shape
+/// (links and execute bits, [`crate::provenance::toolchain_shape`]), the frozen
 /// executable, the `watched` files, the project's lakefile, manifest and toolchain file and lake's
 /// compiled configuration, as one SHA-256 of their `sha256sum` lines (a missing optional file
 /// is left out, so one that appears changes it too).
@@ -418,6 +419,7 @@ pub fn fingerprint(
     watched: &[PathBuf],
 ) -> Result<String> {
     let mut text = crate::provenance::toolchain_list(toolchain)?;
+    text.extend(crate::provenance::toolchain_shape(toolchain)?);
     let mut files: Vec<PathBuf> = vec![certify.to_path_buf()];
     files.extend(watched.iter().cloned());
     for f in ["lakefile.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {

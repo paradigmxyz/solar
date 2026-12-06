@@ -348,6 +348,21 @@ pub fn clean_tree(top: &Path, opts: &CleanTree<'_>) -> Result<Vec<String>> {
             }
         }
     }
+    // Every stage of every index entry: a path left unmerged counts, whatever its stages hold.
+    let staged = git_ok(&top, &["ls-files", "--stage", "-z"], None)?;
+    let staged = crate::pins::index_entries(&staged)
+        .map_err(|e| Error::Other(format!("git ls-files --stage in {shown}: {e}")))?;
+    let unmerged: std::collections::BTreeSet<&str> =
+        staged.iter().filter(|e| e.stage != 0).map(|e| e.path.as_str()).collect();
+    for p in unmerged {
+        let considered = match &opts.paths {
+            Some(paths) => paths.iter().any(|q| q == p),
+            None => inside(p),
+        };
+        if considered && !ok(p) {
+            bad.push(format!("unmerged in the index: {p}"));
+        }
+    }
     let mut files = Vec::new();
     for p in &want {
         let Some((mode, oid)) = tree.get(p) else {
@@ -517,6 +532,117 @@ pub fn toolchain_list(dir: &Path) -> Result<Vec<u8>> {
     Ok(list)
 }
 
+/// The toolchain's shape, what its file list leaves out: one `l ./PATH -> TARGET` line per symbolic
+/// link under `dir` and one `x ./PATH` line per regular file with an execute bit, sorted bytewise
+/// by path. A path or target holding a newline, a path holding `" -> "` and any entry that is not
+/// a directory, a regular file or a link fail as `cannot digest toolchain`, as a listing error
+/// does: the lines must say exactly what is there.
+pub fn toolchain_shape(dir: &Path) -> Result<Vec<u8>> {
+    let fail = |e: &dyn std::fmt::Display| Error::Other(format!("cannot digest toolchain: {e} "));
+    let mut entries = Vec::new();
+    shape_walk(dir, &mut b".".to_vec(), &mut entries)
+        .map_err(|e| fail(&format!("{}: {e}", dir.display())))?;
+    entries.sort();
+    let mut shape = Vec::new();
+    for (rel, line) in entries {
+        if rel.contains(&b'\n') || rel.windows(4).any(|w| w == b" -> ") || line.contains(&b'\n') {
+            return Err(fail(&format!(
+                "{} has a name the shape cannot spell",
+                String::from_utf8_lossy(&rel)
+            )));
+        }
+        match line.as_slice() {
+            [] => {
+                shape.extend_from_slice(b"x ");
+                shape.extend_from_slice(&rel);
+            }
+            target => {
+                shape.extend_from_slice(b"l ");
+                shape.extend_from_slice(&rel);
+                shape.extend_from_slice(b" -> ");
+                shape.extend_from_slice(target);
+            }
+        }
+        shape.push(b'\n');
+    }
+    Ok(shape)
+}
+
+/// The links (with their targets) and executable regular files (with no target) under `dir`, by
+/// path relative to the toolchain's root (`rel`).
+fn shape_walk(
+    dir: &Path,
+    rel: &mut Vec<u8>,
+    out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        let kind = meta.file_type();
+        let len = rel.len();
+        rel.push(b'/');
+        rel.extend_from_slice(entry.file_name().as_bytes());
+        if kind.is_dir() {
+            shape_walk(&entry.path(), rel, out)?;
+        } else if kind.is_symlink() {
+            let target = std::fs::read_link(entry.path())?;
+            out.push((rel.clone(), target.as_os_str().as_bytes().to_vec()));
+        } else if kind.is_file() {
+            if meta.mode() & 0o111 != 0 {
+                out.push((rel.clone(), Vec::new()));
+            }
+        } else {
+            return Err(std::io::Error::other(format!(
+                "{} is not a directory, a regular file or a symbolic link",
+                String::from_utf8_lossy(rel)
+            )));
+        }
+        rel.truncate(len);
+    }
+    Ok(())
+}
+
+/// Checks that the toolchain at `dir`, shown as `shown`, has the shape ([`toolchain_shape`]) the
+/// record `shape_record` (`toolchain.shape`, beside `toolchain.sha256`) holds, byte for byte: the
+/// file list's digest says nothing of links or modes. On a mismatch the refusal names the lines
+/// added and missing. `save`, when given, receives the computed shape, also on success.
+pub fn check_toolchain_shape(
+    dir: &Path,
+    shown: &Path,
+    shape_record: &Path,
+    save: Option<&Path>,
+) -> Result<()> {
+    let shape = toolchain_shape(dir)?;
+    if let Some(save) = save {
+        crate::util::write(save, &shape)?;
+    }
+    let recorded = crate::util::read(shape_record)?;
+    if recorded == shape {
+        return Ok(());
+    }
+    let lines = |b: &[u8]| -> std::collections::BTreeSet<Vec<u8>> {
+        b.split(|&c| c == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect()
+    };
+    let (want, got) = (lines(&recorded), lines(&shape));
+    let mut out = vec![format!(
+        "the toolchain at {} does not have the links and executable files {} records:",
+        shown.display(),
+        shape_record.display()
+    )];
+    let mut diffs: Vec<String> = got
+        .difference(&want)
+        .map(|l| format!("added: {}", String::from_utf8_lossy(l)))
+        .chain(want.difference(&got).map(|l| format!("missing: {}", String::from_utf8_lossy(l))))
+        .collect();
+    diffs.sort();
+    if diffs.is_empty() {
+        diffs.push(format!("{} is not in the shape's own order", shape_record.display()));
+    }
+    out.extend(diffs.into_iter().take(50));
+    Err(die(out.join("\n")))
+}
+
 fn parse_list(list: &[u8]) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
     // Paths start at column 67 of a sha256sum line: 64 hex digits and two spaces.
     list.split(|&b| b == b'\n')
@@ -595,7 +721,8 @@ pub fn check_toolchain_digest(
 }
 
 /// [`check_toolchain_digest`] against the record `record` (`tools/certify/toolchain.sha256`) and
-/// its sibling `toolchain.files`.
+/// its sibling `toolchain.files`, then [`check_toolchain_shape`] against its sibling
+/// `toolchain.shape` (the computed shape saved beside `save`, as `.shape`).
 pub fn check_toolchain(dir: &Path, record: &Path, save: Option<&Path>) -> Result<()> {
     check_toolchain_shown(dir, dir, record, save)
 }
@@ -613,13 +740,17 @@ fn check_toolchain_shown(
     let files = PathBuf::from(format!("{}.files", label.strip_suffix(".sha256").unwrap_or(&label)));
     let recorded = crate::util::read(&files)?;
     let files = files.display().to_string();
-    check_toolchain_digest(dir, shown, &want, &label, &recorded, &files, save)
+    check_toolchain_digest(dir, shown, &want, &label, &recorded, &files, save)?;
+    let shape = record.with_extension("shape");
+    let save_shape = save.map(|s| s.with_extension("shape"));
+    check_toolchain_shape(dir, shown, &shape, save_shape.as_deref())
 }
 
 /// Copies the toolchain at `dir` into `store` as its entry `toolchain` ([`Store::tree`]: every
-/// symbolic link in the copy resolves inside it) and returns the copy's root once the copy has
-/// each of `bins` as an executable regular file under `bin` and is the toolchain `record`
-/// records ([`check_toolchain`], the computed list saved to `save`). Every later step runs and
+/// symbolic link in the copy names a path down from its own directory) and returns the copy's
+/// root once the copy has each of `bins` as an executable regular file under `bin` and is the
+/// toolchain `record` records, file for file and link for link, with its execute bits
+/// ([`check_toolchain`], the computed list saved to `save`). Every later step runs and
 /// reads the copy, so changing the files at `dir` after the check changes nothing.
 pub fn copy_toolchain(
     dir: &Path,
@@ -1071,6 +1202,7 @@ grafts file <repo>/.git/info/grafts
         let save = tmp.path().join("saved/toolchain.computed.files");
         check_toolchain(&f.join("toolchain"), &f.join("toolchain.sha256"), Some(&save)).unwrap();
         assert_eq!(crate::util::read(&save).unwrap(), list);
+        assert_eq!(crate::util::read(&save.with_extension("shape")).unwrap(), b"x ./bin/lean\n");
     }
 
     fn copy_tree(from: &Path, to: &Path) {
@@ -1157,6 +1289,7 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
                 &t.join("record/toolchain.sha256"),
                 format!("{}\n", crate::util::sha256_hex(&list)).as_bytes(),
             );
+            put(&t.join("record/toolchain.shape"), &toolchain_shape(dir).unwrap());
             t.join("record/toolchain.sha256")
         };
         // A stand-in lake whose `env which lean` names the toolchain's lean through a link.
@@ -1200,6 +1333,33 @@ computed list saved to <tmp>/receipts/toolchain.computed.files
 certify: error: the toolchain at <tmp>/toolchain has no executable bin/leanchecker
 certify: error: cannot find the toolchain
 "#]]
+        );
+    }
+
+    #[test]
+    fn an_unmerged_entry_is_not_clean() {
+        // The working tree holds HEAD's bytes, but the index holds the path in conflict.
+        let (_tmp, r) = repo();
+        put(&r.join("a.txt"), b"a\n");
+        let blob = g(&r, &["hash-object", "-w", "a.txt"]);
+        commit(&r);
+        let info = format!(
+            "0 {}\ta.txt\n100644 {blob} 1\ta.txt\n100644 {blob} 2\ta.txt\n100644 {blob} 3\ta.txt\n",
+            "0".repeat(40)
+        );
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(&r)
+            .args(["update-index", "--index-info"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(info.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            clean_tree(&r, &CleanTree::default()).unwrap(),
+            ["unmerged in the index: a.txt"]
         );
     }
 

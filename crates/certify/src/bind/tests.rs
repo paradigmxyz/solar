@@ -1959,6 +1959,8 @@ fn record_toolchain(root: &Path, tc: &Path) {
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(record.with_extension("files"), &list).unwrap();
     std::fs::write(&record, format!("{}\n", util::sha256_hex(&list))).unwrap();
+    let shape = crate::provenance::toolchain_shape(tc).unwrap();
+    std::fs::write(record.with_extension("shape"), shape).unwrap();
 }
 
 /// The fake package's toolchain, admitted against its checkout `root`'s record, copied into
@@ -2344,6 +2346,7 @@ fn runs_no_lake_to_find_the_toolchain() {
 /// no link out of it.
 #[test]
 fn admits_only_the_recorded_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
     let package = FakePackage::new(&reporting("pinned", 3));
     let root = package.root();
     let tc = fake_toolchain_dir(root);
@@ -2359,8 +2362,28 @@ fn admits_only_the_recorded_toolchain() {
     std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
     std::os::unix::fs::symlink("/usr/bin", tc.join("bin/more")).unwrap();
     let e = refused(&tc);
-    assert!(e.contains("links to /usr/bin, outside the tree copied"), "{e}");
+    assert!(e.contains("links to /usr/bin, which is not a path down"), "{e}");
     std::fs::remove_file(tc.join("bin/more")).unwrap();
+    // A link the record does not list, though it stays in the toolchain, and an execute bit it
+    // does not list either.
+    std::os::unix::fs::symlink("lean", tc.join("bin/lean-link")).unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("added: l ./bin/lean-link -> lean"), "{e}");
+    std::os::unix::fs::symlink("lean", tc.join("bin/l2")).unwrap();
+    record_toolchain(root, &tc);
+    assert!(fake_toolchain(root, &store()).is_ok());
+    std::fs::set_permissions(tc.join("lib.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("does not have the links and executable files"), "{e}");
+    assert!(e.contains("added: x ./lib.txt"), "{e}");
+    std::fs::set_permissions(tc.join("lib.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::remove_file(tc.join("bin/lean-link")).unwrap();
+    // The same files and links, one link pointed elsewhere in the toolchain.
+    std::os::unix::fs::symlink("l2", tc.join("bin/lean-link")).unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("added: l ./bin/lean-link -> l2"), "{e}");
+    assert!(e.contains("missing: l ./bin/lean-link -> lean"), "{e}");
+    std::fs::remove_file(tc.join("bin/lean-link")).unwrap();
     std::os::unix::fs::symlink("lean", tc.join("bin/lean-link")).unwrap();
     assert!(fake_toolchain(root, &store()).is_ok());
     std::fs::rename(tc.join("bin/lean"), tc.join("bin/lean.real")).unwrap();

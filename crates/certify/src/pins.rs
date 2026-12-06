@@ -1025,21 +1025,33 @@ const SUBMODULE_DEPTH: usize = 8;
 /// checkout), at nesting `depth`.
 fn submodules_into(dir: &Path, shown: &str, depth: usize, bad: &mut Vec<String>) -> Result<()> {
     let named = |p: &str| if shown.is_empty() { p.to_string() } else { format!("{shown}/{p}") };
-    // 160000 commit OID\tPATH\0
+    // MODE TYPE OID\tPATH\0
     let out = git(dir, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?;
-    if !out.status.success() {
-        bad.push(format!("cannot read the tree of {}", named(".")));
+    let tree = out.status.success().then(|| tree_entries(&out.stdout));
+    let Some(Ok(tree)) = tree else {
+        let why = tree.and_then(Result::err).map(|e| format!(": {e}")).unwrap_or_default();
+        bad.push(format!("cannot read the tree of {}{why}", named(".")));
         return Ok(());
-    }
-    let head = gitlinks(&out.stdout, 2);
-    // 160000 OID STAGE\tPATH\0
-    let out = git(dir, ["ls-files", "-s", "-z"])?;
-    if !out.status.success() {
-        bad.push(format!("cannot read the index of {}", named(".")));
+    };
+    // MODE OID STAGE\tPATH\0, every stage of every path.
+    let out = git(dir, ["ls-files", "--stage", "-z"])?;
+    let index = out.status.success().then(|| index_entries(&out.stdout));
+    let Some(Ok(index)) = index else {
+        let why = index.and_then(Result::err).map(|e| format!(": {e}")).unwrap_or_default();
+        bad.push(format!("cannot read the index of {}{why}", named(".")));
         return Ok(());
+    };
+    let unmerged: BTreeSet<&str> =
+        index.iter().filter(|e| e.stage != 0).map(|e| e.path.as_str()).collect();
+    for p in &unmerged {
+        bad.push(format!("unmerged in the index: {}", named(p)));
     }
-    let index = gitlinks(&out.stdout, 1);
+    let head = gitlinks(&tree);
+    let index = gitlinks(&index);
     for p in head.keys().chain(index.keys()).collect::<BTreeSet<_>>() {
+        if unmerged.contains(p.as_str()) {
+            continue;
+        }
         if head.get(p) != index.get(p) {
             bad.push(format!("submodule staged other than HEAD: {}", named(p)));
         }
@@ -1089,21 +1101,84 @@ fn submodules_into(dir: &Path, shown: &str, depth: usize, bad: &mut Vec<String>)
     Ok(())
 }
 
-/// The gitlinks (mode 160000) of NUL-separated `ls-tree` or `ls-files -s` records, by path, with
-/// the object name at field `oid_field` of the part before the tab.
-fn gitlinks(stdout: &[u8], oid_field: usize) -> BTreeMap<String, String> {
-    stdout
-        .split(|&b| b == 0)
-        .filter_map(|rec| {
-            let rec = std::str::from_utf8(rec).ok()?;
-            let (meta, path) = rec.split_once('\t')?;
-            let fields: Vec<&str> = meta.split(' ').collect();
-            if fields.first() != Some(&"160000") {
-                return None;
-            }
-            Some((path.to_string(), fields.get(oid_field)?.to_string()))
-        })
-        .collect()
+/// The gitlinks (mode 160000) of index or tree entries, by path, with their object names.
+fn gitlinks(entries: &[Entry]) -> BTreeMap<String, String> {
+    entries.iter().filter(|e| e.mode == "160000").map(|e| (e.path.clone(), e.oid.clone())).collect()
+}
+
+/// One record of `git ls-files --stage -z` or `git ls-tree -z`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Six octal digits.
+    pub mode: String,
+    /// The object name, 40 or 64 lowercase hex digits.
+    pub oid: String,
+    /// The merge stage, 0 to 3 (0 for a tree record and for a merged index entry).
+    pub stage: u8,
+    /// The path, UTF-8.
+    pub path: String,
+}
+
+/// The records of `git ls-files --stage -z` (`MODE OID STAGE\tPATH\0`), every one parsed, or the
+/// first that is not exactly that shape: a record the parser cannot represent fails the read,
+/// never drops out of it.
+pub fn index_entries(stdout: &[u8]) -> std::result::Result<Vec<Entry>, String> {
+    z_records(stdout, |meta| match meta[..] {
+        [mode, oid, stage] => {
+            let stage = match stage {
+                "0" => 0,
+                "1" => 1,
+                "2" => 2,
+                "3" => 3,
+                _ => return None,
+            };
+            Some((mode, oid, stage))
+        }
+        _ => None,
+    })
+}
+
+/// The records of `git ls-tree -z` (`MODE TYPE OID\tPATH\0`), as [`index_entries`] parses the
+/// index's.
+pub fn tree_entries(stdout: &[u8]) -> std::result::Result<Vec<Entry>, String> {
+    z_records(stdout, |meta| match meta[..] {
+        [mode, "blob" | "tree" | "commit", oid] => Some((mode, oid, 0)),
+        _ => None,
+    })
+}
+
+/// NUL-terminated `META\tPATH` records whose space-separated `META` fields `fields` reads as a
+/// mode, an object name and a stage.
+fn z_records(
+    stdout: &[u8],
+    fields: impl for<'a> Fn(&[&'a str]) -> Option<(&'a str, &'a str, u8)>,
+) -> std::result::Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    let Some(body) = stdout.strip_suffix(b"\0").or(stdout.is_empty().then_some(stdout)) else {
+        return Err(format!("a record has no end: {:?}", String::from_utf8_lossy(stdout)));
+    };
+    if body.is_empty() {
+        return Ok(out);
+    }
+    for rec in body.split(|&b| b == 0) {
+        let shown = || format!("{:?}", String::from_utf8_lossy(rec));
+        let rec_str = std::str::from_utf8(rec).map_err(|_| format!("not UTF-8: {}", shown()))?;
+        let parsed = rec_str.split_once('\t').and_then(|(meta, path)| {
+            let meta: Vec<&str> = meta.split(' ').collect();
+            let (mode, oid, stage) = fields(&meta)?;
+            let mode_ok = mode.len() == 6 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b));
+            let oid_ok = matches!(oid.len(), 40 | 64)
+                && oid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            (mode_ok && oid_ok && !path.is_empty()).then(|| Entry {
+                mode: mode.to_string(),
+                oid: oid.to_string(),
+                stage,
+                path: path.to_string(),
+            })
+        });
+        out.push(parsed.ok_or_else(|| format!("a record git printed: {}", shown()))?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1727,6 +1802,75 @@ certify: error: <repo> is at <two>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED
                 format!("{unclean}: submodule is not a checkout of its own: {sub};"),
             ]
         );
+    }
+
+    #[test]
+    fn refuses_an_unmerged_submodule() {
+        let f = Fixture::new();
+        let sub = f.repo.join("Certified/foo_0000abcd/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        g(&sub, &["init", "-q"]);
+        put(&sub.join("a.txt"), b"a\n");
+        let first = commit(&sub, "a");
+        put(&sub.join("b.txt"), b"b\n");
+        let second = commit(&sub, "b");
+        g(&sub, &["reset", "-q", "--hard", &first]);
+        put(&f.repo.join("Certified/foo_0000abcd/foo_0000abcd.sol"), b"x\n");
+        commit(&f.repo, "inputs");
+        assert!(matches!(f.run(&f.env()).unwrap().kind, CheckoutKind::Inputs { .. }));
+        // A conflicted gitlink whose last stage is HEAD's: stages 1 and 2 at another commit, 3 at
+        // HEAD's, as a merge leaves it (`UU` in `git status`).
+        let path = "Certified/foo_0000abcd/sub";
+        let info = format!(
+            "0 {zero}\t{path}\n160000 {second} 1\t{path}\n160000 {second} 2\t{path}\n160000 {first} 3\t{path}\n",
+            zero = "0".repeat(40)
+        );
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(&f.repo)
+            .args(["update-index", "--index-info"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(info.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        let staged = g(&f.repo, &["ls-files", "-s", "--", path]);
+        assert_eq!(staged.lines().count(), 3, "{staged}");
+        // The status the inputs check reads shows it; the receipt of a checkout's submodules
+        // must too, whatever stage comes last.
+        assert!(f.refused(&f.env()).contains(&format!("UU {path}")));
+        assert_eq!(
+            submodule_problems(&f.repo).unwrap(),
+            [format!("unmerged in the index: {path}")]
+        );
+    }
+
+    #[test]
+    fn index_and_tree_records_fail_closed() {
+        let oid = "a".repeat(40);
+        let ok = format!("160000 {oid} 0\tsub\0100644 {oid} 0\tf\0");
+        let entries = index_entries(ok.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!((entries[0].mode.as_str(), entries[0].stage), ("160000", 0));
+        for bad in [
+            format!("160000 {oid}\tsub\0"),
+            format!("160000 {oid} 4\tsub\0"),
+            format!("16000 {oid} 0\tsub\0"),
+            format!("160000 {} 0\tsub\0", "g".repeat(40)),
+            format!("160000 {oid} 0 sub\0"),
+            format!("160000 {oid} 0\t\0"),
+            "160000 x".to_string(),
+        ] {
+            assert!(index_entries(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+        let mut bytes = format!("160000 {oid} 0\t").into_bytes();
+        bytes.extend_from_slice(b"\xff\0");
+        assert!(index_entries(&bytes).is_err(), "a path that is not UTF-8");
+        let tree = format!("160000 commit {oid}\tsub\0100644 blob {oid}\tf\0");
+        assert_eq!(tree_entries(tree.as_bytes()).unwrap().len(), 2);
+        assert!(tree_entries(format!("160000 commit {oid} 0\tsub\0").as_bytes()).is_err());
+        assert!(tree_entries(format!("160000 {oid}\tsub\0").as_bytes()).is_err());
     }
 
     #[test]

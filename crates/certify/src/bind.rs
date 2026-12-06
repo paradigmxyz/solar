@@ -952,7 +952,7 @@ pub fn package_view(wp_dir: &Path, store: &Store) -> Result<(PathBuf, HeldExe)> 
         let entry = entry.map_err(|e| Error::io(format!("listing {}", wp_dir.display()), e))?;
         let name = entry.file_name();
         if name != ".lake" && name != ".git" {
-            store::copy_entry(&entry.path(), &view.join(&name), 0)?;
+            store::copy_entry(&entry.path(), &view.join(&name))?;
         }
     }
     let build = view.join(".lake/build");
