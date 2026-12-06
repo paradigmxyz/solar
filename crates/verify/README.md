@@ -565,16 +565,17 @@ construct the Lean side has no meaning for yet (casts, computed shifts, `~`, `by
 writes nothing and exits 1. Loop invariants are exported but have no meaning on the Lean side yet.
 
 A closure must replay from what it records. Before writing anything, the export resolves every
-import and `@custom:spec-import` again from the closure alone: its files placed at their names
-under one directory that is both the base path and the current directory, its remappings, no
-include paths and no other file. Each must bind the file it bound in the run; otherwise the
-export names the import and the input the closure does not record, writes nothing and exits 1.
-Of the resolver's inputs, the remappings are recorded, and the base path reaches the closure
-through the files' names, which are from it. The include paths, the current directory, symbolic
-links and the file system's case folding are not recorded: the check refuses a binding one of
-them made and accepts them where they bind nothing (an include path no import needs, a symbolic
-link on the way to a file the closure names). The verifier reads no standard input, takes no
-allowed paths, and reads no environment variable that changes how imports resolve.
+import and `@custom:spec-import` again from the closure alone, in memory: its files placed at their
+names under a root that no import can name and no file system holds, which is both the base path and
+the current directory, its remappings, no include paths and no other file. It reads neither the disk
+nor `$TMPDIR`. Each must bind the file it bound in the run; otherwise the export names the import
+and the input the closure does not record, writes nothing and exits 1. Of the resolver's inputs, the
+remappings are recorded, and the base path reaches the closure through the files' names, which are
+from it. The include paths, the current directory, symbolic links and the file system's case folding
+are not recorded: the check refuses a binding one of them made, as it refuses an import by an
+absolute path or a `file:` URL, and accepts them where they bind nothing (an include path no import
+needs, a symbolic link on the way to a file the closure names). The verifier reads no standard
+input, takes no allowed paths, and reads no environment variable that changes how imports resolve.
 
 `--emit-spec-json OUT.json` writes the same specs as a `spec_export` document of the
 certification schema ([`crates/certify-schema`](../certify-schema), `spec::SpecExport`), alone or

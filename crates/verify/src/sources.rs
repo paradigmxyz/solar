@@ -796,8 +796,9 @@ pub(crate) fn replay(
     remappings: &[ImportRemapping],
     imports: &ImportOpts,
 ) -> Result<(), String> {
-    // A directory no file is read from: the resolver may only bind the files placed in it.
-    let root = std::env::temp_dir().join("solar-verify-closure-replay");
+    // A root no import can name and no file system holds (a path with a NUL in it), so the replay
+    // depends on no real location: the resolver may only bind the files placed under it.
+    let root = Path::new(REPLAY_ROOT);
     let source_map = SourceMap::empty();
     let mut files = Vec::with_capacity(names.len());
     for (name, file) in names.iter().zip(&loaded.files) {
@@ -812,36 +813,41 @@ pub(crate) fn replay(
     }
     let mut resolver = FileResolver::new(&source_map);
     resolver.configure_from_opts(&CompileOpts { no_import_callback: true, ..Default::default() });
-    resolver.set_current_dir(&root);
-    resolver.set_base_path(&root);
+    resolver.set_current_dir(root);
+    resolver.set_base_path(root);
     resolver.add_import_remappings(remappings.iter().cloned());
     for (from, path, to) in &loaded.bindings {
-        let parent = files[*from].name.as_real().unwrap_or(&root);
+        let parent = files[*from].name.as_real().unwrap_or(root);
         let replayed = resolver.resolve_file(Path::new(path), Some(parent));
         let at = replayed.as_ref().ok().and_then(|f| files.iter().position(|g| Arc::ptr_eq(f, g)));
         if at == Some(*to) {
             continue;
         }
+        let unit = resolver.import_unit_name(Path::new(path), parent);
         let got = match at {
             Some(at) => format!("binds {}", names[at]),
-            None => format!(
-                "names {}, which is no file of the closure",
-                resolver.import_unit_name(Path::new(path), parent).display()
-            ),
+            None => format!("names {}, which is no file of the closure", unit.display()),
         };
         return Err(format!(
             "the closure does not replay: the import `{path}` in {} binds {} in this run, but from \
              the closure's files and remappings alone it {got}: {}",
             names[*from],
             names[*to],
-            unrecorded(&loaded.files[*to], imports)
+            unrecorded(&loaded.files[*to], &unit, imports)
         ));
     }
     Ok(())
 }
 
-/// Which input the closure does not record bound an import to `file` in this run.
-fn unrecorded(file: &SourceFile, imports: &ImportOpts) -> String {
+/// Which input the closure does not record bound an import, whose source unit name is `unit`, to
+/// `file` in this run.
+fn unrecorded(file: &SourceFile, unit: &Path, imports: &ImportOpts) -> String {
+    // An absolute path or a `file:` URL names a file by where it is on this machine.
+    if unit.has_root() || unit.to_string_lossy().starts_with("file:") {
+        return "this run read it from an absolute path, which the closure does not record (import \
+                it by a relative path, or through a remapping relative to the base path)"
+            .to_string();
+    }
     let current_dir = std::env::current_dir().ok();
     let under = |dir: &Path| {
         let dir = absolute_path(current_dir.as_deref(), dir);
@@ -858,3 +864,8 @@ fn unrecorded(file: &SourceFile, imports: &ImportOpts) -> String {
      symbolic link, or the file system's case folding)"
         .to_string()
 }
+
+/// The root a closure replays under (`replay`): absolute, with a NUL in it, which no file system
+/// allows in a path, so an import that names it names no file the run could have read.
+const REPLAY_ROOT: &str =
+    if cfg!(windows) { "C:\\\0solar-verify-replay" } else { "/\0solar-verify-replay" };

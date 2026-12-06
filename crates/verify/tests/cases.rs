@@ -4587,6 +4587,95 @@ fn spec_export_closure_include_path() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A closure that reads a file by an absolute import path does not replay from its files in a fresh
+/// directory: the spec export refuses it, whatever the path, here one that ends in the directory
+/// name an earlier replay check used under `TMPDIR`. The replay depends on no real location.
+#[test]
+fn spec_export_closure_absolute_import() {
+    let src = std::fs::canonicalize("tests/snapshots/imports/spec_closure").unwrap();
+    let tmp = std::env::temp_dir().join(format!("solar-verify-spec-abs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let tmpdir = tmp.join("tmpdir");
+    let project = tmpdir.join("solar-verify-closure-replay");
+    for f in ["Entry.sol", "lib/Base.sol", "bounds/Clamp.sol"] {
+        let to = project.join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(src.join(f), to).unwrap();
+    }
+    let clamp = project.join("bounds/Clamp.sol");
+    let clamp = clamp.to_str().unwrap();
+    let entry = project.join("Entry.sol");
+    let text = std::fs::read_to_string(&entry).unwrap();
+    let edited = text.replace("\"bounds/Clamp.sol\"", &format!("\"{clamp}\""));
+    assert_ne!(edited, text);
+    std::fs::write(&entry, edited).unwrap();
+    let (lean, json) = (tmp.join("out.lean"), tmp.join("out.json"));
+    for outs in [&["lean"][..], &["json"], &["lean", "json"]] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        c.current_dir(&project).env("NO_COLOR", "1").env("TMPDIR", &tmpdir);
+        if outs.contains(&"lean") {
+            c.args(["--emit-lean-spec", lean.to_str().unwrap()]);
+            c.args(["--lean-spec-module", "SolidCore.Spec.Export.Entry"]);
+        }
+        if outs.contains(&"json") {
+            c.args(["--emit-spec-json", json.to_str().unwrap()]);
+        }
+        let o = c.arg("Entry.sol").output().expect("run solar-verify");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{outs:?}: {err}");
+        assert!(
+            err.contains(&format!(
+                "cannot export to Lean: the closure does not replay: the import `{clamp}` in \
+                 Entry.sol binds bounds/Clamp.sol in this run, but from the closure's files and \
+                 remappings alone it names {clamp}, which is no file of the closure: this run read \
+                 it from an absolute path, which the closure does not record"
+            )),
+            "{outs:?}: {err}"
+        );
+        assert!(!lean.exists() && !json.exists(), "{outs:?} wrote an output");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The closure replay check reads no `TMPDIR`: with a relative one, a closure that replays exports
+/// as without it, and one that does not is refused with the reason, never a panic.
+#[test]
+fn spec_export_closure_relative_tmpdir() {
+    let src = std::fs::canonicalize("tests/snapshots/imports/spec_closure").unwrap();
+    let tmp = std::env::temp_dir().join(format!("solar-verify-spec-tmpdir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let project = tmp.join("project");
+    for f in ["Entry.sol", "lib/Base.sol", "bounds/Clamp.sol"] {
+        let to = project.join("src").join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(src.join(f), to).unwrap();
+    }
+    let json = tmp.join("out.json");
+    let run = |tmpdir: Option<&str>, args: &[&str]| {
+        let _ = std::fs::remove_file(&json);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        c.current_dir(&project).env("NO_COLOR", "1");
+        if let Some(tmpdir) = tmpdir {
+            c.env("TMPDIR", tmpdir);
+        }
+        let o = c.args(["--emit-spec-json", json.to_str().unwrap()]).args(args).output().unwrap();
+        let out = std::fs::read_to_string(&json).ok();
+        (o, out)
+    };
+    let remapped = ["bounds/=src/bounds/", "src/Entry.sol"];
+    let (o, plain) = run(None, &remapped);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (o, relative) = run(Some("relative/tmp"), &remapped);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(relative, plain);
+    let (o, out) = run(Some("relative/tmp"), &["-I", "src", "src/Entry.sol"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("the closure does not replay") && !err.contains("panicked"), "{err}");
+    assert_eq!(out, None);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A closure run names its file only by the path its closure lists: an entry given by any other
 /// spelling (absolute, or `./`) is refused by the spec export and the loop-head outputs, and a
 /// manifest with a closure that names a file outside it is refused by `--check-loop-heads`.
