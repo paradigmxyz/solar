@@ -526,16 +526,15 @@ fn runs_the_snapshot_of_a_swapped_binary() {
         sandbox: false,
         roots: Roots::system(),
     };
-    let dir = s.root().join("work.solar");
-    let solar = Solar::snapshot(&binary, &dir, runner.clone()).unwrap();
+    let store = Store::new(&s.root().join("work.store")).unwrap();
+    let solar = Solar::snapshot(&binary, &store, runner.clone()).unwrap();
     util::write(&binary, "swapped").unwrap();
-    assert_eq!(solar.exe.path(), dir.join("solar"));
+    assert_eq!(solar.exe.path(), store.root().join("solar"));
     assert_eq!(util::read(solar.exe.path()).unwrap(), b"first");
     assert_eq!(solar.sha256, util::sha256(b"first"));
     assert_eq!(std::fs::metadata(solar.exe.path()).unwrap().permissions().mode() & 0o777, 0o555);
-    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o555);
-    assert!(Solar::snapshot(&binary, &dir, runner).is_err(), "the directory must be new");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(std::fs::metadata(store.root()).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(Solar::snapshot(&binary, &store, runner).is_err(), "the entry must be new");
 }
 
 #[test]
@@ -1020,11 +1019,13 @@ fn wpgate_and_solar_arguments() {
         unit: "bind-main-counter-counter-schedule-lean".into(),
     };
     let held = |shown: &str| HeldExe::open(Path::new("/bin/sh")).unwrap().shown_as(shown);
+    let stores = tempfile::tempdir().unwrap();
     let wpgate = Wpgate {
         wp_dir: "/wp".into(),
         toolchain: "/tc".into(),
         executable: held("/v/.lake/build/bin/wpgate"),
         runner: runner.clone(),
+        store: Store::new_in(stores.path(), "store").unwrap(),
     };
     assert_data_eq!(
         wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
@@ -1908,9 +1909,10 @@ fn reporting(text: &str, exit: i32) -> String {
 /// The elan name of the fake package's toolchain.
 const FAKE_TOOLCHAIN: &str = "leanprover/lean4:v4.35.0";
 
-/// A package whose wpgate is the shell script `wpgate`, in which `@VIEW@` names the view of the
-/// package, naming the toolchain [`FAKE_TOOLCHAIN`], installed under the elan home `elan` and
-/// recorded in the checkout's `tools/certify/toolchain.sha256`, both beside the package.
+/// A package whose wpgate is the shell script `wpgate`, in which `@VIEW@` names the package's
+/// copy in the store `<root>/store`, naming the toolchain [`FAKE_TOOLCHAIN`], installed under the
+/// elan home `elan` and recorded in the checkout's `tools/certify/toolchain.sha256`, both beside
+/// the package.
 struct FakePackage {
     tmp: tempfile::TempDir,
 }
@@ -1922,7 +1924,8 @@ impl FakePackage {
         script(&tc.join("bin/lean"), "exit 0\n");
         std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
         record_toolchain(tmp.path(), &tc);
-        let wpgate = wpgate.replace("@VIEW@", &tmp.path().join("view").display().to_string());
+        let view = tmp.path().join("store/wpgate");
+        let wpgate = wpgate.replace("@VIEW@", &view.display().to_string());
         script(&tmp.path().join("wp/.lake/build/bin/wpgate"), &wpgate);
         std::fs::write(tmp.path().join("wp/lean-toolchain"), format!("{FAKE_TOOLCHAIN}\n"))
             .unwrap();
@@ -1943,14 +1946,6 @@ impl FakePackage {
     }
 }
 
-impl Drop for FakePackage {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = self.root().join("view/.lake/build/bin");
-        let _ = std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755));
-    }
-}
-
 /// The directory of the fake package's toolchain under the elan home `<root>/elan`.
 fn fake_toolchain_dir(root: &Path) -> PathBuf {
     root.join("elan/toolchains/leanprover--lean4---v4.35.0")
@@ -1966,14 +1961,18 @@ fn record_toolchain(root: &Path, tc: &Path) {
     std::fs::write(&record, format!("{}\n", util::sha256_hex(&list))).unwrap();
 }
 
-/// The fake package's toolchain, admitted against its checkout `root`'s record.
-fn fake_toolchain(root: &Path) -> Result<Toolchain> {
-    Toolchain::admit(&fake_toolchain_dir(root), &root.join(crate::pins::TOOLCHAIN_SHA256_PATH))
+/// The fake package's toolchain, admitted against its checkout `root`'s record, copied into
+/// `store`.
+fn fake_toolchain(root: &Path, store: &Store) -> Result<Toolchain> {
+    let record = root.join(crate::pins::TOOLCHAIN_SHA256_PATH);
+    Toolchain::admit(&fake_toolchain_dir(root), &record, store)
 }
 
-/// The checker of the fake package at `root` whose package is `wp`, viewed at `<root>/view`.
+/// The checker of the fake package at `root` whose package is `wp`, copied into the store
+/// `<root>/store`.
 fn fake_wpgate(root: &Path, wp: &Path) -> Wpgate {
-    Wpgate::new(&fake_toolchain(root).unwrap(), wp, &root.join("view"), fake_runner(root)).unwrap()
+    let store = Store::new(&root.join("store")).unwrap();
+    Wpgate::new(&fake_toolchain(root, &store).unwrap(), wp, fake_runner(root)).unwrap()
 }
 
 /// The runner of the fake package at `root`'s checks.
@@ -2078,7 +2077,7 @@ exit 3
 "#,
     );
     let wpgate = package.wpgate();
-    let tc = fake_toolchain_dir(package.root()).canonicalize().unwrap();
+    let tc = wpgate.store.root().join("toolchain");
     assert_eq!(wpgate.toolchain, tc);
     let request = package.request(&wpgate);
     assert_eq!(wpgate.check(&request).unwrap(), 3);
@@ -2209,15 +2208,17 @@ fn writable_tree(dir: &Path) {
     }
 }
 
-/// A check runs the copy it checked, held open: a parent of the view swapped for one holding
-/// another wpgate after the check, put back by that wpgate once it ran, runs nothing else.
+/// A check runs the copy it checked, held open: the package's copy in the store swapped for one
+/// holding another wpgate after the check, put back by that wpgate once it ran, runs nothing
+/// else.
 #[test]
 fn runs_the_checked_wpgate_when_its_view_is_swapped() {
     let package = FakePackage::new(&reporting("pinned", 3));
     let wpgate = package.wpgate();
     let request = package.request(&wpgate);
-    let root = package.root().to_path_buf();
-    let (view, real, sub) = (root.join("view"), root.join("view.real"), root.join("view.sub"));
+    let root = wpgate.store.root().to_path_buf();
+    let (view, real, sub) =
+        (wpgate.wp_dir.clone(), root.join("wpgate.real"), root.join("wpgate.sub"));
     let marker = root.join("substitute-ran");
     script(
         &sub.join(".lake/build/bin/wpgate"),
@@ -2246,8 +2247,8 @@ fn runs_the_checked_wpgate_when_its_view_is_swapped() {
     assert!(e.contains("was replaced or rewritten during the run"), "{e}");
 }
 
-/// A compile runs the snapshot it checked, held open: the snapshot's directory swapped for one
-/// holding another solar after the check, put back by that solar once it ran, runs nothing else.
+/// A compile runs the snapshot it checked, held open: the store swapped for one holding another
+/// solar after the check, put back by that solar once it ran, runs nothing else.
 #[test]
 fn runs_the_checked_solar_when_its_snapshot_is_swapped() {
     let s = Scratch::new();
@@ -2261,9 +2262,10 @@ fn runs_the_checked_solar_when_its_snapshot_is_swapped() {
         sandbox: false,
         roots: Roots::system(),
     };
+    let store = Store::new(&root.join("work.store")).unwrap();
     let (dir, real, sub) =
-        (root.join("work.solar"), root.join("real.solar"), root.join("sub.solar"));
-    let solar = Solar::snapshot(&built, &dir, runner).unwrap();
+        (store.root().to_path_buf(), root.join("real.store"), root.join("sub.store"));
+    let solar = Solar::snapshot(&built, &store, runner).unwrap();
     let marker = root.join("substitute-ran");
     script(
         &sub.join("solar"),
@@ -2305,9 +2307,10 @@ fn admits_the_elan_toolchain_in_a_child() {
     let (root, wp) = (Path::new(&root), Path::new(&wp));
     let elan = root.join("elan").display().to_string();
     let var = |k: &str| (k == "ELAN_HOME").then(|| elan.clone());
-    let toolchain = crate::cli::bind_toolchain(root, None, wp, &var).unwrap();
-    assert_eq!(toolchain.root(), fake_toolchain_dir(root).canonicalize().unwrap());
-    let wpgate = Wpgate::new(&toolchain, wp, &root.join("view"), fake_runner(root)).unwrap();
+    let store = Store::new(&root.join("store")).unwrap();
+    let toolchain = crate::cli::bind_toolchain(root, None, wp, &var, &store).unwrap();
+    assert_eq!(toolchain.root(), store.root().join("toolchain"));
+    let wpgate = Wpgate::new(&toolchain, wp, fake_runner(root)).unwrap();
     let request = fake_request(root, &wpgate);
     let exit = wpgate.check(&request).unwrap();
     let report = std::fs::read_to_string(&request.report).unwrap_or_default();
@@ -2345,8 +2348,9 @@ fn admits_only_the_recorded_toolchain() {
     let root = package.root();
     let tc = fake_toolchain_dir(root);
     let record = root.join(crate::pins::TOOLCHAIN_SHA256_PATH);
-    assert!(fake_toolchain(root).is_ok());
-    let refused = |dir: &Path| Toolchain::admit(dir, &record).unwrap_err().to_string();
+    let store = || Store::new_in(root, "admit").unwrap();
+    assert!(fake_toolchain(root, &store()).is_ok());
+    let refused = |dir: &Path| Toolchain::admit(dir, &record, &store()).unwrap_err().to_string();
     let e = refused(Path::new("elan/toolchains/leanprover--lean4---v4.35.0"));
     assert!(e.contains("is not an absolute path"), "{e}");
     std::fs::write(tc.join("lib.txt"), "another library\n").unwrap();
@@ -2355,14 +2359,34 @@ fn admits_only_the_recorded_toolchain() {
     std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
     std::os::unix::fs::symlink("/usr/bin", tc.join("bin/more")).unwrap();
     let e = refused(&tc);
-    assert!(e.contains("links outside the Lean toolchain"), "{e}");
+    assert!(e.contains("links to /usr/bin, outside the tree copied"), "{e}");
     std::fs::remove_file(tc.join("bin/more")).unwrap();
     std::os::unix::fs::symlink("lean", tc.join("bin/lean-link")).unwrap();
-    assert!(fake_toolchain(root).is_ok());
+    assert!(fake_toolchain(root, &store()).is_ok());
     std::fs::rename(tc.join("bin/lean"), tc.join("bin/lean.real")).unwrap();
-    std::os::unix::fs::symlink("lean.real", tc.join("bin/lean")).unwrap();
+    std::fs::write(tc.join("bin/lean"), "not executable\n").unwrap();
     let e = refused(&tc);
-    assert!(e.contains("bin/lean is not an executable file"), "{e}");
+    assert!(e.contains("has no executable bin/lean"), "{e}");
+}
+
+/// The check runs the toolchain's copy the record admitted: rewriting the toolchain's `lean` and
+/// library in place after the admission reaches nothing that runs.
+#[test]
+fn runs_the_admitted_copy_when_the_toolchain_changes() {
+    let package = FakePackage::new(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --report ] && r="$2"; shift; done
+lean; s=$?
+printf 'lean %s %s\n' "$s" "$(cat "$LEAN_SYSROOT/lib.txt")" > "$r"
+exit 3
+"#,
+    );
+    let wpgate = package.wpgate();
+    let tc = fake_toolchain_dir(package.root());
+    script(&tc.join("bin/lean"), "exit 9\n");
+    std::fs::write(tc.join("lib.txt"), "another library\n").unwrap();
+    let request = package.request(&wpgate);
+    assert_eq!(wpgate.check(&request).unwrap(), 3);
+    assert_eq!(std::fs::read_to_string(&request.report).unwrap(), "lean 0 library\n");
 }
 
 #[test]

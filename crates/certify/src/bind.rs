@@ -15,6 +15,7 @@ use crate::{
     resources::Roots,
     run,
     step::{self, Step},
+    store::{self, Store},
     util::{self, HeldExe},
 };
 use solar_certify_schema::{
@@ -710,29 +711,12 @@ impl Solar {
         Ok(Self { exe, sha256, runner })
     }
 
-    /// A read-only copy of the binary at `path` in the new directory `dir`, digested once: every
-    /// compile runs the copy, so replacing the binary at `path` afterwards changes nothing.
-    pub fn snapshot(path: &Path, dir: &Path, runner: StepRunner) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir(dir)
-            .map_err(|e| Error::io("making the solar snapshot directory", e))?;
-        let bytes = util::read(path)?;
-        let copy = dir.join("solar");
-        util::write(&copy, &bytes)?;
-        let read_only = |p: &Path| {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555))
-                .map_err(|e| Error::io("making the solar snapshot read-only", e))
-        };
-        read_only(&copy)?;
-        read_only(dir)?;
-        let exe = HeldExe::open(&copy)?;
+    /// A read-only copy of the binary at `path` in `store` (its entry `solar`), read once and
+    /// digested through the copy held open: every compile runs the copy, so changing the binary
+    /// at `path` afterwards changes nothing.
+    pub fn snapshot(path: &Path, store: &Store, runner: StepRunner) -> Result<Self> {
+        let exe = store.file(path, "solar")?;
         let sha256 = exe.sha256()?;
-        if sha256 != util::sha256(&bytes) {
-            return Err(Error::refused(format!(
-                "the solar snapshot {} is not the bytes read",
-                copy.display()
-            )));
-        }
         Ok(Self { exe, sha256, runner })
     }
 
@@ -824,41 +808,42 @@ pub trait PairLean: Sync {
     }
 }
 
-/// The binding package's own build of wpgate, run from a view of the package
-/// ([`package_view`]) as `<view>/.lake/build/bin/wpgate pair --before F --before-sha256 H --after
-/// F --after-sha256 H --report PATH` in the package's directory, with only the toolchain's `bin`
-/// and the system's on `PATH`, the toolchain as `LEAN_SYSROOT`, the package's and the
-/// toolchain's libraries as `LEAN_PATH` and the run's own build directory in `WPGATE_BUILD_DIR`.
+/// The binding package's own build of wpgate, run from a read-only copy of the package in a
+/// store ([`package_view`]) as `<copy>/.lake/build/bin/wpgate pair --before F --before-sha256 H
+/// --after F --after-sha256 H --report PATH` in the copy, with only the copied toolchain's `bin`
+/// and the system's on `PATH`, that toolchain as `LEAN_SYSROOT`, the copy's and the toolchain's
+/// libraries as `LEAN_PATH` and the run's own build directory in `WPGATE_BUILD_DIR`.
 #[derive(Debug)]
 pub struct Wpgate {
-    /// The binding package, a realpath.
+    /// The read-only copy of the binding package in the store, a realpath: wpgate reads the
+    /// package's sources and libraries there.
     pub wp_dir: PathBuf,
-    /// The Lean toolchain's root, admitted ([`Toolchain::admit`]): wpgate reads its library
-    /// through `bin/lean` there.
+    /// The store's copy of the admitted Lean toolchain ([`Toolchain::admit`]): wpgate reads its
+    /// library through `bin/lean` there.
     pub toolchain: PathBuf,
-    /// The read-only copy of the package's wpgate, held open: every check runs the file opened.
+    /// The copy's wpgate, held open: every check runs the file opened.
     pub executable: HeldExe,
     /// How it runs.
     pub runner: StepRunner,
+    /// The store the copies are in, kept as long as the checker.
+    pub store: Store,
 }
 
 impl Wpgate {
-    /// The checker of the package at `wp_dir`, with the admitted `toolchain`, run from the view
-    /// of the package made in the new directory `view`.
+    /// The checker of the package at `wp_dir`, with the admitted `toolchain`, run from a copy of
+    /// the package made in the toolchain's store.
     ///
-    /// NOTE: nothing runs to find the toolchain: the caller names it and the record admits it
-    /// before any program starts; the check runs the copy of the executable the view holds
-    /// ([`Self::check`]).
-    pub fn new(
-        toolchain: &Toolchain,
-        wp_dir: &Path,
-        view: &Path,
-        runner: StepRunner,
-    ) -> Result<Self> {
+    /// NOTE: nothing runs to find the toolchain: the caller names it and the record admits its
+    /// copy before any program starts; every check runs the copy of the package's executable
+    /// ([`Self::check`]) with the package's files and the toolchain read from copies that no
+    /// change to the originals reaches.
+    pub fn new(toolchain: &Toolchain, wp_dir: &Path, runner: StepRunner) -> Result<Self> {
         let wp_dir = std::fs::canonicalize(wp_dir)
             .map_err(|e| Error::io(format!("resolving the package {}", wp_dir.display()), e))?;
-        let executable = HeldExe::open(&package_view(&wp_dir, view)?)?;
-        Ok(Self { wp_dir, toolchain: toolchain.root().to_path_buf(), executable, runner })
+        let store = toolchain.store().clone();
+        let (view, executable) = package_view(&wp_dir, &store)?;
+        let toolchain = toolchain.root().to_path_buf();
+        Ok(Self { wp_dir: view, toolchain, executable, runner, store })
     }
 
     /// The path of the checker executable every check runs: the view's copy of the package's
@@ -949,92 +934,77 @@ impl PairLean for Wpgate {
     }
 }
 
-/// Makes the new directory `view` a view of the package at `wp_dir`, a realpath, and returns the
-/// path of its wpgate: every entry of the package, of its `.lake` and of `.lake/build` is a
-/// symbolic link to the package's own, except `.lake/build/bin`, a read-only directory holding
-/// only `wpgate`, a read-only copy of the bytes of the package's `.lake/build/bin/wpgate` read
+/// Makes a read-only copy of the package at `wp_dir`, a realpath, as the entry `wpgate` of
+/// `store` and returns the copy's path and its wpgate, held open: every entry of the package but
+/// `.lake` and `.git`, the package's `.lake/build/lib` when it has one, and in
+/// `.lake/build/bin` only `wpgate`, the bytes of the package's `.lake/build/bin/wpgate` read
 /// once.
 ///
 /// NOTE: wpgate finds its package from its own path (`IO.appPath`), whose fourth parent is the
-/// view, and reaches the package's sources, libraries and toolchain file through the view's
-/// links; the file that runs is the copy the gate hashed, which no change to the package's file
-/// reaches.
-pub fn package_view(wp_dir: &Path, view: &Path) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let link_all = |from: &Path, to: &Path, except: &str| -> Result<()> {
-        std::fs::create_dir(to)
-            .map_err(|e| Error::io(format!("making the package view {}", to.display()), e))?;
-        let entries = std::fs::read_dir(from)
-            .map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
-            if entry.file_name() != except {
-                std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name()))
-                    .map_err(|e| Error::io(format!("linking {}", entry.path().display()), e))?;
-            }
+/// copy, and reads the package's sources, libraries and toolchain file there; every symbolic
+/// link in the copy resolves inside it ([`store::links_inside`]), so nothing the check reads is
+/// a file of the package that can change after the copy.
+pub fn package_view(wp_dir: &Path, store: &Store) -> Result<(PathBuf, HeldExe)> {
+    let view = store.dir("wpgate")?;
+    let entries = std::fs::read_dir(wp_dir)
+        .map_err(|e| Error::io(format!("listing {}", wp_dir.display()), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(format!("listing {}", wp_dir.display()), e))?;
+        let name = entry.file_name();
+        if name != ".lake" && name != ".git" {
+            store::copy_entry(&entry.path(), &view.join(&name), 0)?;
         }
-        Ok(())
-    };
-    link_all(wp_dir, view, ".lake")?;
-    let view = std::fs::canonicalize(view)
-        .map_err(|e| Error::io(format!("resolving {}", view.display()), e))?;
-    link_all(&wp_dir.join(".lake"), &view.join(".lake"), "build")?;
-    link_all(&wp_dir.join(".lake/build"), &view.join(".lake/build"), "bin")?;
-    let bin = view.join(".lake/build/bin");
-    std::fs::create_dir(&bin)
-        .map_err(|e| Error::io(format!("making the package view {}", bin.display()), e))?;
-    let bytes = util::read(&wp_dir.join(".lake/build/bin/wpgate"))?;
-    let copy = bin.join("wpgate");
-    util::write(&copy, &bytes)?;
-    let read_only = |p: &Path| {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555))
-            .map_err(|e| Error::io(format!("making {} read-only", p.display()), e))
-    };
-    read_only(&copy)?;
-    read_only(&bin)?;
-    if util::sha256_file(&copy)? != util::sha256(&bytes) {
-        return Err(Error::refused(format!(
-            "the package view's {} is not the bytes read",
-            copy.display()
-        )));
     }
-    Ok(copy)
+    let build = view.join(".lake/build");
+    store::make_dir(&view.join(".lake"))?;
+    store::make_dir(&build)?;
+    let lib = wp_dir.join(".lake/build/lib");
+    if std::fs::symlink_metadata(&lib).is_ok() {
+        store::copy_tree(&lib, &build.join("lib"))?;
+    }
+    store::make_dir(&build.join("bin"))?;
+    let bytes = util::read(&wp_dir.join(".lake/build/bin/wpgate"))?;
+    let copy = build.join("bin/wpgate");
+    store::write_new(&copy, &bytes, 0o555)?;
+    store::seal(&view)?;
+    store::links_inside(&view, &view)?;
+    let executable = store::held_copy(&copy, &bytes)?;
+    Ok((view, executable))
 }
 
-/// A Lean toolchain the record admits: the realpath of a directory given as an absolute path,
-/// with `bin/lean` an executable regular file, every symbolic link in it naming a file or
-/// directory in it, and every regular file in it as the record lists it
-/// ([`crate::provenance::check_toolchain`]).
+/// A Lean toolchain the record admits: a read-only copy in a store of the directory given as an
+/// absolute path, with `bin/lean` an executable regular file, every symbolic link in it naming a
+/// file or directory in it, and every regular file in it as the record lists it
+/// ([`crate::provenance::copy_toolchain`]). Everything after runs and reads the copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Toolchain(PathBuf);
+pub struct Toolchain {
+    root: PathBuf,
+    store: Store,
+}
 
 impl Toolchain {
     /// Admits the toolchain at `dir` against `record` (`tools/certify/toolchain.sha256` and its
-    /// sibling `toolchain.files`), running nothing.
-    pub fn admit(dir: &Path, record: &Path) -> Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
+    /// sibling `toolchain.files`), copying it into `store` and checking the copy, running
+    /// nothing.
+    pub fn admit(dir: &Path, record: &Path, store: &Store) -> Result<Self> {
         if !dir.is_absolute() {
             return Err(Error::refused(format!(
                 "the Lean toolchain {} is not an absolute path",
                 dir.display()
             )));
         }
-        let root = std::fs::canonicalize(dir)
-            .map_err(|e| Error::io(format!("resolving the Lean toolchain {}", dir.display()), e))?;
-        let lean = root.join("bin/lean");
-        let executable = std::fs::symlink_metadata(&lean)
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        if !executable {
-            return Err(Error::refused(format!("{} is not an executable file", lean.display())));
-        }
-        links_inside(&root, &root)?;
-        crate::provenance::check_toolchain(&root, record, None)?;
-        Ok(Self(root))
+        let root = crate::provenance::copy_toolchain(dir, record, store, None, &["lean"])?;
+        Ok(Self { root, store: store.clone() })
     }
 
-    /// The toolchain's root, a realpath.
+    /// The root of the toolchain's copy, a realpath.
     pub fn root(&self) -> &Path {
-        &self.0
+        &self.root
+    }
+
+    /// The store the copy is in.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 }
 
@@ -1064,32 +1034,6 @@ pub fn elan_toolchain(
         }
     };
     Ok(elan.join("toolchains").join(name.replace('/', "--").replace(':', "---")))
-}
-
-/// Refuses a symbolic link under `dir` that does not name a file or directory inside `root`, a
-/// realpath: the record lists only regular files, so a link out would reach unrecorded bytes.
-fn links_inside(root: &Path, dir: &Path) -> Result<()> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| Error::io(format!("listing {}", dir.display()), e))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| Error::io(format!("listing {}", dir.display()), e))?;
-        let path = entry.path();
-        let kind =
-            entry.file_type().map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
-        if kind.is_dir() {
-            links_inside(root, &path)?;
-        } else if kind.is_symlink() {
-            let inside = std::fs::canonicalize(&path).is_ok_and(|t| t.starts_with(root));
-            if !inside {
-                return Err(Error::refused(format!(
-                    "{} links outside the Lean toolchain {}",
-                    path.display(),
-                    root.display()
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// What identifies a file and its contents' last change: its device, inode, size, and

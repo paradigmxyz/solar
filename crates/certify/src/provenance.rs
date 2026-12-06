@@ -8,6 +8,7 @@
 use crate::{
     Error, Result,
     pins::{Env, die, git, git_line, git_with_input, head5, realpath},
+    store::Store,
     util::HeldExe,
 };
 use sha2::Digest as _;
@@ -165,9 +166,9 @@ pub fn compiler_sources_match(root: &Path, commit: &str) -> Result<bool> {
         all.extend(COMPILER_SOURCES);
         Ok(git(root, &all)?.status.success())
     };
-    Ok(quiet(&["diff", "--quiet", "HEAD"])?
+    Ok(quiet(&["diff", "--quiet", "--ignore-submodules=all", "HEAD"])?
         && git(root, ["cat-file", "-e", &format!("{commit}^{{commit}}")])?.status.success()
-        && quiet(&["diff", "--quiet", commit, "HEAD"])?)
+        && quiet(&["diff", "--quiet", "--ignore-submodules=none", commit, "HEAD"])?)
 }
 
 /// Refuses a solar built from other compiler sources than this checkout's committed ones, unless
@@ -554,12 +555,13 @@ pub fn toolchain_diff(recorded: &[u8], computed: &[u8]) -> (Vec<String>, String)
     (diffs, format!("{added} added, {missing} missing, {changed} changed"))
 }
 
-/// Checks that the toolchain at `dir` is the one `want` names: the recorded list (the bytes of
-/// `toolchain.files`, named `files_label`) must hash to `want`, and so must the computed list. On
-/// a mismatch the refusal names the added, missing and changed files. `save`, when given,
-/// receives the computed list, also on success.
+/// Checks that the toolchain at `dir`, shown as `shown`, is the one `want` names: the recorded
+/// list (the bytes of `toolchain.files`, named `files_label`) must hash to `want`, and so must the
+/// computed list. On a mismatch the refusal names the added, missing and changed files. `save`,
+/// when given, receives the computed list, also on success.
 pub fn check_toolchain_digest(
     dir: &Path,
+    shown: &Path,
     want: &Sha256,
     record_label: &str,
     recorded: &[u8],
@@ -583,7 +585,7 @@ pub fn check_toolchain_digest(
     let (diffs, counts) = toolchain_diff(recorded, &list);
     let mut lines = vec![format!(
         "the toolchain at {} is not the one {record_label} records (digest {got}, {counts}):",
-        dir.display()
+        shown.display()
     )];
     if diffs.is_empty() {
         lines.push(String::new());
@@ -598,26 +600,67 @@ pub fn check_toolchain_digest(
 /// [`check_toolchain_digest`] against the record `record` (`tools/certify/toolchain.sha256`) and
 /// its sibling `toolchain.files`.
 pub fn check_toolchain(dir: &Path, record: &Path, save: Option<&Path>) -> Result<()> {
-    let record_text = crate::util::read_to_string(record)?;
-    let want = crate::pins::parse_toolchain_sha256(&record_text)?;
-    let shown = record.display().to_string();
-    let files = PathBuf::from(format!("{}.files", shown.strip_suffix(".sha256").unwrap_or(&shown)));
-    let recorded = crate::util::read(&files)?;
-    check_toolchain_digest(dir, &want, &shown, &recorded, &files.display().to_string(), save)
+    check_toolchain_shown(dir, dir, record, save)
 }
 
-/// The toolchain of a run's Lean steps, as `scripts/certify`'s `resolve_toolchain` found it: the
-/// directory above the directory of the `lean` that `lake env which lean` names in the checkout
-/// `lean_dir`, which must be the toolchain `record` (`tools/certify/toolchain.sha256`) records
-/// ([`check_toolchain`], the computed list kept in `receipts`), with executable `bin/lean` and
-/// `bin/leanchecker`. The driver runs them, and gives them to the checker, by absolute path from
-/// it, never as lake env finds them: lake env puts each package's `.lake/build/bin` first on
-/// `PATH`, where a build could plant either.
+/// [`check_toolchain`] of the toolchain at `dir`, named `shown` in a refusal.
+fn check_toolchain_shown(
+    dir: &Path,
+    shown: &Path,
+    record: &Path,
+    save: Option<&Path>,
+) -> Result<()> {
+    let record_text = crate::util::read_to_string(record)?;
+    let want = crate::pins::parse_toolchain_sha256(&record_text)?;
+    let label = record.display().to_string();
+    let files = PathBuf::from(format!("{}.files", label.strip_suffix(".sha256").unwrap_or(&label)));
+    let recorded = crate::util::read(&files)?;
+    let files = files.display().to_string();
+    check_toolchain_digest(dir, shown, &want, &label, &recorded, &files, save)
+}
+
+/// Copies the toolchain at `dir` into `store` as its entry `toolchain` ([`Store::tree`]: every
+/// symbolic link in the copy resolves inside it) and returns the copy's root once the copy has
+/// each of `bins` as an executable regular file under `bin` and is the toolchain `record`
+/// records ([`check_toolchain`], the computed list saved to `save`). Every later step runs and
+/// reads the copy, so changing the files at `dir` after the check changes nothing.
+pub fn copy_toolchain(
+    dir: &Path,
+    record: &Path,
+    store: &Store,
+    save: Option<&Path>,
+    bins: &[&str],
+) -> Result<PathBuf> {
+    let src = std::fs::canonicalize(dir)
+        .map_err(|e| Error::io(format!("resolving the Lean toolchain {}", dir.display()), e))?;
+    let copy = store.tree(&src, "toolchain")?;
+    for b in bins {
+        let executable = std::fs::metadata(copy.join("bin").join(b))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        if !executable {
+            return Err(die(format!(
+                "the toolchain at {} has no executable bin/{b}",
+                src.display()
+            )));
+        }
+    }
+    check_toolchain_shown(&copy, &src, record, save)?;
+    Ok(copy)
+}
+
+/// The toolchain of a run's Lean steps: a copy in `store` ([`copy_toolchain`]) of the directory
+/// above the directory of the `lean` that `lake env which lean` names in the checkout `lean_dir`,
+/// as `scripts/certify`'s `resolve_toolchain` finds it, which must be the toolchain `record`
+/// (`tools/certify/toolchain.sha256`) records (the computed list kept in `receipts`), with
+/// executable `bin/lean` and `bin/leanchecker`. The driver runs them, and gives them to the
+/// checker, by absolute path in the copy, never as lake env finds them: lake env puts each
+/// package's `.lake/build/bin` first on `PATH`, where a build could plant either.
 pub fn resolve_toolchain(
     lake: &Path,
     lean_dir: &Path,
     record: &Path,
     receipts: &Path,
+    store: &Store,
 ) -> Result<PathBuf> {
     let out = Command::new(lake)
         .args(["env", "which", "lean"])
@@ -635,18 +678,8 @@ pub fn resolve_toolchain(
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| die("cannot find the toolchain"))?;
-    check_toolchain(&dir, record, Some(&receipts.join("toolchain.computed.files")))?;
-    let executable = |b: &str| {
-        std::fs::metadata(dir.join("bin").join(b))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if !executable("lean") || !executable("leanchecker") {
-        return Err(die(format!(
-            "the toolchain at {} has no bin/lean and bin/leanchecker",
-            dir.display()
-        )));
-    }
-    Ok(dir)
+    let save = receipts.join("toolchain.computed.files");
+    copy_toolchain(&dir, record, store, Some(&save), &["lean", "leanchecker"])
 }
 
 /// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them.
@@ -1136,16 +1169,30 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         crate::util::write_executable(&lake, which, 0o755);
         let receipts = t.join("receipts");
         let rec = record(&tc);
-        assert_eq!(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap(), tc);
+        let resolve = |rec: &Path| {
+            let store = Store::new_in(&t, "store").unwrap();
+            resolve_toolchain(&lake, &t, rec, &receipts, &store).map(|dir| (dir, store))
+        };
+        let (copy, store) = resolve(&rec).unwrap();
+        assert_eq!(copy, store.root().join("toolchain"));
         assert!(receipts.join("toolchain.computed.files").is_file());
-        let mut out = Vec::new();
+        // The run uses the copy checked: rewriting the toolchain in place afterwards reaches
+        // none of it.
         crate::util::write_executable(&tc.join("bin/lean"), b"#!/bin/sh\necho planted\n", 0o755);
-        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        assert_eq!(crate::util::read(&copy.join("bin/lean")).unwrap(), b"#!/bin/sh\n");
+        assert_eq!(
+            toolchain_list(&copy).unwrap(),
+            crate::util::read(&t.join("record/toolchain.files")).unwrap()
+        );
+        drop(store);
+        assert!(!copy.exists(), "the store goes with its last handle");
+        let mut out = Vec::new();
+        out.push(resolve(&rec).unwrap_err().to_string());
         std::fs::remove_file(tc.join("bin/leanchecker")).unwrap();
         let rec = record(&tc);
-        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        out.push(resolve(&rec).unwrap_err().to_string());
         crate::util::write_executable(&lake, b"#!/bin/sh\nexit 1\n", 0o755);
-        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        out.push(resolve(&rec).unwrap_err().to_string());
         let out = out.join("\n").replace(t.to_str().unwrap(), "<tmp>");
         snapbox::assert_data_eq!(
             out,
@@ -1153,7 +1200,7 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
 certify: error: the toolchain at <tmp>/toolchain is not the one <tmp>/record/toolchain.sha256 records (digest [..], 0 added, 0 missing, 1 changed):
 changed: ./bin/lean
 computed list saved to <tmp>/receipts/toolchain.computed.files
-certify: error: the toolchain at <tmp>/toolchain has no bin/lean and bin/leanchecker
+certify: error: the toolchain at <tmp>/toolchain has no executable bin/leanchecker
 certify: error: cannot find the toolchain
 "#]]
         );

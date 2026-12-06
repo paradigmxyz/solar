@@ -18,7 +18,7 @@ use solar_certify_schema::{
     pins::{BinaryPin, GitPin, PackagePin, Pins, SolcPin, ToolchainPin},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     io::Write as _,
     path::{Path, PathBuf},
@@ -374,8 +374,8 @@ const GIT_ENV: [(&str, &str); 13] = [
 ];
 
 /// The configuration every git command is given, over the repository's: no transport, hook, file
-/// system monitor or signature check.
-const GIT_CONFIG: [&str; 10] = [
+/// system monitor, signature check or recursion into submodules.
+const GIT_CONFIG: [&str; 11] = [
     "protocol.allow=never",
     "protocol.file.allow=never",
     "protocol.ext.allow=never",
@@ -386,6 +386,7 @@ const GIT_CONFIG: [&str; 10] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "log.showSignature=false",
+    "submodule.recurse=false",
 ];
 
 /// The transports [`owned_checkout`] fetches the pin over: the `https` of [`SOLIDITY_LEAN_URL`]
@@ -754,9 +755,11 @@ pub fn check_inputs(dir: &Path, base: &str, head: &str, inputs_dir: &str) -> Res
             "CERTIFY_PIN_BASE needs the inputs directory, not '{inputs_dir}'"
         )));
     }
-    let changed = git_line(dir, &["diff", "--no-renames", "--name-only", base, head], || {
-        format!("cannot diff {base}..{head}")
-    })?;
+    let changed = git_line(
+        dir,
+        &["diff", "--no-renames", "--ignore-submodules=none", "--name-only", base, head],
+        || format!("cannot diff {base}..{head}"),
+    )?;
     let prefix = format!("{inputs_dir}/");
     let mut outside: Vec<&str> = changed.lines().filter(|l| !l.starts_with(&prefix)).collect();
     if outside == ["lakefile.lean"] {
@@ -896,13 +899,22 @@ pub fn checkout(root: &Path, inputs_dir: Option<&str>, env: &Env) -> Result<Chec
                 parents[0]
             )));
         }
-        let dirty = git_line(&dir, &["status", "--porcelain", "--untracked-files=all"], || {
-            format!("cannot read the status of {shown}")
-        })?;
+        let dirty = git_line(
+            &dir,
+            &["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"],
+            || format!("cannot read the status of {shown}"),
+        )?;
         if !dirty.is_empty() {
             return Err(die(format!(
                 "the solidity-lean checkout {shown} is not clean: {}",
                 head5(&dirty, ';')
+            )));
+        }
+        let subs = submodule_problems(&dir)?;
+        if !subs.is_empty() {
+            return Err(die(format!(
+                "the solidity-lean checkout {shown} is not clean: {}",
+                head5(&subs.join("\n"), ';')
             )));
         }
         check_inputs(&dir, &pin, &head, inputs_dir)?;
@@ -993,6 +1005,105 @@ pub fn owned_checkout(dir: &Path, pin: &str, url: &str) -> Result<()> {
         format!("cannot update the submodules of {shown}"),
     )?;
     Ok(())
+}
+
+/// The problems of the submodules of the checkout `dir`, found recursively: a gitlink staged
+/// other than HEAD's, or a populated submodule that is not a checkout of its own, not at its
+/// commit or not clean. Git reads each submodule through this module's `git`, so its own
+/// configuration is checked first, and is told to ignore submodules, so no command enters one
+/// unchecked; an unpopulated submodule (a missing or empty directory) passes.
+pub fn submodule_problems(dir: &Path) -> Result<Vec<String>> {
+    let mut bad = Vec::new();
+    submodules_into(dir, "", 0, &mut bad)?;
+    Ok(bad)
+}
+
+/// How deep [`submodule_problems`] follows submodules of submodules.
+const SUBMODULE_DEPTH: usize = 8;
+
+/// [`submodule_problems`] of the checkout `dir`, shown as `shown` (its path in the outermost
+/// checkout), at nesting `depth`.
+fn submodules_into(dir: &Path, shown: &str, depth: usize, bad: &mut Vec<String>) -> Result<()> {
+    let named = |p: &str| if shown.is_empty() { p.to_string() } else { format!("{shown}/{p}") };
+    // 160000 commit OID\tPATH\0
+    let out = git(dir, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])?;
+    if !out.status.success() {
+        bad.push(format!("cannot read the tree of {}", named(".")));
+        return Ok(());
+    }
+    let head = gitlinks(&out.stdout, 2);
+    // 160000 OID STAGE\tPATH\0
+    let out = git(dir, ["ls-files", "-s", "-z"])?;
+    if !out.status.success() {
+        bad.push(format!("cannot read the index of {}", named(".")));
+        return Ok(());
+    }
+    let index = gitlinks(&out.stdout, 1);
+    for p in head.keys().chain(index.keys()).collect::<BTreeSet<_>>() {
+        if head.get(p) != index.get(p) {
+            bad.push(format!("submodule staged other than HEAD: {}", named(p)));
+        }
+    }
+    for (p, oid) in &head {
+        let full = dir.join(p);
+        let name = named(p);
+        let Ok(meta) = std::fs::symlink_metadata(&full) else { continue };
+        if !meta.is_dir() {
+            bad.push(format!("submodule is not a directory: {name}"));
+            continue;
+        }
+        let empty = std::fs::read_dir(&full)
+            .map_err(|e| Error::io(format!("reading {}", full.display()), e))?
+            .next()
+            .is_none();
+        if empty {
+            continue;
+        }
+        if depth >= SUBMODULE_DEPTH {
+            bad.push(format!("submodule nested too deep: {name}"));
+            continue;
+        }
+        let out = git(&full, ["rev-parse", "--show-toplevel"])?;
+        let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let own = out.status.success()
+            && matches!((realpath(&top), realpath(&full)), (Ok(a), Ok(b)) if a == b);
+        if !own {
+            bad.push(format!("submodule is not a checkout of its own: {name}"));
+            continue;
+        }
+        let out = git(&full, ["rev-parse", "HEAD"])?;
+        if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != oid {
+            bad.push(format!("submodule not at its commit: {name}"));
+            continue;
+        }
+        let out = git(
+            &full,
+            ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"],
+        )?;
+        if !out.status.success() || !out.stdout.is_empty() {
+            bad.push(format!("submodule not clean: {name}"));
+            continue;
+        }
+        submodules_into(&full, &name, depth + 1, bad)?;
+    }
+    Ok(())
+}
+
+/// The gitlinks (mode 160000) of NUL-separated `ls-tree` or `ls-files -s` records, by path, with
+/// the object name at field `oid_field` of the part before the tab.
+fn gitlinks(stdout: &[u8], oid_field: usize) -> BTreeMap<String, String> {
+    stdout
+        .split(|&b| b == 0)
+        .filter_map(|rec| {
+            let rec = std::str::from_utf8(rec).ok()?;
+            let (meta, path) = rec.split_once('\t')?;
+            let fields: Vec<&str> = meta.split(' ').collect();
+            if fields.first() != Some(&"160000") {
+                return None;
+            }
+            Some((path.to_string(), fields.get(oid_field)?.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1561,6 +1672,61 @@ certify: error: <repo> is at <two>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED
         let err = git(&repo, ["hash-object", "a.txt"]).unwrap_err().to_string();
         assert!(err.contains("filter.x.clean"), "{err}");
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn submodules_are_read_through_their_own_check() {
+        let f = Fixture::new();
+        let sub = f.repo.join("Certified/foo_0000abcd/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        g(&sub, &["init", "-q"]);
+        put(&sub.join("a.txt"), b"a\n");
+        let first = commit(&sub, "a");
+        put(&f.repo.join("Certified/foo_0000abcd/foo_0000abcd.sol"), b"x\n");
+        commit(&f.repo, "inputs");
+        assert!(matches!(f.run(&f.env()).unwrap().kind, CheckoutKind::Inputs { .. }));
+        let mut out = Vec::new();
+        // A filter of the submodule's own: the outer status never enters it, and the check of
+        // the submodule refuses it before git reads a file.
+        let marker = f.repo.parent().unwrap().join("ran");
+        g(&sub, &["config", "filter.x.clean", &format!("touch {}; cat", marker.display())]);
+        put(&sub.join(".git/info/attributes"), b"* filter=x\n");
+        put(&sub.join("a.txt"), b"b\n");
+        out.push(f.refused(&f.env()));
+        assert!(!marker.exists());
+        g(&sub, &["config", "--unset", "filter.x.clean"]);
+        out.push(f.refused(&f.env()));
+        g(&sub, &["checkout", "-q", "--", "a.txt"]);
+        put(&sub.join("b.txt"), b"b\n");
+        commit(&sub, "b");
+        out.push(f.refused(&f.env()));
+        let second = g(&sub, &["rev-parse", "HEAD"]);
+        g(&sub, &["reset", "-q", "--hard", &first]);
+        let link = format!("160000,{second},Certified/foo_0000abcd/sub");
+        g(&f.repo, &["update-index", "--cacheinfo", &link]);
+        out.push(f.refused(&f.env()));
+        g(&f.repo, &["reset", "-q"]);
+        std::fs::rename(sub.join(".git"), f.repo.parent().unwrap().join("subgit")).unwrap();
+        out.push(f.refused(&f.env()));
+        std::fs::remove_dir_all(&sub).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        assert!(matches!(f.run(&f.env()).unwrap().kind, CheckoutKind::Inputs { .. }));
+        let root = f.repo.parent().unwrap().to_str().unwrap().to_string();
+        let out: Vec<String> = out.iter().map(|e| e.replace(&root, "<tmp>")).collect();
+        let sub = "Certified/foo_0000abcd/sub";
+        let unclean = "certify: error: the solidity-lean checkout <repo> is not clean";
+        assert_eq!(
+            out,
+            [
+                format!(
+                    "certify: error: the git repository at <repo>/{sub} sets filter.x.clean: git would fetch or run a command reading it"
+                ),
+                format!("{unclean}: submodule not clean: {sub};"),
+                format!("{unclean}: submodule not at its commit: {sub};"),
+                format!("{unclean}: submodule staged other than HEAD: {sub};"),
+                format!("{unclean}: submodule is not a checkout of its own: {sub};"),
+            ]
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::{
     sandbox::{RUN_OUT, RUN_REPLAY},
     solc,
     step::{self, Step},
+    store::Store,
     util,
     verdict::{self, Outcome},
 };
@@ -230,8 +231,8 @@ pub struct BindArgs {
     /// The Lean package with the `wpgate` executable; without it every pair fails.
     #[arg(long, value_name = "DIR")]
     pub wp_dir: Option<PathBuf>,
-    /// The solar binary; default: this checkout's, built with its provenance.
-    #[arg(long, value_name = "PATH")]
+    /// The solar binary every compile runs a read-only copy of.
+    #[arg(long, value_name = "PATH", required = true)]
     pub solar: Option<PathBuf>,
     /// The run's directory, which must not exist; default: REPORT with the extension `d`.
     #[arg(long, value_name = "DIR")]
@@ -597,8 +598,9 @@ pub fn bind_command(
     if let Some(BindAction::Discover(d)) = &args.action {
         return discover_command(root, env, d, err);
     }
-    let (Some(inventory), Some(report)) = (&args.inventory, &args.report) else {
-        return Err(Error::refused("bind: an inventory and --report are required"));
+    let (Some(inventory), Some(report), Some(solar)) = (&args.inventory, &args.report, &args.solar)
+    else {
+        return Err(Error::refused("bind: an inventory, --report and --solar are required"));
     };
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
@@ -613,27 +615,14 @@ pub fn bind_command(
         sandbox: !args.no_sandbox,
         roots: crate::resources::Roots::system(),
     };
-    let solar = match &args.solar {
-        Some(s) => absolute_path(s)?,
-        None => {
-            build_solar(root, env)?;
-            built_solar(root, env)
-        }
-    };
-    // NOTE: the run executes only a read-only copy of solar, in a new directory beside the run's,
-    // so the binary it hashed and checks against the pin is the binary every compile runs.
-    let mut snapshot = work.clone().into_os_string();
-    snapshot.push(".solar");
-    let compile = bind::Solar::snapshot(&solar, Path::new(&snapshot), runner.clone())?;
-    // NOTE: every check runs a read-only copy of wpgate in a view of the package, a new
-    // directory beside the run's, so the checker it hashed is the checker that runs.
-    let mut view = work.clone().into_os_string();
-    view.push(".wpgate");
+    // NOTE: the run executes only read-only copies of solar, the toolchain and the package's
+    // wpgate, in a store beside the run's directory, so what it hashed and checked is what runs.
+    let store = work_store(&work)?;
+    let compile = bind::Solar::snapshot(&absolute_path(solar)?, &store, runner.clone())?;
     let wpgate = match &args.wp_dir {
         Some(wp_dir) => Some(bind::Wpgate::new(
-            &bind_toolchain(root, args.lean_toolchain.as_deref(), wp_dir, &process_var)?,
+            &bind_toolchain(root, args.lean_toolchain.as_deref(), wp_dir, &process_var, &store)?,
             wp_dir,
-            Path::new(&view),
             runner.clone(),
         )?),
         None => None,
@@ -680,18 +669,28 @@ pub fn bind_command(
 /// The Lean toolchain of `bind`'s checks: `flag` (`--lean-toolchain`), else the elan toolchain
 /// the package at `wp_dir` names under `var`'s `ELAN_HOME` or `HOME` (the process's own, which
 /// [`Env`] leaves out), admitted against the checkout's `tools/certify/toolchain.sha256` before
-/// any program runs.
+/// any program runs, as a copy in `store`.
 pub fn bind_toolchain(
     root: &Path,
     flag: Option<&Path>,
     wp_dir: &Path,
     var: &dyn Fn(&str) -> Option<String>,
+    store: &Store,
 ) -> Result<bind::Toolchain> {
     let dir = match flag {
         Some(dir) => absolute_path(dir)?,
         None => bind::elan_toolchain(var("ELAN_HOME").as_deref(), var("HOME").as_deref(), wp_dir)?,
     };
-    bind::Toolchain::admit(&dir, &root.join(crate::pins::TOOLCHAIN_SHA256_PATH))
+    bind::Toolchain::admit(&dir, &root.join(crate::pins::TOOLCHAIN_SHA256_PATH), store)
+}
+
+/// The store of the run whose directory is `work`, an absolute path: a new directory beside it
+/// named after it ([`Store::new_in`]).
+pub fn work_store(work: &Path) -> Result<Store> {
+    let (Some(parent), Some(name)) = (work.parent(), work.file_name()) else {
+        return Err(Error::refused(format!("{} has no parent directory", work.display())));
+    };
+    Store::new_in(parent, &format!("{}.store", name.to_string_lossy()))
 }
 
 /// The process's variable `key`, when set to UTF-8.
@@ -731,12 +730,11 @@ pub fn discover_command(
         sandbox: !args.no_sandbox,
         roots: crate::resources::Roots::system(),
     };
-    let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
-    let mut view = work.clone().into_os_string();
-    view.push(".wpgate");
+    let store = work_store(&work)?;
+    let compile = bind::Solar::snapshot(&absolute_path(&args.solar)?, &store, runner.clone())?;
     let toolchain =
-        bind_toolchain(root, args.lean_toolchain.as_deref(), &args.wp_dir, &process_var)?;
-    let wpgate = bind::Wpgate::new(&toolchain, &args.wp_dir, Path::new(&view), runner)?;
+        bind_toolchain(root, args.lean_toolchain.as_deref(), &args.wp_dir, &process_var, &store)?;
+    let wpgate = bind::Wpgate::new(&toolchain, &args.wp_dir, runner)?;
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),
@@ -992,12 +990,18 @@ pub fn run_prepare(
     request.constructor_widths = generic::constructor_widths(&envelope);
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
     // without the pinned solc stops here, before its request.
+    // NOTE: solc and the run's Lean toolchain run as copies in a store of the checkout's `.lake`,
+    // kept until the run ends, so what the run checked is what runs.
+    let lake_dir = lean_dir.join(".lake");
+    std::fs::create_dir_all(&lake_dir)
+        .map_err(|e| Error::io(format!("making {}", lake_dir.display()), e))?;
+    let run_store = Store::new_in(&lake_dir, "certify-store")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let solc_path = env.get("SOLC").map(PathBuf::from);
     let solc_bin =
         solc::find_solc(solc_path.as_deref(), Some(&lean_dir), home.as_deref(), &pins_doc.solc)?;
     let out_path = dir.join("solc_ast.json");
-    solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path)?;
+    solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path, &run_store)?;
     request.documents.push(solar_certify_schema::request::DocumentRef {
         kind: solar_certify_schema::Kind::SolcAst,
         path: "solc_ast.json".into(),
@@ -1083,6 +1087,7 @@ pub fn run_prepare(
         &lean_dir,
         &root.join(pins::TOOLCHAIN_SHA256_PATH),
         &receipts,
+        &run_store,
     )?;
     // Every Lean process a build's lake starts, the checker's build first, runs in a further
     // sandbox where the build directory is read-only but its own outputs (lean_iso.sh's), through
@@ -1154,7 +1159,7 @@ pub fn run_prepare(
         natspec: generic_opts.natspec,
         invariants: None,
         options: options.clone(),
-        // The path find_solc checked against the pin, the one solc_ast ran.
+        // The path find_solc checked against the pin, whose checked copy solc_ast ran.
         solc: (
             pins_doc.solc.version.clone(),
             solc_bin.display().to_string(),
@@ -1176,7 +1181,8 @@ pub fn run_prepare(
             solar.exe.path().display()
         )));
     }
-    let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
+    let (clean, _) = git(root, &["diff", "--quiet", "--ignore-submodules=all", "HEAD", "--"])?;
+    let clean = clean && pins::submodule_problems(root)?.is_empty();
     let finish = run::Finish {
         code: Code {
             commit: commit.clone(),

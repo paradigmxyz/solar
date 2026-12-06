@@ -105,7 +105,7 @@ fn refuses_a_missing_inventory() {
 error: the following required arguments were not provided:
   --inventory-sha256 <SHA256>
 
-Usage: solar-certify bind --report <PATH> --inventory-sha256 <SHA256> --solar <PATH> <INVENTORY>
+Usage: solar-certify bind --report <PATH> --solar <PATH> --inventory-sha256 <SHA256> <INVENTORY>
 
 For more information, try '--help'.
 
@@ -134,4 +134,32 @@ fn refuses_to_run_unadmitted_steps() {
     assert_eq!(body["why"][0].as_str(), line.strip_prefix("bind: "));
     assert_eq!(body["jobs"].as_array().map(Vec::len), Some(0));
     assert_eq!(body["controls"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn refuses_a_bind_without_solar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(DRIVER)
+        .arg("bind")
+        .arg(tmp.path().join("inventory.json"))
+        .arg("--report")
+        .arg(tmp.path().join("report.json"))
+        .args(["--inventory-sha256", &"0".repeat(64)])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_data_eq!(
+        stderr.replace(tmp.path().to_str().unwrap(), "[ROOT]"),
+        str![[r#"
+error: the following required arguments were not provided:
+  --solar <PATH>
+
+Usage: solar-certify bind --report <PATH> --solar <PATH> --inventory-sha256 <SHA256> <INVENTORY>
+
+For more information, try '--help'.
+
+"#]]
+    );
+    assert!(!tmp.path().join("report.json").exists());
 }

@@ -7,6 +7,7 @@
 
 use crate::{
     Error, Result,
+    store::Store,
     util::{self, HeldExe},
     verdict::{Outcome, Reason, clip, group},
 };
@@ -100,25 +101,17 @@ pub fn check_solc(solc: &Path, pin: &SolcPin) -> Result<PathBuf> {
     }
 }
 
-/// The pinned solc at `solc` ([`check_solc`]), held open: its mode and digest are read again
-/// through the descriptor that runs it, so the file hashed is the file that runs, whatever is
-/// later renamed or linked at its path or at any of its parents.
-pub fn hold_solc(solc: &Path, pin: &SolcPin) -> Result<HeldExe> {
+/// The pinned solc at `solc` ([`check_solc`]) as a read-only copy in `store` (its entry `solc`),
+/// read once, held open and digested again through the descriptor that runs it: the file hashed
+/// is the file that runs, whatever is later rewritten, renamed or linked at `solc` or at any of
+/// its parents.
+pub fn store_solc(solc: &Path, pin: &SolcPin, store: &Store) -> Result<HeldExe> {
     let path = check_solc(solc, pin)?;
-    let exe = HeldExe::open(&path)?;
-    let mode =
-        exe.file().metadata().map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
-    let why = if mode.permissions().mode() & 0o111 == 0 {
-        Some(Unpinned::NotExecutable)
-    } else if exe.sha256()? != pin.sha256 {
-        Some(Unpinned::Digest)
-    } else {
-        None
-    };
-    match why {
-        Some(e) => Err(Error::refused(format!("{} {}", path.display(), e.why(pin)))),
-        None => Ok(exe),
+    let exe = store.file(&path, "solc")?;
+    if exe.sha256()? != pin.sha256 {
+        return Err(Error::refused(format!("{} {}", path.display(), Unpinned::Digest.why(pin))));
     }
+    Ok(exe)
 }
 
 /// Why a path is not the pinned solc.
@@ -297,7 +290,7 @@ pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &S
     }
 }
 
-/// Checks that `solc` is the pinned one, runs the file it checked, held open ([`hold_solc`]), on
+/// Checks that `solc` is the pinned one, runs its checked copy in `store` ([`store_solc`]) on
 /// `source`, and writes the `solc_ast` document to `out` canonically, naming the source as `path`.
 /// Returns what solc gave and the document.
 pub fn solc_ast(
@@ -306,8 +299,9 @@ pub fn solc_ast(
     source: &Path,
     path: &str,
     out: &Path,
+    store: &Store,
 ) -> Result<(Compiled, SolcAst)> {
-    let solc = hold_solc(solc, pin)?;
+    let solc = store_solc(solc, pin, store)?;
     let source_sha256 = util::sha256_file(source)?;
     let compiled = compile(&solc, source)?;
     let doc = document(&compiled, path, source_sha256, pin);
@@ -418,13 +412,17 @@ pub fn check_source_binding(b: &Binding<'_>) -> Result<String> {
     if !module.is_file() {
         return Err(Error::refused(format!("{} is not in {}", b.file, b.lean_dir.display())));
     }
+    // NOTE: the front end runs solc by path, so it gets the path of a checked copy in a store of
+    // its own, which no change to the file found reaches.
+    let store = Store::new_in(&std::env::temp_dir(), "certify-solc")?;
+    let solc = store_solc(&solc, &pin, &store)?;
     let out = Command::new("python3")
         .arg(b.lean_dir.join("scripts/solc_ast_to_lean_source.py"))
         .arg(b.sol)
         .arg("--contract")
         .arg(b.contract)
         .arg("--solc")
-        .arg(&solc)
+        .arg(solc.path())
         .arg("--namespace")
         .arg(b.namespace)
         .arg("--body-only")
@@ -787,9 +785,9 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let out = dir.path().join("solc_ast.json");
-        let e =
-            solc_ast(&link, &pin(util::sha256(script)), &fixture("Entry.sol"), "Entry.sol", &out)
-                .unwrap_err();
+        let store = Store::new_in(dir.path(), "store").unwrap();
+        let (pin, source) = (pin(util::sha256(script)), fixture("Entry.sol"));
+        let e = solc_ast(&link, &pin, &source, "Entry.sol", &out, &store).unwrap_err();
         let e = e.to_string();
         assert!(e.starts_with("REJECTED: solc --standard-json exits 1: ran /proc/self/fd/"), "{e}");
     }
@@ -808,7 +806,9 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         let out = dir.path().join("solc_ast.json");
         std::os::unix::fs::symlink(&victim, &out).unwrap();
         let pin = pin(util::sha256(script.as_bytes()));
-        let (_, doc) = solc_ast(&solc, &pin, &fixture("Entry.sol"), "Entry.sol", &out).unwrap();
+        let store = Store::new_in(dir.path(), "store").unwrap();
+        let (_, doc) =
+            solc_ast(&solc, &pin, &fixture("Entry.sol"), "Entry.sol", &out, &store).unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(SolcAst::read(&util::read_to_string(&out).unwrap()).unwrap(), doc);
@@ -846,15 +846,20 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         let pinned = pin(util::sha256_file(&solc).unwrap());
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("solc_ast.json");
-        let (c, doc) = solc_ast(&solc, &pinned, &fixture("Entry.sol"), "Entry.sol", &out).unwrap();
+        let store = || Store::new_in(dir.path(), "store").unwrap();
+        let (c, doc) =
+            solc_ast(&solc, &pinned, &fixture("Entry.sol"), "Entry.sol", &out, &store()).unwrap();
         assert!(c.contracts.get("C").is_some());
         assert_eq!(doc.ast["nodeType"], "SourceUnit");
         assert_eq!(SolcAst::read(&util::read_to_string(&out).unwrap()).unwrap(), doc);
-        let e = solc_ast(&solc, &pinned, &fixture("Imports.sol"), "Imports.sol", &out).unwrap_err();
+        let e = solc_ast(&solc, &pinned, &fixture("Imports.sol"), "Imports.sol", &out, &store())
+            .unwrap_err();
         assert_eq!(e.exit(), 3);
         assert!(e.to_string().starts_with("BLOCKED: imports (1x, first the source imports"));
         let other = pin(util::sha256(b"other"));
-        assert!(solc_ast(&solc, &other, &fixture("Entry.sol"), "Entry.sol", &out).is_err());
+        assert!(
+            solc_ast(&solc, &other, &fixture("Entry.sol"), "Entry.sol", &out, &store()).is_err()
+        );
     }
 
     const BODY: &str = "def importedSourceName : String := \"/tmp/x/C.sol\"\ndef unit := 1\n";
@@ -1099,9 +1104,35 @@ writing to /s/solc: broken pipe
         let output = fixture("output.json");
         let script = format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", output.display());
         file(&bin.join("solc"), script.as_bytes(), 0o755);
-        let solc = hold_solc(&bin.join("solc"), &pin(util::sha256(script.as_bytes()))).unwrap();
+        let store = Store::new_in(dir.path(), "store").unwrap();
+        let pin = pin(util::sha256(script.as_bytes()));
+        let solc = store_solc(&bin.join("solc"), &pin, &store).unwrap();
         std::fs::rename(&bin, &moved).unwrap();
         file(&bin.join("solc"), b"#!/bin/sh\necho planted >&2\nexit 1\n", 0o755);
+        let compiled = compile(&solc, &fixture("Entry.sol")).unwrap();
+        let want = parse_output(&util::read_to_string(&output).unwrap(), "Entry.sol").unwrap();
+        assert_eq!(compiled.ast, want.ast);
+    }
+
+    /// solc runs its checked copy: the file found rewritten in place afterwards, its inode kept,
+    /// runs nothing else.
+    #[test]
+    fn solc_runs_its_copy_when_rewritten_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let solc_path = dir.path().join("solc");
+        let output = fixture("output.json");
+        let script = format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", output.display());
+        file(&solc_path, script.as_bytes(), 0o755);
+        let store = Store::new_in(dir.path(), "store").unwrap();
+        let solc = store_solc(&solc_path, &pin(util::sha256(script.as_bytes())), &store).unwrap();
+        let planted = b"#!/bin/sh\necho planted >&2\nexit 1\n";
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&solc_path)
+            .and_then(|mut f| f.write_all(planted))
+            .unwrap();
+        assert_eq!(util::read(&solc_path).unwrap(), planted);
         let compiled = compile(&solc, &fixture("Entry.sol")).unwrap();
         let want = parse_output(&util::read_to_string(&output).unwrap(), "Entry.sol").unwrap();
         assert_eq!(compiled.ast, want.ast);
