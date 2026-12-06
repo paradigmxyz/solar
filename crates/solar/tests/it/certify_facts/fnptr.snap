@@ -1,0 +1,1205 @@
+== FnPtr/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "FnPtr",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_ptr_assembly_copy",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4833,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 162,
+              "start": 4806
+            },
+            "tag": "custom:ensures",
+            "text": "result == x"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 95151207,
+        "signature": "bad_ptr_assembly_copy(uint256)",
+        "span": {
+          "column": 5,
+          "end": 4981,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 163,
+          "start": 4838
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_strict_only_unset",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 5015,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 168,
+              "start": 4987
+            },
+            "tag": "notice",
+            "text": "An unset pointer panics."
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 369437448,
+        "signature": "bad_strict_only_unset(uint256)",
+        "span": {
+          "column": 5,
+          "end": 5181,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 169,
+          "start": 5020
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint8",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 8
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_ptr_reinterpret",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 423623436,
+        "signature": "bad_ptr_reinterpret(uint8)",
+        "span": {
+          "column": 5,
+          "end": 5529,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 180,
+          "start": 5421
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_free_checked",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 2368,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 92,
+              "start": 2304
+            },
+            "tag": "notice",
+            "text": "A free function's checked arithmetic reverts like any other."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 2408,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 93,
+              "start": 2377
+            },
+            "tag": "custom:ensures",
+            "text": "result == 2 * x"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1034633616,
+        "signature": "ok_free_checked(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2521,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 94,
+          "start": 2413
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_ptr_param",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3659,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 127,
+              "start": 3628
+            },
+            "tag": "custom:ensures",
+            "text": "result == x - 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1096141982,
+        "signature": "bad_ptr_param(uint256)",
+        "span": {
+          "column": 5,
+          "end": 3811,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 128,
+          "start": 3664
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_ptr_assembly_copy",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4649,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 156,
+              "start": 4618
+            },
+            "tag": "custom:ensures",
+            "text": "result == x + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1326032826,
+        "signature": "ok_ptr_assembly_copy(uint256)",
+        "span": {
+          "column": 5,
+          "end": 4796,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 157,
+          "start": 4654
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_ptr_param",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3476,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 121,
+              "start": 3445
+            },
+            "tag": "custom:ensures",
+            "text": "result == x + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1367865964,
+        "signature": "ok_ptr_param(uint256)",
+        "span": {
+          "column": 5,
+          "end": 3618,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 122,
+          "start": 3481
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_ptr_local",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2643,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 99,
+              "start": 2612
+            },
+            "tag": "custom:ensures",
+            "text": "result == x + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1481220686,
+        "signature": "ok_ptr_local(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2841,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 100,
+          "start": 2648
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_free",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1998,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 80,
+              "start": 1967
+            },
+            "tag": "custom:ensures",
+            "text": "result == x + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1710791031,
+        "signature": "ok_free(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2129,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 81,
+          "start": 2003
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "by",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "bad_ptr_state",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4452,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 149,
+              "start": 4417
+            },
+            "tag": "custom:ensures",
+            "text": "total == old(total)"
+          }
+        ],
+        "outputs": [],
+        "selector": 1808041209,
+        "signature": "bad_ptr_state(uint256)",
+        "span": {
+          "column": 5,
+          "end": 4608,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 150,
+          "start": 4457
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_free",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2166,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 86,
+              "start": 2139
+            },
+            "tag": "custom:ensures",
+            "text": "result == x"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1947581804,
+        "signature": "bad_free(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2298,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 87,
+          "start": 2171
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_ptr_storage",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2306342508,
+        "signature": "bad_ptr_storage(uint256)",
+        "span": {
+          "column": 5,
+          "end": 5691,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 185,
+          "start": 5592
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "by",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ok_ptr_state",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 4203,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 141,
+              "start": 4157
+            },
+            "tag": "notice",
+            "text": "The call may write what its target writes."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 4252,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 142,
+              "start": 4212
+            },
+            "tag": "custom:ensures",
+            "text": "total == old(total) + by"
+          }
+        ],
+        "outputs": [],
+        "selector": 2468347010,
+        "signature": "ok_ptr_state(uint256)",
+        "span": {
+          "column": 5,
+          "end": 4407,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 143,
+          "start": 4257
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "bool",
+            "name": "up",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_ptr_choice",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2889,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 106,
+              "start": 2851
+            },
+            "tag": "custom:ensures",
+            "text": "up ==> result == x + 1"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 2937,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 107,
+              "start": 2898
+            },
+            "tag": "custom:ensures",
+            "text": "!up ==> result == x - 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2941824577,
+        "signature": "ok_ptr_choice(uint256,bool)",
+        "span": {
+          "column": 5,
+          "end": 3165,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 108,
+          "start": 2942
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_ptr_arithmetic",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3313266986,
+        "signature": "bad_ptr_arithmetic(uint256)",
+        "span": {
+          "column": 5,
+          "end": 5352,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 175,
+          "start": 5244
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "bool",
+            "name": "up",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_ptr_choice",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3206,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 114,
+              "start": 3175
+            },
+            "tag": "custom:ensures",
+            "text": "result == x + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3563445086,
+        "signature": "bad_ptr_choice(uint256,bool)",
+        "span": {
+          "column": 5,
+          "end": 3435,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 115,
+          "start": 3211
+        }
+      },
+      {
+        "declared_in": "FnPtr",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_ptr_library_and_free",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3860,
+              "file": "crates/verify/tests/cases/fnptr.sol",
+              "line": 133,
+              "start": 3821
+            },
+            "tag": "custom:ensures",
+            "text": "result == 3 * x + 2 * x"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3706051093,
+        "signature": "ok_ptr_library_and_free(uint256)",
+        "span": {
+          "column": 5,
+          "end": 4151,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 134,
+          "start": 3865
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "FnPtr"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "FnPtr",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "FnPtr",
+        "name": "stored",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_function_internal_pure(t_uint256)returns(t_uint256)"
+      }
+    ]
+  }
+}
+== FnPtr/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "FnPtr",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "assembly blocks have no SolidCore source semantics here (Yul: Solidity names inFn, outFn)",
+        "feature": "inline assembly",
+        "span": {
+          "column": 9,
+          "end": 1359,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 54,
+          "start": 1313
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "assembly blocks have no SolidCore source semantics here (Yul: calls add; Solidity names inFn, outFn)",
+        "feature": "inline assembly",
+        "span": {
+          "column": 9,
+          "end": 1616,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 64,
+          "start": 1562
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "assembly blocks have no SolidCore source semantics here (Yul: Solidity names inFn, outFn)",
+        "feature": "inline assembly",
+        "span": {
+          "column": 9,
+          "end": 1864,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 74,
+          "start": 1818
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 16,
+          "end": 1032,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 45,
+          "start": 1028
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 2834,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 103,
+          "start": 2830
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 3158,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 111,
+          "start": 3154
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 3428,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 118,
+          "start": 3424
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 4137,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 138,
+          "start": 4133
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 25,
+          "end": 4144,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 138,
+          "start": 4140
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 9,
+          "end": 4400,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 146,
+          "start": 4395
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 9,
+          "end": 4601,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 153,
+          "start": 4596
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 4789,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 159,
+          "start": 4777
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 18,
+          "end": 4974,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 165,
+          "start": 4962
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 16,
+          "end": 5174,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 171,
+          "start": 5170
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 16,
+          "end": 5345,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 176,
+          "start": 5330
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 16,
+          "end": 5522,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 181,
+          "start": 5506
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 16,
+          "end": 5684,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 186,
+          "start": 5675
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== L/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "L",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "L"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== L/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "L",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 408,
+          "file": "crates/verify/tests/cases/fnptr.sol",
+          "line": 14,
+          "start": 302
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}

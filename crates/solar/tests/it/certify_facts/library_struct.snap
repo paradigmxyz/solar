@@ -1,0 +1,323 @@
+== K/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "K",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "K",
+        "inputs": [
+          {
+            "abi_type": "(uint256,bool)",
+            "name": "t",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              },
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "g",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 588,
+              "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+              "line": 34,
+              "start": 566
+            },
+            "tag": "notice",
+            "text": "takes a struct"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2389450098,
+        "signature": "g((uint256,bool))",
+        "span": {
+          "column": 5,
+          "end": 682,
+          "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+          "line": 35,
+          "start": 593
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "K"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== K/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "K",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== L/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "L",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "L",
+        "inputs": [
+          {
+            "abi_type": "(uint256,uint256)",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              },
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "sum",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 127,
+              "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+              "line": 12,
+              "start": 115
+            },
+            "tag": "notice",
+            "text": "sums"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 758243821,
+        "signature": "sum(L.S)",
+        "span": {
+          "column": 5,
+          "end": 217,
+          "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+          "line": 13,
+          "start": 132
+        }
+      },
+      {
+        "declared_in": "L",
+        "inputs": [
+          {
+            "abi_type": "(uint256,uint256)[2]",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              },
+              {
+                "uint": {
+                  "bits": 256
+                }
+              },
+              {
+                "uint": {
+                  "bits": 256
+                }
+              },
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "L.E",
+            "name": "e",
+            "words": [
+              {
+                "enum": {
+                  "count": 2
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "first",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 251,
+              "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+              "line": 17,
+              "start": 227
+            },
+            "tag": "notice",
+            "text": "the first of two"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 842327922,
+        "signature": "first(L.S[2],L.E)",
+        "span": {
+          "column": 5,
+          "end": 368,
+          "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+          "line": 18,
+          "start": 256
+        }
+      },
+      {
+        "declared_in": "L",
+        "inputs": [
+          {
+            "abi_type": "(uint256,uint256)[]",
+            "name": "s",
+            "words": null
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "count",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 392,
+              "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+              "line": 22,
+              "start": 378
+            },
+            "tag": "notice",
+            "text": "counts"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3278026450,
+        "signature": "count(L.S[])",
+        "span": {
+          "column": 5,
+          "end": 487,
+          "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+          "line": 23,
+          "start": 397
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "L"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== L/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "L",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "count(L.S[]): parameter `struct L.S[]`: a dynamic array (calldata of any length)",
+        "feature": "ABI types: dynamic parameter",
+        "span": {
+          "column": 5,
+          "end": 487,
+          "file": "crates/solar/tests/it/certify_facts/library_struct.sol",
+          "line": 23,
+          "start": 397
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}

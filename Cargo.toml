@@ -1,6 +1,6 @@
 [workspace]
 members = ["benches/", "crates/*", "examples/", "tools/*"]
-exclude = ["tools/compiler-diff"]
+exclude = ["tools/certify", "tools/compiler-diff"]
 default-members = ["crates/*"]
 resolver = "2"
 
@@ -121,6 +121,7 @@ opt-level = "s"
 # compiler crates
 solar = { version = "=0.3.1", path = "crates/solar", package = "solar-compiler", default-features = false }
 solar-ast = { version = "=0.3.1", path = "crates/ast", default-features = false }
+solar-certify-schema = { version = "=0.3.1", path = "crates/certify-schema", default-features = false }
 solar-cli = { version = "=0.3.1", path = "crates/cli", default-features = false }
 solar-codegen = { version = "=0.3.1", path = "crates/codegen", default-features = false }
 solar-config = { version = "=0.3.1", path = "crates/config", default-features = false }
@@ -172,6 +173,8 @@ colorchoice = "1.0"
 # serde
 serde = "1.0"
 serde_json = "1.0"
+schemars = { version = "1.2", default-features = false, features = ["std", "derive"] }
+sha1 = { version = "0.11", default-features = false }
 sha2 = "0.11"
 toml_edit = "0.25"
 

@@ -1,0 +1,128 @@
+{
+  "body": {
+    "compiler": "0.8.39+commit.00000000.solar.0.0.0",
+    "exporter_sha256": null,
+    "functions": [
+      {
+        "failures": [
+          "9: postcondition not satisfied: limit == _limit && count == 0 (solver returned unknown (--dry-run))",
+          "4: contract invariant not established by constructor: count <= limit (solver returned unknown (--dry-run))"
+        ],
+        "function": "Counter.constructor",
+        "loops": [],
+        "status": "unknown"
+      },
+      {
+        "failures": [
+          "15: postcondition not satisfied: count == old(count) + 1 (solver returned unknown (--dry-run))",
+          "4: contract invariant not preserved: count <= limit (solver returned unknown (--dry-run))"
+        ],
+        "function": "Counter.increment",
+        "loops": [],
+        "status": "unknown"
+      },
+      {
+        "failures": [
+          "23: loop invariant not satisfied on entry: i <= n (solver returned unknown (--dry-run))",
+          "24: loop invariant not satisfied on entry: count == old(count) + i (solver returned unknown (--dry-run))",
+          "23: loop invariant not preserved by the loop body: i <= n (solver returned unknown (--dry-run))",
+          "24: loop invariant not preserved by the loop body: count == old(count) + i (solver returned unknown (--dry-run))",
+          "25: loop does not terminate: decreases clause not decreased: n - i (solver returned unknown (--dry-run))",
+          "20: postcondition not satisfied: count == old(count) + n (solver returned unknown (--dry-run))",
+          "4: contract invariant not preserved: count <= limit (solver returned unknown (--dry-run))"
+        ],
+        "function": "Counter.bump",
+        "loops": [
+          {
+            "occurrence": 0,
+            "span": {
+              "column": 9,
+              "end": 768,
+              "file": "Counter.sol",
+              "line": 26,
+              "start": 704
+            },
+            "vars": [
+              {
+                "entry": {
+                  "ssa": "count@17"
+                },
+                "entry_length": null,
+                "havocked": true,
+                "head": {
+                  "ssa": "count@27"
+                },
+                "head_length": null,
+                "kind": "storage",
+                "name": "count",
+                "offset": 0,
+                "slot": "0",
+                "sort": "Int",
+                "type": "t_uint256"
+              },
+              {
+                "entry": {
+                  "term": "0"
+                },
+                "entry_length": null,
+                "havocked": true,
+                "head": {
+                  "ssa": "i@28"
+                },
+                "head_length": null,
+                "kind": "local",
+                "name": "i",
+                "offset": null,
+                "slot": null,
+                "sort": "Int",
+                "type": null
+              },
+              {
+                "entry": {
+                  "ssa": "n@21"
+                },
+                "entry_length": null,
+                "havocked": false,
+                "head": {
+                  "ssa": "n@21"
+                },
+                "head_length": null,
+                "kind": "param",
+                "name": "n",
+                "offset": null,
+                "slot": null,
+                "sort": "Int",
+                "type": null
+              }
+            ]
+          }
+        ],
+        "status": "unknown"
+      },
+      {
+        "failures": [
+          "31: postcondition not satisfied: result == (a >= b ? a : b) (solver returned unknown (--dry-run))",
+          "32: postcondition not satisfied: result >= a && result >= b (solver returned unknown (--dry-run))"
+        ],
+        "function": "Counter.max",
+        "loops": [],
+        "status": "unknown"
+      }
+    ],
+    "options": {
+      "dry_run": true,
+      "infer": false,
+      "infer_absint": false,
+      "infer_bound_measures": false,
+      "only": null,
+      "strict": false
+    },
+    "source": {
+      "path": "Counter.sol",
+      "sha256": "f1c87a334b8db31fc8f80541febeaf8617318d20b685634f44e26c74146ad326"
+    }
+  },
+  "kind": "loop_heads",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

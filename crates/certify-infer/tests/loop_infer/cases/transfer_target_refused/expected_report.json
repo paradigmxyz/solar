@@ -1,0 +1,6 @@
+{
+  "exit": 2,
+  "fn": "ok_transfer",
+  "format": "loop infer 1",
+  "refused": "target given for leaves with a source tree"
+}

@@ -76,12 +76,31 @@ pub(crate) fn emit_requested(
     runtime_data: Option<&RuntimeDataFn<'_>>,
     capture_debug_info: ContractSelection,
 ) -> Result<Option<FxHashMap<ContractId, ContractArtifact>>> {
+    let emitted =
+        emit_requested_staged(compiler, bytecode_contracts, runtime_data, capture_debug_info);
+    let gcx = compiler.gcx();
+    // Lean stages are published only when everything succeeded; a failed compilation leaves none.
+    // Standard JSON publishes them once its output is written (`commands::compile`).
+    if !gcx.sess.opts.standard_json {
+        let succeeded = emitted.is_ok() && gcx.dcx().has_errors().is_ok();
+        solar_codegen::lean_stages::finish(gcx, succeeded)?;
+    }
+    emitted
+}
+
+fn emit_requested_staged(
+    compiler: &mut CompilerRef<'_>,
+    bytecode_contracts: ContractSelection,
+    runtime_data: Option<&RuntimeDataFn<'_>>,
+    capture_debug_info: ContractSelection,
+) -> Result<Option<FxHashMap<ContractId, ContractArtifact>>> {
     let gcx = compiler.gcx();
     if !gcx.sess.opts.language.is_source() {
         emit_ir_input(gcx)?;
         return Ok(None);
     }
 
+    crate::certify_facts::emit(gcx)?;
     let dump_contracts = codegen_dump_contracts(gcx)?;
     let pipeline_mir_output = mir_pipeline_output_requested(gcx);
     let mut capture_mir = ContractSelection::empty(gcx);
@@ -96,6 +115,9 @@ pub(crate) fn emit_requested(
         capture_evm_ir.union_with(contracts);
     }
     let mut generated_bytecode_contracts = bytecode_contracts;
+    if gcx.sess.opts.unstable.emit_lean_stages.is_some() {
+        generated_bytecode_contracts.union_with(&ContractSelection::All);
+    }
     if has_disasm_dump(gcx)
         && let Some(contracts) = &dump_contracts
     {
@@ -127,6 +149,9 @@ pub(crate) fn emit_requested(
         emit_mir_pipeline_output(gcx, artifacts.as_ref().expect("artifacts should be generated"))?;
     }
     emit_combined_json(gcx, artifacts.as_ref())?;
+    if let Some(artifacts) = &artifacts {
+        emit_lean_manifests(gcx, artifacts)?;
+    }
     if let Some(contracts) = &dump_contracts
         && has_evm_ir_dump(gcx)
     {
@@ -142,6 +167,132 @@ pub(crate) fn emit_requested(
         )?;
     }
     Ok(artifacts)
+}
+
+/// Writes the manifest of every contract whose stages `-Zemit-lean-stages` wrote.
+fn emit_lean_manifests(
+    gcx: Gcx<'_>,
+    artifacts: &FxHashMap<ContractId, ContractArtifact>,
+) -> Result {
+    if gcx.sess.opts.unstable.emit_lean_stages.is_none() {
+        return Ok(());
+    }
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let sources = gcx
+        .hir
+        .source_ids()
+        .map(|id| {
+            let file = &gcx.hir.source(id).file;
+            (file.name.display().to_string(), file.src.as_bytes())
+        })
+        .collect();
+    let binary = running_executable(gcx)?;
+    let info = lean_manifest_info(gcx, &arguments, sources, &binary);
+    let mut written = BTreeMap::new();
+    for (&id, artifact) in artifacts {
+        let name = gcx.hir.contract(id).name.as_str();
+        if let Some(other) = written.insert(name, id)
+            && other != id
+        {
+            return Err(gcx
+                .dcx()
+                .err(format!("-Zemit-lean-stages: two contracts are named `{name}`"))
+                .emit());
+        }
+        let immutables = artifact
+            .immutable_references
+            .iter()
+            .map(|reference| {
+                (reference.id, reference.start, usize::from(reference.type_size.bytes()))
+            })
+            .collect::<Vec<_>>();
+        solar_codegen::lean_stages::write_manifest(
+            gcx,
+            name,
+            &artifact.runtime,
+            !artifact.runtime_link_references.is_empty(),
+            &immutables,
+            &artifact.runtime_data,
+            &info,
+        )?;
+    }
+    Ok(())
+}
+
+/// The bytes of the running executable, whose digest the stage manifest records.
+fn running_executable(gcx: Gcx<'_>) -> Result<Vec<u8>> {
+    // The executable is this compiler's own output, not a source the source map loads.
+    #[allow(clippy::disallowed_methods)]
+    std::env::current_exe().and_then(std::fs::read).map_err(|e| {
+        gcx.dcx().err(format!("-Zemit-lean-stages: cannot read the running executable: {e}")).emit()
+    })
+}
+
+/// What a stage manifest binds besides a contract's own outputs.
+fn lean_manifest_info<'a>(
+    gcx: Gcx<'_>,
+    arguments: &'a [String],
+    sources: Vec<(String, &'a [u8])>,
+    binary: &[u8],
+) -> solar_codegen::lean_stages::ManifestInfo<'a> {
+    let remappings = gcx
+        .sess
+        .opts
+        .import_remappings
+        .iter()
+        .map(|r| (r.context.clone(), r.prefix.clone(), r.path.clone()))
+        .collect();
+    solar_codegen::lean_stages::ManifestInfo {
+        compiler: solar_config::version::solc_compat_version(),
+        arguments,
+        sources,
+        remappings,
+        build: solar_codegen::lean_stages::BuildInfo {
+            commit: solar_config::version::commit_sha(),
+            tree_clean: solar_config::version::tree_clean(),
+            profile: solar_config::version::BUILD_PROFILE,
+            binary_sha256: <sha2::Sha256 as sha2::Digest>::digest(binary).into(),
+        },
+    }
+}
+
+/// Writes the stage manifest of a MIR input, when `-Zemit-lean-stages` exported its stages.
+/// Only an input without program data or immutables can have one: assembly records where it
+/// places either for a contract, not for a MIR input, so the stages of any other input cannot be
+/// completed, which fails the compilation.
+fn emit_mir_input_manifest(
+    gcx: Gcx<'_>,
+    file: &solar_interface::source_map::SourceFile,
+    module: &Module,
+    runtime: &[u8],
+    libraries: bool,
+) -> Result {
+    if gcx.sess.opts.unstable.emit_lean_stages.is_none() {
+        return Ok(());
+    }
+    let unplaced = if !module.data.is_empty() {
+        Some("program data")
+    } else if module.iter_immutables().next().is_some() {
+        Some("immutables")
+    } else {
+        None
+    };
+    if let Some(unplaced) = unplaced {
+        return Err(gcx
+            .dcx()
+            .err(format!(
+                "-Zemit-lean-stages: the stages of MIR input `{}` cannot be completed: \
+                 assembly does not place the {unplaced} of a MIR input",
+                module.name
+            ))
+            .emit());
+    }
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let sources = vec![(file.name.display().to_string(), file.src.as_bytes())];
+    let binary = running_executable(gcx)?;
+    let info = lean_manifest_info(gcx, &arguments, sources, &binary);
+    let name = module.name.as_str();
+    solar_codegen::lean_stages::write_manifest(gcx, name, runtime, libraries, &[], &[], &info)
 }
 
 fn emit_ir_input(gcx: Gcx<'_>) -> Result {
@@ -171,7 +322,7 @@ fn emit_ir_input(gcx: Gcx<'_>) -> Result {
                     module.to_text(),
                 )?;
             }
-            emit_mir_input_artifacts(gcx, &name, module)?;
+            emit_mir_input_artifacts(gcx, source, &name, module)?;
         }
     } else {
         debug_assert!(gcx.sess.opts.language.is_evm_ir());
@@ -212,7 +363,12 @@ fn emit_ir_input(gcx: Gcx<'_>) -> Result {
 /// Compiles a MIR input module when `--emit` asks for contract outputs or `-Zdump` for code
 /// generation dumps, and emits them as for a contract named after the file and the module. MIR
 /// declares no parameter types, so the module's ABI is empty.
-fn emit_mir_input_artifacts(gcx: Gcx<'_>, file: &str, mut module: Module) -> Result {
+fn emit_mir_input_artifacts(
+    gcx: Gcx<'_>,
+    source: &solar_interface::source_map::SourceFile,
+    file: &str,
+    mut module: Module,
+) -> Result {
     let sess = gcx.sess;
     let [mut emit_abi, mut emit_hashes, mut emit_bin, mut emit_bin_runtime] = [false; 4];
     for &output in &sess.opts.emit {
@@ -254,6 +410,7 @@ fn emit_mir_input_artifacts(gcx: Gcx<'_>, file: &str, mut module: Module) -> Res
             let message = "MIR input that links libraries has no bytecode to emit";
             return Err(sess.dcx.err(message).emit());
         }
+        emit_mir_input_manifest(gcx, source, &module, &artifact.runtime, false)?;
         Some(artifact)
     } else {
         None

@@ -1,0 +1,199 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "spec_export",
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 64,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "calls",
+              "deployed"
+            ],
+            "invariants": [],
+            "name": "Entry",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "arg": {
+                          "i": 1
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Entry.echo",
+                "params": [
+                  "bool",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 2404511224,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "value"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "key": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": "bool"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [
+          [
+            "deployed",
+            [
+              [],
+              {
+                "lit": {
+                  "v": "1"
+                }
+              }
+            ]
+          ]
+        ],
+        "ctor_ghost_sets_declared": true,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "value"
+            ],
+            "name": "Entry.echo",
+            "selector": 2404511224,
+            "slots": {
+              "flat": [
+                "0"
+              ],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": true,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [
+          [
+            "Entry.echo",
+            [
+              2404511224,
+              [
+                [
+                  "calls",
+                  [
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "calls"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
+        "name": "Entry"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "0.8.39+commit.43f3cbb9.solar.0.3.1-dev",
+      "options": [],
+      "source": "Entry.sol",
+      "sourceSha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1"
+    },
+    "trusted": []
+  }
+}

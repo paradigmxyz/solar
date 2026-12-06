@@ -1,0 +1,53 @@
+{
+  "I": [
+    [
+      "le",
+      [
+        "arg",
+        0
+      ],
+      [
+        "lit",
+        10
+      ]
+    ]
+  ],
+  "I_math": [
+    "x0 <= 10"
+  ],
+  "discovery": "found",
+  "engines": {
+    "interval": {
+      "I_math": [
+        "x0 <= 10"
+      ],
+      "failed": 0,
+      "mu_math": "(10 - x0)",
+      "verdict": "found"
+    },
+    "spacer": {
+      "status": "(error \"line 3 column 19: invalid quantifier, list of sorted variables is empty\")",
+      "verdict": "undecided"
+    }
+  },
+  "exit": 0,
+  "failed": [],
+  "fn": null,
+  "format": "loop infer 1",
+  "mu": [
+    "bin",
+    "sub",
+    [
+      "lit",
+      10
+    ],
+    [
+      "arg",
+      0
+    ]
+  ],
+  "mu_math": "(10 - x0)",
+  "sequents": 36,
+  "source": "interval",
+  "target": "the source's tree (erasure)"
+}
