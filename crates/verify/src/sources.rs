@@ -746,3 +746,24 @@ fn base_path(base: &Path) -> Result<PathBuf, String> {
     };
     Err(format!("base path `{}` {why}", base.display()))
 }
+
+/// The remappings, as written, that map to an absolute path.
+pub(crate) fn absolute_remappings(remappings: &[String]) -> Vec<&str> {
+    remappings
+        .iter()
+        .filter(|r| r.split_once('=').is_some_and(|(_, to)| Path::new(to).is_absolute()))
+        .map(String::as_str)
+        .collect()
+}
+
+/// Why a closure run with the remappings `absolute` (`absolute_remappings`) names no file
+/// they map to: the loader names a file a remapping maps to an absolute path by its path from the
+/// base path, and the remapping still names the absolute path, which no file of the closure is
+/// named.
+pub(crate) fn absolute_remappings_why(absolute: &[&str]) -> String {
+    format!(
+        "the run names each file relative to the base path, and the remappings {} map to absolute \
+         paths, which name no file it read (give each target relative to the base path)",
+        absolute.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
+    )
+}

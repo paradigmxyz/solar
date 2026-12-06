@@ -1519,8 +1519,14 @@ fn closure_of(
             sha256: Sha256(sha2::Sha256::digest(f.src.as_bytes()).into()),
         })
         .collect();
-    let remappings: Vec<Remapping> = imports
-        .parsed_remappings()?
+    let parsed = imports.parsed_remappings()?;
+    // A closure is replayed from the files it lists and its remappings: a remapping to an absolute
+    // path names no file it lists.
+    let absolute = sources::absolute_remappings(&imports.remappings);
+    if !absolute.is_empty() {
+        return Err(sources::absolute_remappings_why(&absolute));
+    }
+    let remappings: Vec<Remapping> = parsed
         .into_iter()
         .map(|r| Remapping { context: r.context, prefix: r.prefix, path: r.path })
         .collect();

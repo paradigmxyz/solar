@@ -553,11 +553,15 @@ EVM share. Each contract becomes a `ContractSpec` (storage layout resolved to sl
 widths; requires, ensures, succeeds-if, old values, ghosts, quantifiers, spec functions, contract
 and struct invariants) and a `Manifest` binding it to the source file's sha256, the compiler
 named by `--lean-spec-compiler` and the runtime bytecode sha256 given by `--lean-spec-bytecode-sha256`.
-`--lean-spec-module` names the module. The export fails closed: a file with front-end errors, ghost
-code that is not erasable, imports, or a construct the Lean side has no meaning for yet (casts,
-computed shifts, `~`, `bytesN` mapping keys, `@custom:check`, assembly, arrays of structs,
-`keccak256` and the return data builtins in specs) writes nothing and exits 1. Loop invariants
-are exported but have no meaning on the Lean side yet.
+`--lean-spec-module` names the module's namespace, at least two dot-separated ASCII identifiers
+(`[A-Za-z_][A-Za-z0-9_]*`); without it the namespace is `SolidCore.Spec.Export.<file stem>`, and a
+file stem that does not make one (a non-ASCII letter, say) is refused: give the namespace. The
+export fails closed: a file with front-end errors, ghost code that is not erasable, a closure
+whose remapping maps to an absolute path (the closure names its files relative to the base path,
+so it could not be read back from them; give each target relative to the base path), or a
+construct the Lean side has no meaning for yet (casts, computed shifts, `~`, `bytesN` mapping keys,
+`@custom:check`, assembly, arrays of structs, `keccak256` and the return data builtins in specs)
+writes nothing and exits 1. Loop invariants are exported but have no meaning on the Lean side yet.
 
 `--emit-spec-json OUT.json` writes the same specs as a `spec_export` document of the
 certification schema ([`crates/certify-schema`](../certify-schema), `spec::SpecExport`), alone or

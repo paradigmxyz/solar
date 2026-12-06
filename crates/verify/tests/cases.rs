@@ -4419,6 +4419,98 @@ fn loop_heads_closure_absolute_remapping() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A spec export with a closure is replayed from the files and remappings it records, so one whose
+/// remapping maps to an absolute path, which names no file the closure lists, is refused by
+/// `--emit-spec-json` and `--emit-lean-spec`, alone or together, with that reason. Nothing is
+/// written.
+#[test]
+fn spec_export_closure_absolute_remapping() {
+    let dir = std::fs::canonicalize("tests/snapshots/imports/spec_closure").unwrap();
+    let remapping = format!("bounds/={}/bounds/", dir.to_str().unwrap());
+    let tmp = std::env::temp_dir().join(format!("solar-verify-spec-abs-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (lean, json) = (tmp.join("out.lean"), tmp.join("out.json"));
+    let (l, j) = (lean.to_str().unwrap(), json.to_str().unwrap());
+    let both = ["--emit-lean-spec", l, "--emit-spec-json", j];
+    for args in [&both[..2], &both[2..], &both[..]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(&dir)
+            .args(args)
+            .args([remapping.as_str(), "Entry.sol"])
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.contains(
+                "cannot export to Lean: the run names each file relative to the base path"
+            ) && err.contains(&format!("the remappings `{remapping}` map to absolute paths"))
+                && err.contains("give each target relative to the base path"),
+            "{args:?}: {err}"
+        );
+        assert!(!lean.exists() && !json.exists(), "{args:?} wrote an output");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A spec export with a relative remapping replays from its closure alone: the files the closure
+/// lists, copied by the paths it names them with into an empty directory (and nothing else),
+/// have the recorded SHA-256s, and exporting there with the recorded remappings writes the same
+/// document and Lean module.
+#[test]
+fn spec_export_closure_replays() {
+    use sha2::Digest;
+    use solar_certify_schema::{Body, spec::SpecExport};
+    let src = std::fs::canonicalize("tests/snapshots/imports/spec_closure").unwrap();
+    let tmp = std::env::temp_dir().join(format!("solar-verify-spec-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let replay = tmp.join("replay");
+    std::fs::create_dir_all(&replay).unwrap();
+    let export = |root: &Path, remappings: &[String], entry: &str, tag: &str| {
+        let (lean, json) = (tmp.join(format!("{tag}.lean")), tmp.join(format!("{tag}.json")));
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(root)
+            .args(["--emit-lean-spec", lean.to_str().unwrap()])
+            .args(["--emit-spec-json", json.to_str().unwrap()])
+            .args(remappings)
+            .arg(entry)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify");
+        assert!(o.status.success(), "{tag}: {}", String::from_utf8_lossy(&o.stderr));
+        (std::fs::read_to_string(lean).unwrap(), std::fs::read_to_string(json).unwrap())
+    };
+    let (lean, json) = export(&src, &["bounds/=bounds/".into()], "Entry.sol", "first");
+    let closure = SpecExport::read(&json).unwrap().closure.expect("the export names its closure");
+    for file in &closure.sources {
+        let to = replay.join(&file.path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(src.join(&file.path), &to).unwrap();
+        let sum: [u8; 32] = sha2::Sha256::digest(std::fs::read(&to).unwrap()).into();
+        assert_eq!(sum, file.sha256.0, "{}", file.path);
+    }
+    let remappings: Vec<String> = closure
+        .remappings
+        .iter()
+        .map(|r| {
+            if r.context.is_empty() {
+                format!("{}={}", r.prefix, r.path)
+            } else {
+                format!("{}:{}={}", r.context, r.prefix, r.path)
+            }
+        })
+        .collect();
+    assert_eq!(remappings, ["bounds/=bounds/"]);
+    let entry = &closure.sources.last().unwrap().path;
+    let (lean2, json2) = export(&replay, &remappings, entry, "replay");
+    let again = SpecExport::read(&json2).unwrap().closure.unwrap();
+    assert_eq!(again.source_closure_sha256, closure.source_closure_sha256);
+    assert_eq!(json2, json);
+    assert_eq!(lean2, lean);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A closure run names its file only by the path its closure lists: an entry given by any other
 /// spelling (absolute, or `./`) is refused by the spec export and the loop-head outputs, and a
 /// manifest with a closure that names a file outside it is refused by `--check-loop-heads`.
