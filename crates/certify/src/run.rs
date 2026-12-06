@@ -8,7 +8,7 @@
 
 use crate::{
     Error, Result,
-    util::{self, HeldDir, sha256},
+    util::{self, HeldDir, HeldExe, sha256},
 };
 use solar_certify_schema::{
     Body, Kind, Sha256,
@@ -21,7 +21,6 @@ use std::{
     collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 /// The solar options of a run that sets none.
@@ -293,10 +292,10 @@ impl Layout {
 }
 
 /// A solar binary to compile with.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Solar {
-    /// The binary.
-    pub path: PathBuf,
+    /// The binary, held open: every compile runs the file opened.
+    pub exe: HeldExe,
 }
 
 /// What one compile printed.
@@ -320,14 +319,16 @@ impl Solar {
         options: &[String],
         extra: &[String],
     ) -> Result<Compiled> {
-        let out = Command::new(&self.path)
+        let out = self
+            .exe
+            .command()
             .current_dir(dir)
             .arg(source)
             .args(options)
             .arg("--emit=bin-runtime")
             .args(extra)
             .output()
-            .map_err(|e| Error::io(format!("running {}", self.path.display()), e))?;
+            .map_err(|e| Error::io(format!("running {}", self.exe.path().display()), e))?;
         Ok(Compiled {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1763,5 +1764,24 @@ verdict.json
             .unwrap();
         assert_eq!(back, written);
         Record::read(&std::fs::read_to_string(dir.join("record.json")).unwrap()).unwrap();
+    }
+
+    /// A compile and the commit solar reports come from the binary opened at the check: its
+    /// directory swapped afterwards for one holding another solar runs nothing else.
+    #[test]
+    fn runs_the_solar_opened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, moved) = (tmp.path().join("bin"), tmp.path().join("moved"));
+        let echo = std::fs::read("/bin/echo").unwrap();
+        util::write_executable(&bin.join("solar"), echo, 0o755);
+        let solar = Solar { exe: HeldExe::open(&bin.join("solar")).unwrap() };
+        std::fs::rename(&bin, &moved).unwrap();
+        let commit = "d".repeat(40);
+        let planted = format!("#!/bin/sh\necho 'Commit SHA: {commit}'\n");
+        util::write_executable(&bin.join("solar"), planted, 0o755);
+        let out = solar.compile(tmp.path(), "A.sol", &["-Ogas".into()], &[]).unwrap();
+        assert_eq!(out.stdout, "A.sol -Ogas --emit=bin-runtime\n");
+        let e = crate::provenance::solar_commit(&solar.exe, None).unwrap_err().to_string();
+        assert!(e.contains("cannot read the compiler commit"), "{e}");
     }
 }

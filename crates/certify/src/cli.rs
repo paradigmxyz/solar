@@ -454,9 +454,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
 
 /// Step 2: the solar binary (`SOLAR`, else this checkout's `target/debug/solar`, built unless
 /// `CERTIFY_SKIP_BUILD`), an ELF executable whose commit's compiler sources are this checkout's
-/// committed ones unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`. Returns the binary, its commit and the
-/// caveats.
-pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<String>)> {
+/// committed ones unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`. Returns the binary, held open from its
+/// check, the commit it reports and the caveats.
+pub fn solar_binary(root: &Path, env: &Env) -> Result<(util::HeldExe, String, Vec<String>)> {
     let path = match env.get("SOLAR") {
         Some(s) => PathBuf::from(s),
         None => {
@@ -467,13 +467,13 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
         }
     };
     let path = path.canonicalize().unwrap_or(path);
-    provenance::check_solar_binary(&path)?;
-    let commit = provenance::solar_commit(&path, None)?;
+    let exe = provenance::check_solar_binary(&path)?;
+    let commit = provenance::solar_commit(&exe, None)?;
     let caveats =
         provenance::check_foreign_solar(root, &path, &commit, &pins::Env::new(env.0.clone()))?
             .into_iter()
             .collect();
-    Ok((path, commit, caveats))
+    Ok((exe, commit, caveats))
 }
 
 /// The run directory's step log, which the driver opens through its held handle.
@@ -890,10 +890,15 @@ pub fn run_prepare(
     };
 
     let _ = writeln!(out, "== 2. solar");
-    let (solar_path, commit, solar_caveats) = solar_binary(root, env)?;
+    let (exe, commit, solar_caveats) = solar_binary(root, env)?;
     caveats.extend(solar_caveats);
     let _ = writeln!(out, "solar {commit}");
-    let solar_sha = util::sha256_file(&solar_path)?.to_string();
+    // NOTE: the binary stays open from its check: its commit, its digest and every compile read or
+    // run the file opened, which must be unchanged, not even written and put back, at the end.
+    let solar = Solar { exe };
+    let solar_identity = solar.exe.identity()?;
+    let solar_sha256 = solar.exe.sha256()?;
+    let solar_sha = solar_sha256.to_string();
     caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
     let _ = writeln!(out, "solar sha256 {solar_sha}");
     // No negative control is credited yet: a checkout with their table runs only with
@@ -919,7 +924,7 @@ pub fn run_prepare(
     staging.mkdir(RUN_OUT)?;
     staging.mkdir(RUN_REPLAY)?;
     let export = run::compile_and_export(
-        &Solar { path: solar_path.clone() },
+        &solar,
         &lean_dir,
         &run_rel,
         inputs,
@@ -1165,6 +1170,12 @@ pub fn run_prepare(
         util::write(&dir.join(&layout.replay), bytes)?;
         receipts.push((layout.replay.clone(), util::sha256(bytes)));
     }
+    if solar.exe.identity()? != solar_identity {
+        return Err(Error::refused(format!(
+            "solar binary {} changed during the run",
+            solar.exe.path().display()
+        )));
+    }
     let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
     let finish = run::Finish {
         code: Code {
@@ -1179,7 +1190,7 @@ pub fn run_prepare(
         source: source_in_run,
         source_sha256: util::sha256(&source_bytes),
         compiler: export.manifest.compiler.version.clone(),
-        solar_sha256: util::sha256_file(&solar_path)?,
+        solar_sha256,
         negatives,
         admission: step::admissions(&admission_dir)?,
         receipts,

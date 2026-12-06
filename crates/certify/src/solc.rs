@@ -6,7 +6,8 @@
 //! `tools/certify/succeeds_witness.py`'s `check` and `call_term`.
 
 use crate::{
-    Error, Result, util,
+    Error, Result,
+    util::{self, HeldExe},
     verdict::{Outcome, Reason, clip, group},
 };
 use alloy_primitives::U256;
@@ -96,6 +97,27 @@ pub fn check_solc(solc: &Path, pin: &SolcPin) -> Result<PathBuf> {
             solc.display()
         ))),
         Err(e) => Err(Error::refused(format!("{} {}", solc.display(), e.why(pin)))),
+    }
+}
+
+/// The pinned solc at `solc` ([`check_solc`]), held open: its mode and digest are read again
+/// through the descriptor that runs it, so the file hashed is the file that runs, whatever is
+/// later renamed or linked at its path or at any of its parents.
+pub fn hold_solc(solc: &Path, pin: &SolcPin) -> Result<HeldExe> {
+    let path = check_solc(solc, pin)?;
+    let exe = HeldExe::open(&path)?;
+    let mode =
+        exe.file().metadata().map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+    let why = if mode.permissions().mode() & 0o111 == 0 {
+        Some(Unpinned::NotExecutable)
+    } else if exe.sha256()? != pin.sha256 {
+        Some(Unpinned::Digest)
+    } else {
+        None
+    };
+    match why {
+        Some(e) => Err(Error::refused(format!("{} {}", path.display(), e.why(pin)))),
+        None => Ok(exe),
     }
 }
 
@@ -217,7 +239,7 @@ fn escape(token: &str) -> String {
 
 /// Runs `solc` on `source` with its standard JSON input, reading imports only from the source's
 /// directory, and returns its AST and ABIs (generic.py `solc_ast`, line 239).
-pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
+pub fn compile(solc: &HeldExe, source: &Path) -> Result<Compiled> {
     let name = source
         .file_name()
         .and_then(|n| n.to_str())
@@ -226,7 +248,9 @@ pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let mut child = Command::new(solc)
+    let shown = solc.path();
+    let mut child = solc
+        .command()
         .arg("--standard-json")
         .arg("--base-path")
         .arg(dir)
@@ -236,13 +260,13 @@ pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
+        .map_err(|e| Error::io(format!("running {}", shown.display()), e))?;
     let input = standard_input(name);
     let written = child.stdin.take().expect("piped stdin").write_all(input.as_bytes());
     let out = child
         .wait_with_output()
-        .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
-    let stdout = finish(solc, written, &out)?;
+        .map_err(|e| Error::io(format!("running {}", shown.display()), e))?;
+    let stdout = finish(shown, written, &out)?;
     parse_output(&stdout, name)
 }
 
@@ -273,9 +297,9 @@ pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &S
     }
 }
 
-/// Checks that `solc` is the pinned one, runs the path it checked ([`check_solc`]) on `source`,
-/// and writes the `solc_ast` document to `out` canonically, naming the source as `path`. Returns
-/// what solc gave and the document.
+/// Checks that `solc` is the pinned one, runs the file it checked, held open ([`hold_solc`]), on
+/// `source`, and writes the `solc_ast` document to `out` canonically, naming the source as `path`.
+/// Returns what solc gave and the document.
 pub fn solc_ast(
     solc: &Path,
     pin: &SolcPin,
@@ -283,7 +307,7 @@ pub fn solc_ast(
     path: &str,
     out: &Path,
 ) -> Result<(Compiled, SolcAst)> {
-    let solc = check_solc(solc, pin)?;
+    let solc = hold_solc(solc, pin)?;
     let source_sha256 = util::sha256_file(source)?;
     let compiled = compile(&solc, source)?;
     let doc = document(&compiled, path, source_sha256, pin);
@@ -752,8 +776,8 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         );
     }
 
-    /// solc's AST comes from the path that was hashed: run through a symbolic link, the program
-    /// that runs is the link's target, as the fake solc's `$0` shows.
+    /// solc's AST comes from the file that was hashed: through a symbolic link, what runs is the
+    /// link's target, held open, as the fake solc's `$0`, its descriptor, shows.
     #[test]
     fn solc_ast_runs_the_hashed_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -766,11 +790,8 @@ no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
         let e =
             solc_ast(&link, &pin(util::sha256(script)), &fixture("Entry.sol"), "Entry.sol", &out)
                 .unwrap_err();
-        let canonical = real.canonicalize().unwrap();
-        assert_eq!(
-            e.to_string(),
-            format!("REJECTED: solc --standard-json exits 1: ran {}", canonical.display())
-        );
+        let e = e.to_string();
+        assert!(e.starts_with("REJECTED: solc --standard-json exits 1: ran /proc/self/fd/"), "{e}");
     }
 
     /// A link the checkout planted at `solc_ast.json` is replaced by the document, and the file it
@@ -1067,5 +1088,22 @@ writing to /s/solc: broken pipe
 {}
 "#]]
         );
+    }
+
+    /// solc runs from the file hashed, held open: its directory swapped afterwards for one
+    /// holding another solc runs nothing else.
+    #[test]
+    fn solc_runs_the_file_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, moved) = (dir.path().join("bin"), dir.path().join("moved"));
+        let output = fixture("output.json");
+        let script = format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", output.display());
+        file(&bin.join("solc"), script.as_bytes(), 0o755);
+        let solc = hold_solc(&bin.join("solc"), &pin(util::sha256(script.as_bytes()))).unwrap();
+        std::fs::rename(&bin, &moved).unwrap();
+        file(&bin.join("solc"), b"#!/bin/sh\necho planted >&2\nexit 1\n", 0o755);
+        let compiled = compile(&solc, &fixture("Entry.sol")).unwrap();
+        let want = parse_output(&util::read_to_string(&output).unwrap(), "Entry.sol").unwrap();
+        assert_eq!(compiled.ast, want.ast);
     }
 }

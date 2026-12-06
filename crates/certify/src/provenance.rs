@@ -8,12 +8,16 @@
 use crate::{
     Error, Result,
     pins::{Env, die, git, git_line, git_with_input, head5, realpath},
+    util::HeldExe,
 };
 use sha2::Digest as _;
 use solar_certify_schema::{Sha256, manifest::Compiler};
 use std::{
     io::Read as _,
-    os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{FileExt as _, PermissionsExt as _},
+    },
     path::{Path, PathBuf},
     process::Command,
 };
@@ -100,19 +104,18 @@ impl Caveats {
 
 /// Checks that `solar` is an executable regular file and an ELF executable, never a script that
 /// could answer `--version` for one binary and compile with another.
-pub fn check_solar_binary(solar: &Path) -> Result<()> {
-    let meta = std::fs::metadata(solar)
-        .ok()
-        .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+pub fn check_solar_binary(solar: &Path) -> Result<HeldExe> {
+    let none = || die(format!("no solar binary at {}", solar.display()));
+    let exe = HeldExe::open(solar).map_err(|_| none())?;
+    let meta = exe.file().metadata().ok().filter(|m| m.permissions().mode() & 0o111 != 0);
     if meta.is_none() {
-        return Err(die(format!("no solar binary at {}", solar.display())));
+        return Err(none());
     }
     let mut magic = [0u8; 4];
-    let read = std::fs::File::open(solar).and_then(|mut f| f.read_exact(&mut magic));
-    if read.is_err() || magic != ELF_MAGIC {
+    if exe.file().read_exact_at(&mut magic, 0).is_err() || magic != ELF_MAGIC {
         return Err(die(format!("{} is not an ELF executable", solar.display())));
     }
-    Ok(())
+    Ok(exe)
 }
 
 /// The compiler commit `solar --version` reports: its `Commit SHA:` line when that holds a full
@@ -136,20 +139,21 @@ pub fn commit_from_version(version: &str) -> Option<String> {
 
 /// The commit the solar binary was built from: the stage manifest's `compiler.commit` when it
 /// names one, else what `solar --version` reports.
-pub fn solar_commit(solar: &Path, compiler: Option<&Compiler>) -> Result<String> {
+pub fn solar_commit(solar: &HeldExe, compiler: Option<&Compiler>) -> Result<String> {
     if let Some(commit) = compiler.and_then(|c| c.commit.as_deref()) {
         return Ok(commit.to_string());
     }
-    let out = Command::new(solar)
+    let shown = solar.path().display();
+    let out = solar
+        .command()
         .arg("--version")
         .output()
-        .map_err(|e| Error::io(format!("running {} --version", solar.display()), e))?;
+        .map_err(|e| Error::io(format!("running {shown} --version"), e))?;
     if !out.status.success() {
-        return Err(die(format!("{} --version fails", solar.display())));
+        return Err(die(format!("{shown} --version fails")));
     }
-    commit_from_version(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
-        die(format!("cannot read the compiler commit from {} --version", solar.display()))
-    })
+    commit_from_version(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| die(format!("cannot read the compiler commit from {shown} --version")))
 }
 
 /// Whether the compiler sources of the solar checkout `root` are committed and the same at
@@ -837,12 +841,16 @@ certify: error: no solar binary at <tmp>/none
             profile: "debug".into(),
         };
         assert_eq!(
-            solar_commit(Path::new("/nonexistent"), Some(&compiler)).unwrap(),
+            solar_commit(&HeldExe::open(Path::new("/bin/true")).unwrap(), Some(&compiler)).unwrap(),
             "d".repeat(40)
         );
         let errs = [
-            solar_commit(Path::new("/bin/false"), None).unwrap_err().to_string(),
-            solar_commit(Path::new("/bin/echo"), None).unwrap_err().to_string(),
+            solar_commit(&HeldExe::open(Path::new("/bin/false")).unwrap(), None)
+                .unwrap_err()
+                .to_string(),
+            solar_commit(&HeldExe::open(Path::new("/bin/echo")).unwrap(), None)
+                .unwrap_err()
+                .to_string(),
         ];
         snapbox::assert_data_eq!(
             errs.join("\n"),

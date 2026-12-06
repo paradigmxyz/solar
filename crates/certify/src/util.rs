@@ -19,6 +19,7 @@ use std::{
         unix::fs::PermissionsExt,
     },
     path::{Component, Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -596,6 +597,32 @@ impl HeldExe {
             m.st_ctime,
             m.st_ctime_nsec,
         ])
+    }
+
+    /// The open file, to read its status and bytes through the descriptor.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The command that runs it: `/proc/self/fd/N`, the descriptor the process inherits, so a
+    /// script's interpreter can open it again, with its path only the program's `argv[0]`.
+    pub fn command(&self) -> Command {
+        use std::os::unix::process::CommandExt;
+        let fd = self.fd();
+        let mut cmd = Command::new(format!("/proc/self/fd/{fd}"));
+        cmd.arg0(&self.path);
+        // NOTE: only the started process clears close-on-exec, so no other child gets the
+        // descriptor.
+        // SAFETY: fcntl is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd
     }
 
     /// The same file named `path` in messages, for a test's arguments.
