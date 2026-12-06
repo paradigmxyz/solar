@@ -150,6 +150,8 @@ impl AsmCert {
     /// block), `cert.calls` is false (each is for code without calls), the base certificate has
     /// no needs, types or creations (each context has its own), and `maxs` has one entry per
     /// block of `ctxs`, the largest `max` of that block's contexts (0 for a block without one).
+    /// On all three, `cert.top`, each word of `knowns` and `gas_bound`, which the checker
+    /// reads as natural numbers, are not negative.
     ///
     /// The memory bound of `boundedMemory` names a slot and a block, each slot a word (not
     /// negative and below 2^256, where it would alias a lower slot), each block one of the
@@ -216,6 +218,22 @@ impl AsmCert {
                     "the base of a certificate with contexts has no needs, types or creations"
                         .to_string(),
                 );
+            }
+            if c.top.is_negative() {
+                why.push(format!("the route {route}'s cert.top {} is negative", c.top.as_str()));
+            }
+            for (b, row) in self.knowns.iter().flatten().enumerate() {
+                for w in row.iter().flatten().filter(|w| w.is_negative()) {
+                    why.push(format!(
+                        "the route {route}'s knowns give block {b} the word {}, which is negative",
+                        w.as_str()
+                    ));
+                }
+            }
+            if let Some(g) = &self.gas_bound
+                && g.is_negative()
+            {
+                why.push(format!("the route {route}'s gas bound {} is negative", g.as_str()));
             }
         }
         if contexts && let Some(ctxs) = &self.ctxs {

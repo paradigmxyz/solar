@@ -174,3 +174,60 @@ fn a_bounded_memory_certificate_without_its_bound_is_not_written() {
         assert!(e.why.contains("route boundedMemory has no memory bound"), "{e}");
     }
 }
+
+/// The routes with contexts, each certificate.
+fn contexts_routes() -> [AsmCert; 3] {
+    [
+        run_contexts(),
+        cert(examples::known_contexts_asm_cert()),
+        cert(examples::bounded_memory_asm_cert()),
+    ]
+}
+
+// The checker reads `cert.top`, each word of `knowns` and `gas_bound` as natural numbers
+// (`AsmCertJ.toDoc`'s `parseDec`); every other number of a certificate is a `u32` or a `u64`,
+// and the memory bound's are checked on their own. On each route with contexts, each of the three
+// that the route reads is refused at -1, when written and when read.
+
+#[test]
+fn the_contexts_routes_refuse_a_negative_top() {
+    for mut c in contexts_routes() {
+        let route = c.route.name();
+        c.cert.top = Int::from(-1);
+        refused(c, &format!("the route {route}'s cert.top -1 is negative"));
+    }
+}
+
+#[test]
+fn the_contexts_routes_refuse_a_negative_known_word() {
+    for mut c in contexts_routes().into_iter().filter(|c| c.knowns.is_some()) {
+        let route = c.route.name();
+        c.knowns.as_mut().unwrap()[1][0] = Some(Int::from(-1));
+        refused(
+            c,
+            &format!("the route {route}'s knowns give block 1 the word -1, which is negative"),
+        );
+    }
+}
+
+#[test]
+fn the_contexts_routes_refuse_a_negative_gas_bound() {
+    for c in contexts_routes().into_iter().filter(|c| c.gas_bound.is_some()) {
+        let route = c.route.name();
+        refused(
+            AsmCert { gas_bound: Some(Int::from(-1)), ..c },
+            &format!("the route {route}'s gas bound -1 is negative"),
+        );
+    }
+}
+
+/// The routes before 2.5 read as they did: a `contexts` certificate with a negative `top` is
+/// still written and read.
+#[test]
+fn earlier_routes_keep_their_numbers() {
+    let mut c = cert(examples::example(Kind::AsmCert));
+    assert_eq!(c.route, AsmRoute::Contexts);
+    c.cert.top = Int::from(-1);
+    let text = Envelope::new(c.clone()).to_json();
+    assert_eq!(Envelope::from_json(&text).unwrap().document, c.into());
+}
