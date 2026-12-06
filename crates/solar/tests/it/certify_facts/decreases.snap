@@ -1,7 +1,7 @@
 == Dec/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -196,7 +196,7 @@
 == Dec/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "Dec",

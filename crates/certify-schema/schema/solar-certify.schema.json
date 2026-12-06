@@ -743,6 +743,29 @@
         }
       ]
     },
+    "Budget": {
+      "additionalProperties": false,
+      "description": "One module's Lean budget.",
+      "properties": {
+        "heartbeats": {
+          "description": "`maxHeartbeats`, in thousands.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_rec_depth": {
+          "description": "`maxRecDepth`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "heartbeats",
+        "max_rec_depth"
+      ],
+      "type": "object"
+    },
     "Bundle": {
       "additionalProperties": false,
       "description": "`Bundle`: a contract's specs and the fuel spec functions unfold with.",
@@ -4509,8 +4532,15 @@
       "additionalProperties": false,
       "description": "Lean resource settings for the run.",
       "properties": {
+        "budgets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Budget"
+          },
+          "description": "The budget of each module whose part needs one other than `heartbeats` and\n`max_rec_depth`, by its full module name (`entry_f4f02513.Proofs.Runs.Evm1`): the part\nelaborating that module runs with it, every other part with the request's. Always written,\n`{}` when no module has its own.",
+          "type": "object"
+        },
         "heartbeats": {
-          "description": "`maxHeartbeats` for the run's proofs.",
+          "description": "`maxHeartbeats` for the run's proofs, in thousands.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -4526,6 +4556,7 @@
         }
       },
       "required": [
+        "budgets",
         "heartbeats",
         "max_rec_depth"
       ],
@@ -9415,7 +9446,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.5. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.6. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -9430,7 +9461,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9454,7 +9485,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9478,7 +9509,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9502,7 +9533,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9526,7 +9557,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9550,7 +9581,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9574,7 +9605,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9598,7 +9629,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9622,7 +9653,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9646,7 +9677,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9670,7 +9701,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9694,7 +9725,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9718,7 +9749,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9742,7 +9773,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9766,7 +9797,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9790,7 +9821,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9814,7 +9845,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9838,7 +9869,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9862,7 +9893,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9886,7 +9917,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9910,7 +9941,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9934,7 +9965,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9958,7 +9989,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -9982,7 +10013,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [
@@ -10006,7 +10037,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.5"
+          "const": "2.6"
         }
       },
       "required": [

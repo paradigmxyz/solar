@@ -74,7 +74,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = V2_5;
+pub const VERSION: Version = V2_6;
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -344,9 +344,23 @@ fn decode_pins_2_1(body: &str) -> serde_json::Result<Document> {
 }
 
 /// A 2.0, 2.1 or 2.2 `certify_request`, read as the current version states it
-/// ([`request::v2_1::upgrade`]): a run without a frozen source closure.
+/// ([`request::v2_1::upgrade`]): a run without a frozen source closure, refused as the
+/// current version is when its Lean budget is not one a part may run with.
 fn decode_certify_request_2_1(body: &str) -> serde_json::Result<Document> {
-    Ok(request::v2_1::upgrade(strict::from_str(body)?).into())
+    checked(request::v2_1::upgrade(strict::from_str(body)?).into())
+}
+
+/// A `certify_request` at the current version, refused when its Lean budget is not one a part
+/// may run with ([`request::LeanOptions::validate`]).
+fn decode_certify_request(body: &str) -> serde_json::Result<Document> {
+    checked(strict::from_str::<request::CertifyRequest>(body)?.into())
+}
+
+/// A 2.3, 2.4 or 2.5 `certify_request`, read as the current version states it
+/// ([`request::v2_5::upgrade`]): no module with a budget of its own, refused as the current
+/// version is when its Lean budget is not one a part may run with.
+fn decode_certify_request_2_5(body: &str) -> serde_json::Result<Document> {
+    checked(request::v2_5::upgrade(strict::from_str(body)?).into())
 }
 
 /// A 2.0, 2.1 or 2.2 `record`, read as the current version states it ([`run::v2_1::upgrade`]): a
@@ -515,9 +529,9 @@ fn checked(document: Document) -> serde_json::Result<Document> {
 /// Whether a document holds the rules the current version's decoder of its kind checks beyond
 /// its shape, or why not, in the words that decoder refuses it with: a `source_facts`'s loops, a
 /// `spec_export`'s and a `loop_heads`' closure, a `solc_ast`'s closure, a `lean_report`'s
-/// companions and capabilities, an `asm_cert`'s route fields and a `source_differential`'s
-/// report. [`Envelope::try_to_json`] refuses what it refuses, so that what is written reads
-/// back.
+/// companions and capabilities, an `asm_cert`'s route fields, a `certify_request`'s Lean budget
+/// and a `source_differential`'s report. [`Envelope::try_to_json`] refuses what it refuses, so that
+/// what is written reads back.
 fn rules(document: &Document) -> Result<(), String> {
     let (what, why) = match document {
         Document::SourceFacts(d) => ("a source_facts whose loops do not hold", d.validate()),
@@ -534,6 +548,10 @@ fn rules(document: &Document) -> Result<(), String> {
             ("a lean_report whose companions or capabilities do not hold", d.validate())
         }
         Document::AsmCert(d) => ("an asm_cert whose route's fields do not hold", d.validate()),
+        Document::CertifyRequest(d) => (
+            "a certify_request whose Lean budget a part may not run with",
+            d.lean.validate().map_err(|e| vec![e]),
+        ),
         Document::SourceDifferential(d) => {
             return match d {
                 differential::SourceDifferential::Ran(r) => r.validate(),
@@ -579,10 +597,16 @@ const V2_2: Version = Version { major: 2, minor: 2 };
 const V2_3: Version = Version { major: 2, minor: 3 };
 const V2_4: Version = Version { major: 2, minor: 4 };
 const V2_5: Version = Version { major: 2, minor: 5 };
+const V2_6: Version = Version { major: 2, minor: 6 };
 
 /// Every document this crate reads: its kind, the version it was written at, and the decoder of
 /// that version's wire shape. A version is read only by its own row; a kind at a version without
 /// a row is refused.
+///
+/// 2.6 added `certify_request`'s `lean.budgets`, each module's own Lean budget, which a 2.6
+/// request requires (with every value within its cap, [`request::LeanOptions::validate`]) and a
+/// 2.0 to 2.5 one reads as `{}`; a 2.0 to 2.5 one that names it is refused. Every other kind's
+/// 2.5 shape is its 2.6 shape.
 ///
 /// 2.5 added `asm_cert`'s routes `runContexts`, `knownContexts` and `boundedMemory`, for which
 /// a 2.0 to 2.4 `asm_cert` is refused, and its `mem`, the memory bound of `boundedMemory`, which
@@ -609,6 +633,31 @@ const V2_5: Version = Version { major: 2, minor: 5 };
 /// `FnFacts.unclassified`, and moved the ghost assignments out of the bundle; every other kind's
 /// 2.0 shape is its 2.1 shape.
 pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_6, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_6, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_6, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_6, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_6, decode_spec_export),
+    (Kind::LoopHeads, V2_6, decode_loop_heads),
+    (Kind::SourceFacts, V2_6, decode_source_facts),
+    (Kind::Pins, V2_6, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_6, decode_asm_cert),
+    (Kind::LeanReport, V2_6, decode_lean_report),
+    (Kind::ReplayReceipt, V2_6, decode_replay_receipt),
+    (Kind::Admission, V2_6, decode::<run::Admission>),
+    (Kind::Verdict, V2_6, decode::<run::Verdict>),
+    (Kind::Record, V2_6, decode::<run::Record>),
+    (Kind::RunManifest, V2_6, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_6, decode_certify_request),
+    (Kind::SolcAst, V2_6, decode_solc_ast),
+    (Kind::BindingInventory, V2_6, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_6, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_6, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_6, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_6, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_6, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_6, decode::<spec_apply::SpecApplication>),
+    (Kind::SourceDifferential, V2_6, decode_source_differential),
     (Kind::Stage, V2_5, decode::<stage::Stage>),
     (Kind::StageManifest, V2_5, decode::<manifest::StageManifest>),
     (Kind::Schedule, V2_5, decode::<manifest::Schedule>),
@@ -624,7 +673,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_5, decode::<run::Verdict>),
     (Kind::Record, V2_5, decode::<run::Record>),
     (Kind::RunManifest, V2_5, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_5, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_5, decode_certify_request_2_5),
     (Kind::SolcAst, V2_5, decode_solc_ast),
     (Kind::BindingInventory, V2_5, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_5, decode::<binding::BindingReport>),
@@ -649,7 +698,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_4, decode::<run::Verdict>),
     (Kind::Record, V2_4, decode::<run::Record>),
     (Kind::RunManifest, V2_4, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_4, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_4, decode_certify_request_2_5),
     (Kind::SolcAst, V2_4, decode_solc_ast),
     (Kind::BindingInventory, V2_4, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_4, decode::<binding::BindingReport>),
@@ -674,7 +723,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_3, decode::<run::Verdict>),
     (Kind::Record, V2_3, decode_record_2_3),
     (Kind::RunManifest, V2_3, decode_run_manifest_2_3),
-    (Kind::CertifyRequest, V2_3, decode::<request::CertifyRequest>),
+    (Kind::CertifyRequest, V2_3, decode_certify_request_2_5),
     (Kind::SolcAst, V2_3, decode_solc_ast_2_3),
     (Kind::BindingInventory, V2_3, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_3, decode::<binding::BindingReport>),

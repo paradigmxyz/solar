@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "certify_request",
   "body": {
     "any_caller": true,
@@ -40,6 +40,12 @@
       }
     ],
     "lean": {
+      "budgets": {
+        "entry_f4f02513.Proofs.Runs.Evm1": {
+          "heartbeats": 8000000,
+          "max_rec_depth": 100000
+        }
+      },
       "heartbeats": 2000000,
       "max_rec_depth": null
     },

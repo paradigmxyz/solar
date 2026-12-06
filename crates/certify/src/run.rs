@@ -657,7 +657,7 @@ pub fn request(
         source_closure_sha256: None,
         documents,
         constructor_args: Vec::new(),
-        lean: LeanOptions { heartbeats: inputs.heartbeats, max_rec_depth: inputs.max_rec_depth },
+        lean: LeanOptions::new(inputs.heartbeats, inputs.max_rec_depth),
         report: layout.report.clone(),
         succeeds_witness: None,
         routes: Vec::new(),

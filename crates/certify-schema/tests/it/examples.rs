@@ -26,8 +26,8 @@ use solar_certify_schema::{
     },
     pins::{BinaryPin, GitPin, PackagePin, Pins, SolcPin, ToolchainPin},
     request::{
-        CertifyRequest, DocumentRef, FunctionRoute, LeanOptions, Negative, Route, SucceedsWitness,
-        Tier,
+        Budget, CertifyRequest, DocumentRef, FunctionRoute, LeanOptions, Negative, Route,
+        SucceedsWitness, Tier,
     },
     run::{Admission, Blocked, Code, Hashes, Record, RunManifest, Status, Verdict},
     source::{
@@ -890,7 +890,15 @@ fn request() -> Document {
             doc(Kind::AsmCert, "asm_cert.json", 0xac),
         ],
         constructor_args: vec![],
-        lean: LeanOptions { heartbeats: 2000000, max_rec_depth: None },
+        lean: LeanOptions {
+            heartbeats: 2000000,
+            max_rec_depth: None,
+            // A stage proof that needs more than the request gives every part.
+            budgets: BTreeMap::from([(
+                "entry_f4f02513.Proofs.Runs.Evm1".into(),
+                Budget { heartbeats: 8000000, max_rec_depth: 100000 },
+            )]),
+        },
         report: "report.json".into(),
         succeeds_witness: Some(SucceedsWitness {
             function: "Entry.echo".into(),

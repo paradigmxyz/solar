@@ -1709,7 +1709,7 @@ mod tests {
                 sha256: digest(&manifest_text),
             }],
             constructor_args: vec![],
-            lean: LeanOptions { heartbeats: 200000, max_rec_depth: None },
+            lean: LeanOptions::new(200000, None),
             report: "report.json".into(),
             succeeds_witness: None,
             routes: vec![],

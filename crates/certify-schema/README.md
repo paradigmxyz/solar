@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.5", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.6", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -40,7 +40,7 @@ Every file is an envelope:
 | `asm_cert`, `loop_fuel` | driver | Lean | untrusted certificates the kernel re-checks |
 | `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module, with each headline theorem's non-vacuity companion and the tool's capabilities; the kernel replay of a closure, with the digest of the statement it replayed and the companion it covered |
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
-| `certify_request` | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names, the succeeds-if witness, each loop function's route, any-caller, constructor widths and the negative control it is |
+| `certify_request` | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names, the succeeds-if witness, each loop function's route, any-caller, constructor widths, the negative control it is, and the Lean budget of its parts and of each module that needs its own |
 | `solc_ast` | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end; in a closure run, the closure's listing and every unit's AST |
 | `source_differential` | driver (the differential harness) | driver, reviewers | the differential harness's report of one contract: solc's bytecode, solar's runtime bytecode and SolidCore's semantics of the source compared call by call |
 | `binding_inventory`, `binding_report` | the stage-pair binding's owner; driver | driver; reviewers | the exact jobs and stage pairs a binding run must check, and the fail-closed report of checking them |
@@ -219,6 +219,18 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   reader validates the fields each route reads. A 2.0 to 2.4 `asm_cert` reads with `mem` null
   (`cert::v2_4`); one of the three routes, or with a `mem`, is refused. Every other kind's 2.4
   shape is its 2.5 shape, and reads with the same types.
+- **2.6**: `certify_request`'s `lean` adds `budgets`, each module's own Lean budget
+  (`request::Budget`: `heartbeats` in thousands, as `maxHeartbeats` counts them, and
+  `max_rec_depth`) by its full module name, always written (`{}` when no module has its own).
+  A 2.6 request requires it, and its reader refuses a request whose `heartbeats`,
+  `max_rec_depth` or any budget's value is 0 (no limit, to Lean) or above its cap
+  (`request::MAX_HEARTBEATS`, 50,000,000; `request::MAX_REC_DEPTH`, 100,000), and a budget of a
+  name that is not a module's. A 2.0 to 2.5 request reads with none (`request::v2_5`,
+  `request::v2_1`), and one that names `budgets` is refused; it is held to the same caps as it
+  upgrades, and the writers refuse what the reader refuses. Lean's reader at `46492dc3e`
+  (`checkBudgets`) checks only the budgets, so a request whose own `heartbeats` or
+  `max_rec_depth` is 0 or above its cap reads there and is refused here. Every other kind's 2.5
+  shape is its 2.6 shape, and reads with the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

@@ -9,6 +9,7 @@ use super::{
 use solar_certify_schema::{
     Document, Envelope, Int, Kind, VERSION,
     cert::{AsmCert, AsmRoute, Frames},
+    request::{CertifyRequest, LeanOptions},
 };
 
 #[test]
@@ -28,7 +29,8 @@ fn a_run_contexts_certificate_reads_back() {
     assert_eq!(Envelope::from_json(&text).unwrap().document, document);
 }
 
-/// The current shape at an earlier `version`: an `asm_cert` without `mem`, which 2.5 adds.
+/// The current shape at an earlier `version`: an `asm_cert` without `mem`, which 2.5 adds, and a
+/// `certify_request` without empty `budgets`, which 2.6 adds.
 fn at(text: &str, version: &str) -> String {
     let at = text.replacen(
         &format!(r#""version": "{VERSION}""#),
@@ -36,7 +38,8 @@ fn at(text: &str, version: &str) -> String {
         1,
     );
     assert_ne!(at, text);
-    at.replacen("\n    \"mem\": null,", "", 1)
+    let at = at.replacen("\n    \"mem\": null,", "", 1);
+    at.replacen("\n      \"budgets\": {},", "", 1)
 }
 
 /// 2.5 adds the routes `runContexts`, `knownContexts` and `boundedMemory`: an `asm_cert` of one
@@ -73,12 +76,19 @@ fn earlier_versions_refuse_the_routes() {
     }
 }
 
-/// Every other kind's 2.4 shape is its 2.5 shape, and an `asm_cert`'s is its 2.5 shape without
-/// `mem`: each example reads at 2.4 as itself.
+/// Every other kind's 2.4 shape is its current shape, an `asm_cert`'s is its current shape
+/// without `mem`, and a `certify_request`'s without `budgets`: each example, a request's without
+/// its module budgets, reads at 2.4 as itself.
 #[test]
 fn every_other_kind_reads_at_2_4() {
     for &kind in Kind::ALL {
-        let document = examples::example(kind);
+        let document = match examples::example(kind) {
+            Document::CertifyRequest(r) => {
+                let lean = LeanOptions::new(r.lean.heartbeats, r.lean.max_rec_depth);
+                CertifyRequest { lean, ..r }.into()
+            }
+            other => other,
+        };
         let read = Envelope::from_json(&at(&Envelope::new(document.clone()).to_json(), "2.4"))
             .unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert_eq!(read.version.to_string(), "2.4");

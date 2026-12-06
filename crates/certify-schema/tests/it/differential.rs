@@ -132,7 +132,7 @@ fn source_differential_refuses_unprefixed_arguments() {
 #[test]
 fn source_differential_reads_only_at_its_version() {
     let versions: Vec<_> = readable_versions(Kind::SourceDifferential).collect();
-    assert_eq!(versions, [VERSION, "2.4".parse().unwrap()]);
+    assert_eq!(versions, [VERSION, "2.5".parse().unwrap(), "2.4".parse().unwrap()]);
 }
 
 /// The committed stopped example, its verdict replaced by `verdict`.

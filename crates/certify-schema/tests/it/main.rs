@@ -2,6 +2,7 @@
 
 mod binop_mod;
 mod bounded_memory;
+mod budgets;
 mod differential;
 mod differential_sweep;
 mod examples;
@@ -37,6 +38,7 @@ const RELEASED: &[(&str, &str)] = &[
     ("2.3", "eaeb1c826cce7fdd3962d4216313f3984a95cae4afc3c1f3a9d540ba52e41cef"),
     ("2.4", "475e61dfe8a78b9aef73646c70b11e8a035a64b00f942cdd65b7cb9c1063849f"),
     ("2.5", "2b2b9222db19663a446f294bfeae3f05ce99f901cb8ed16ecb7035fd4c70524c"),
+    ("2.6", "7fea3c819f09e5904271c8b9d576c3a9f9ac9fb8752a93d85b71f5e6d5ccfd24"),
 ];
 
 /// Version 2.4, which the tests of the fields it added read earlier versions against.
@@ -740,11 +742,16 @@ fn pins_before_2_2_read_without_packages() {
 /// old shapes here.
 #[test]
 fn requests_and_records_before_closures_read_without_one() {
-    use solar_certify_schema::{lean::ReplayReceipt, request::CertifyRequest, run::Record};
+    use solar_certify_schema::{
+        lean::ReplayReceipt,
+        request::{CertifyRequest, LeanOptions},
+        run::Record,
+    };
     let without = |document: Document| -> Document {
         match document {
             Document::CertifyRequest(r) => {
-                CertifyRequest { source_closure_sha256: None, ..r }.into()
+                let lean = LeanOptions::new(r.lean.heartbeats, r.lean.max_rec_depth);
+                CertifyRequest { source_closure_sha256: None, lean, ..r }.into()
             }
             Document::Record(r) => Record {
                 source_closure_sha256: None,
@@ -755,8 +762,11 @@ fn requests_and_records_before_closures_read_without_one() {
             other => other,
         }
     };
-    let old_replay =
-        |t: &str| drop_line(&drop_line(t, "\"companion\": null,"), "\"statement_sha256\": null,");
+    // NOTE: the shapes before closures name no module budgets either.
+    let old_replay = |t: &str| {
+        let t = drop_line(&drop_line(t, "\"companion\": null,"), "\"statement_sha256\": null,");
+        drop_line(&t, "\"budgets\": {},")
+    };
     for kind in [Kind::CertifyRequest, Kind::Record] {
         let document = without(examples::example(kind));
         let text = Envelope::new(document.clone()).to_json();
@@ -808,7 +818,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.5","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.6","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"

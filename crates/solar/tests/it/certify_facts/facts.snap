@@ -1,7 +1,7 @@
 == Base/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -107,7 +107,7 @@
 == Base/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "Base",
@@ -164,7 +164,7 @@
 == Child/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -224,7 +224,7 @@
 == Child/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "Child",
@@ -236,7 +236,7 @@
 == Facts/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -1168,7 +1168,7 @@
 == Facts/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "Facts",
@@ -1694,7 +1694,7 @@
 == IVault/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -1781,7 +1781,7 @@
 == IVault/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "IVault",
@@ -1793,7 +1793,7 @@
 == Math/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -1857,7 +1857,7 @@
 == Math/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.5",
+  "version": "2.6",
   "kind": "source_facts",
   "body": {
     "contract": "Math",
