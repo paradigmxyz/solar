@@ -551,9 +551,17 @@ fn first_diff(
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            // A key only one side has differs even when the other side's value is null: a
+            // manifest that writes `null` for a field its form omits is not in that form.
             keys.into_iter().find_map(|k| {
-                let n = |v: Option<&Value>| v.cloned().unwrap_or(Value::Null);
-                first_diff(&n(x.get(k)), &n(y.get(k)), &format!("{path}.{k}"))
+                let p = format!("{path}.{k}");
+                match (x.get(k), y.get(k)) {
+                    (Some(u), Some(v)) => first_diff(u, v, &p),
+                    (u, v) => {
+                        let n = |v: Option<&Value>| v.cloned().unwrap_or(Value::Null);
+                        Some((p, n(u), n(v)))
+                    }
+                }
             })
         }
         (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x

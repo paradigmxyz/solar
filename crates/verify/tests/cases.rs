@@ -1734,6 +1734,26 @@ fn loop_heads() {
     })
     .unwrap();
     let typed = serde_json::to_value(&good).unwrap();
+    // Nor one that writes `null` for a field its form omits: a loop's file, or the closure.
+    let mut file_null = typed.clone();
+    let (f, with_loop) = file_null["functions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+        .find(|(_, f)| !f["loops"].as_array().unwrap().is_empty())
+        .expect("a function with a loop");
+    with_loop["loops"][0]["file"] = serde_json::Value::Null;
+    let mut closure_null = typed.clone();
+    closure_null["closure"] = serde_json::Value::Null;
+    for (json, why) in [
+        (file_null, format!("in its schema's form: functions[{f}].loops[0].file is null")),
+        (closure_null, "in its schema's form: closure is null".into()),
+    ] {
+        let (code, _, err) = check_json(json.to_string());
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains("error: --check-loop-heads") && err.contains(&why), "{err}");
+    }
     for (json, why) in [
         (source_array, "not a loop-head manifest in its schema's form: source is"),
         (positional(typed.clone(), 1).to_string(), "not a loop-head manifest in its schema's form"),
