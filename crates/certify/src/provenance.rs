@@ -917,7 +917,7 @@ fn commit_tree(dir: &Path, rev: &str) -> Result<(String, usize)> {
 }
 
 /// The bytes of the file `path` (a file or an executable one) in the tree of the commit `rev` of
-/// the git repository at `dir`, read through verified objects alone ([`verified_objects`]): the
+/// the git repository at `dir`, read through verified objects alone (`verified_objects`): the
 /// commit, each tree on the path and the blob, each checked to hash to its ID before it is used.
 pub fn verified_file(dir: &Path, rev: &str, path: &str) -> Result<Vec<u8>> {
     let refuse = |what: String| die(format!("{rev}:{path} in {}: {what}", dir.display()));
@@ -948,7 +948,7 @@ pub fn verified_file(dir: &Path, rev: &str, path: &str) -> Result<Vec<u8>> {
 
 /// The digest a `PackagePin` pins: that of the tree of the commit `rev` as the package
 /// checkout `dir`'s git objects store it, every object read checked to hash to its ID
-/// ([`verified_objects`]), so no byte of the working tree enters it. It is the SHA-256 of every
+/// (`verified_objects`), so no byte of the working tree enters it. It is the SHA-256 of every
 /// entry below the tree, sorted bytewise by path, each as its path (its length as 8 big-endian
 /// bytes, then its bytes), its kind (`f` a file, `x` an executable one, `l` a symbolic link, `g`
 /// a submodule) and a SHA-256: of a file's bytes, of a link's target, of a submodule's recorded

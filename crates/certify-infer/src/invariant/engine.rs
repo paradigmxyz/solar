@@ -1237,7 +1237,7 @@ impl LoopRef {
 }
 
 /// The MIR loop's candidate (`GenInfer.emit`'s one invariant) for the loop `at`, from leaves
-/// that name it ([`LoopRef::check`]).
+/// that name it (`LoopRef::check`).
 pub fn mir_candidate(
     at: &LoopRef,
     leaves: &LoopLeaves,
@@ -1262,7 +1262,7 @@ pub fn mir_candidate(
 /// The while route's candidates (`GenWhile.emit`'s source and target invariants): the source loop's
 /// invariant from its `@custom:invariant` annotations when they check, else inferred; the MIR
 /// loop's inferred, for the loop `at`: the source and the MIR leaves must both name it
-/// ([`LoopRef::check`]), so no candidate pairs one function's or loop's source with another's MIR.
+/// (`LoopRef::check`), so no candidate pairs one function's or loop's source with another's MIR.
 pub fn while_candidate(
     at: &LoopRef,
     source: &LoopLeaves,
