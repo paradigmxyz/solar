@@ -26,7 +26,7 @@
 use alloy_primitives::{U256, hex, keccak256};
 use generator::{Deploy, Param, Rng, Start};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod generator;
 
@@ -705,14 +705,8 @@ impl Report {
         }
         let counted: u64 = self.functions.iter().map(|f| f.calls).sum();
         generator::admit(draws.len(), storages, self.functions.len(), counted)?;
-        // What no number of draws changes, made once: each deployment's storage, as pairs and as
-        // the harness renders it, and what each sequence call carries from the diverging call
-        // before it on each deployment.
-        let deployed: Vec<Vec<(U256, U256)>> =
-            storages.iter().map(|s| s.iter().map(|(k, v)| (*k, *v)).collect()).collect();
-        let rendered: Vec<Vec<String>> = deployed.iter().map(|s| render(s)).collect();
+        let fixed = self.fixed(storages, counted);
         let mut carried = BTreeMap::new();
-        let fixed = Fixed { deployed: &deployed, rendered: &rendered };
         // The refusal from the furthest stage, the counts then the calls, kept compact and
         // rendered once.
         let mut furthest: Option<Mismatch> = None;
@@ -739,6 +733,42 @@ impl Report {
         ))
     }
 
+    /// What regenerating needs that no number of draws changes ([`Fixed`]), made once, in time
+    /// in proportion to the report.
+    fn fixed(&self, storages: &[&BTreeMap<U256, U256>], counted: u64) -> Fixed {
+        let deployed: Vec<Vec<(U256, U256)>> =
+            storages.iter().map(|s| s.iter().map(|(k, v)| (*k, *v)).collect()).collect();
+        let rendered = deployed.iter().map(|s| render(s)).collect();
+        let selectors = self
+            .functions
+            .iter()
+            .map(|f| {
+                let mut selector = [0; 4];
+                selector.copy_from_slice(&keccak256(f.signature.as_bytes())[..4]);
+                selector
+            })
+            .collect();
+        let by_signature: BTreeMap<&str, usize> =
+            self.functions.iter().enumerate().map(|(n, f)| (f.signature.as_str(), n)).collect();
+        // Each distinct starting storage the rows show, named by its first row.
+        let mut first_shown = HashMap::<&[String], usize>::new();
+        let rows = self
+            .divergences
+            .iter()
+            .enumerate()
+            .map(|(i, d)| Row {
+                single: by_signature.get(d.function.as_str()).copied(),
+                sequence: d
+                    .function
+                    .strip_suffix(" (sequence)")
+                    .and_then(|f| by_signature.get(f).copied()),
+                storage: *first_shown.entry(&d.call.storage).or_insert(i),
+            })
+            .collect();
+        let shown = self.divergences.iter().map(|d| d.index).collect();
+        Fixed { deployed, rendered, selectors, rows, shown, counted }
+    }
+
     /// The refusal `m` as a reader shows it, each row of the report shortened to what [`clip`]
     /// and [`brief`] keep of it.
     fn show(&self, m: &Mismatch, constructions: &[&Deploy]) -> String {
@@ -759,13 +789,15 @@ impl Report {
                 "divergence {i}'s index {} is past the {made} calls the generator makes",
                 self.divergences[*i].index
             ),
-            Mismatch::Call { i, function, call } => {
+            Mismatch::Call { i, function, sequence, call } => {
                 let d = &self.divergences[*i];
                 format!(
-                    "divergence {i} is the call {} {}, not the call {function} {call} the \
-                     generator makes at {} from seed {}",
+                    "divergence {i} is the call {} {}, not the call {}{} {call} the generator \
+                     makes at {} from seed {}",
                     cut(&d.function),
-                    brief_call(&d.call.calldata, &d.call.value, &d.call.storage),
+                    brief_call(&d.call.calldata, &d.call.value, &brief(&d.call.storage)),
+                    cut(&self.functions[*function].signature),
+                    if *sequence { " (sequence)" } else { "" },
                     d.index,
                     self.seed
                 )
@@ -787,18 +819,29 @@ impl Report {
     /// [`Report::regenerate`] after the constructor's trials took `taken` draws. The report does
     /// not say which functions are payable: a payable one has one more call per deployment, so
     /// each function's count says whether it is.
+    ///
+    /// Its work is what [`generator::admit`] charges each number of draws, at a constant cost
+    /// per step: two schedules, and their calls counted by function; for each diverging call
+    /// (no more than the calls), its function, selector and value looked up, at most
+    /// [`generator::MAX_WORDS`] argument words encoded, and those compared to the row's (fields
+    /// of unequal length compare at once); each starting storage of the schedule rendered and
+    /// compared to a row's once, after which each row showing the same storage compares in
+    /// constant time; and the calls on deployments with no SolidCore construction counted. What
+    /// the draws do not change is made once for all of them: each row's function, each
+    /// selector, which rows show the same storage, the diverging calls' indices ([`Fixed`]), and
+    /// what a sequence call carries from the diverging call before it and whether its row shows
+    /// that (`carried`).
     fn regenerate_after(
         &self,
         taken: u64,
         params: &[Option<Vec<Param>>],
         storages: &[&BTreeMap<U256, U256>],
         constructions: &[&Deploy],
-        fixed: &Fixed<'_>,
-        carried: &mut BTreeMap<(usize, usize), Result<Vec<String>, String>>,
+        fixed: &Fixed,
+        carried: &mut BTreeMap<(usize, usize), Result<Carried, String>>,
     ) -> Result<(), Mismatch> {
         // No schedule matching the counts makes more calls than they add up to.
-        let counted = self.functions.iter().map(|f| f.calls).sum::<u64>();
-        let limit = usize::try_from(counted).unwrap_or(usize::MAX);
+        let limit = usize::try_from(fixed.counted).unwrap_or(usize::MAX);
         let plan = |payable: &[bool]| {
             let functions: Vec<(Option<&[Param]>, bool)> =
                 params.iter().zip(payable).map(|(p, pay)| (p.as_deref(), *pay)).collect();
@@ -827,45 +870,79 @@ impl Report {
         }
         let schedule = if payable.contains(&true) { plan(&payable)? } else { plain };
 
-        // Each starting storage of this schedule rendered once, by where it is held.
+        // Each starting storage of this schedule rendered once, by where it is held, and the
+        // storage a row shows that equals it, by the row that first shows that storage.
         let mut starts: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (i, d) in self.divergences.iter().enumerate() {
+        let mut equal: BTreeMap<Held, usize> = BTreeMap::new();
+        for (i, (d, row)) in self.divergences.iter().zip(&fixed.rows).enumerate() {
             let Some(call) = usize::try_from(d.index).ok().and_then(|n| schedule.calls.get(n))
             else {
                 return Err(Mismatch::Past { i, made: schedule.calls.len() });
             };
-            let signature = &self.functions[call.function].signature;
-            let function = match call.start {
-                Start::Given(_) => signature.clone(),
-                Start::Sequence(_) => format!("{signature} (sequence)"),
-            };
-            let mut data = keccak256(signature.as_bytes())[..4].to_vec();
-            data.extend(generator::encode(&call.args));
+            let sequence = matches!(call.start, Start::Sequence(_));
+            let function = if sequence { row.sequence } else { row.single };
             // A sequence carries the storage solc's earlier calls left: a call after its first
             // starts from what the call before it left, which the report shows only when that
-            // call diverges too.
+            // call diverges too; else nothing shows where it starts, and its row's storage is
+            // not checked.
             let before = i.checked_sub(1).map(|p| &self.divergences[p]);
-            let storage: &[String] = match &call.start {
-                Start::Given(s) => starts.entry(s.as_ptr() as usize).or_insert_with(|| render(s)),
-                Start::Sequence(0) => &fixed.rendered[call.deployment],
+            let start = match &call.start {
+                Start::Given(s) => {
+                    let at = s.as_ptr() as usize;
+                    Shown::Held(Held::Given(at), starts.entry(at).or_insert_with(|| render(s)))
+                }
+                Start::Sequence(0) => {
+                    Shown::Held(Held::Deployed(call.deployment), &fixed.rendered[call.deployment])
+                }
                 Start::Sequence(_) => match before.filter(|p| p.index + 1 == d.index) {
-                    Some(p) => carried
-                        .entry((i, call.deployment))
-                        .or_insert_with(|| p.carried(&fixed.deployed[call.deployment]))
-                        .as_deref()
-                        .map_err(|e| Mismatch::Carried(e.clone()))?,
-                    None => &d.call.storage,
+                    Some(p) => Shown::Carried(
+                        carried
+                            .entry((i, call.deployment))
+                            .or_insert_with(|| {
+                                let left = p.carried(&fixed.deployed[call.deployment])?;
+                                Ok(Carried { equal: d.call.storage == left, brief: brief(&left) })
+                            })
+                            .as_ref()
+                            .map_err(|e| Mismatch::Carried(e.clone()))?,
+                    ),
+                    None => Shown::Unknown,
                 },
             };
+            let storage_equal = match start {
+                Shown::Held(held, storage) => match equal.get(&held) {
+                    Some(shown) => *shown == row.storage,
+                    None => {
+                        let same = d.call.storage == storage;
+                        if same {
+                            equal.insert(held, row.storage);
+                        }
+                        same
+                    }
+                },
+                Shown::Carried(c) => c.equal,
+                Shown::Unknown => true,
+            };
+            let mut data = fixed.selectors[call.function].to_vec();
+            data.extend(generator::encode(&call.args));
             let calldata = format!("0x{}", hex::encode(&data));
             let value = format!("{:x}", call.value);
-            if d.function != function
+            if function != Some(call.function)
                 || d.call.calldata != calldata
                 || d.call.value != value
-                || d.call.storage != storage
+                || !storage_equal
             {
-                let call = brief_call(&calldata, &value, storage);
-                return Err(Mismatch::Call { i, function: cut(&function), call });
+                let storage = match start {
+                    Shown::Held(_, storage) => brief(storage),
+                    Shown::Carried(c) => c.brief.clone(),
+                    Shown::Unknown => brief(&d.call.storage),
+                };
+                let generated = brief_call(&calldata, &value, &storage);
+                return Err(Mismatch::Call {
+                    i,
+                    function: call.function,
+                    sequence,
+                    call: generated,
+                });
             }
             // The statement's source side constructs first and has no result when that gives
             // none (solidity-lean `Source.result?` and `resultFromArgs?`).
@@ -875,13 +952,13 @@ impl Report {
         }
         // Each call on such a deployment differs from solc's and solar's, unless solar's
         // stopped on a resource limit and it is not compared.
-        let shown: BTreeSet<u64> = self.divergences.iter().map(|d| d.index).collect();
         let unshown = schedule
             .calls
             .iter()
             .enumerate()
             .filter(|(n, c)| {
-                constructions[c.deployment].storage().is_none() && !shown.contains(&(*n as u64))
+                constructions[c.deployment].storage().is_none()
+                    && !fixed.shown.contains(&(*n as u64))
             })
             .count() as u64;
         if unshown > self.skipped_resource_limit {
@@ -1209,11 +1286,56 @@ fn storage<'a>(entries: impl IntoIterator<Item = &'a str>) -> Option<BTreeMap<U2
     Some(map)
 }
 
-/// What [`Report::regenerate`] makes once for every number of draws: each deployment's storage,
-/// as pairs and rendered.
-struct Fixed<'a> {
-    deployed: &'a [Vec<(U256, U256)>],
-    rendered: &'a [Vec<String>],
+/// What [`Report::regenerate`] makes once for every number of draws.
+struct Fixed {
+    /// Each deployment's storage, as pairs and as the harness renders it.
+    deployed: Vec<Vec<(U256, U256)>>,
+    rendered: Vec<Vec<String>>,
+    /// Each function's selector.
+    selectors: Vec<[u8; 4]>,
+    /// Each diverging call's function and storage.
+    rows: Vec<Row>,
+    /// The diverging calls' indices.
+    shown: BTreeSet<u64>,
+    /// The calls the functions' counts add up to.
+    counted: u64,
+}
+
+/// A diverging call as regenerating matches it, whatever the draws.
+struct Row {
+    /// The function it names as a single call, and as a sequence call (with " (sequence)").
+    single: Option<usize>,
+    sequence: Option<usize>,
+    /// The first row showing the starting storage it shows.
+    storage: usize,
+}
+
+/// A starting storage of a schedule, by where it is held.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    /// The schedule's storage at this address.
+    Given(usize),
+    /// This deployment's own storage.
+    Deployed(usize),
+}
+
+/// Where a diverging call starts, as its row can be checked against.
+#[derive(Clone, Copy)]
+enum Shown<'a> {
+    /// A starting storage of the schedule, rendered.
+    Held(Held, &'a [String]),
+    /// What it carries from the diverging call before it.
+    Carried(&'a Carried),
+    /// Nothing shows where it starts: the call before it did not diverge.
+    Unknown,
+}
+
+/// What a sequence call carries from the diverging call before it, as checked against its row.
+struct Carried {
+    /// Whether the row shows it.
+    equal: bool,
+    /// It, as [`brief`] shows it.
+    brief: String,
 }
 
 /// Why one number of draws does not regenerate the report's calls, holding only what is small
@@ -1226,9 +1348,9 @@ enum Mismatch {
     Count { f: usize, singles: u64, sequences: u64 },
     /// Divergence `i`'s index is past the `made` calls.
     Past { i: usize, made: usize },
-    /// Divergence `i` is not the call the generator makes at its index, `function` `call`
-    /// ([`cut`] and [`brief_call`]).
-    Call { i: usize, function: String, call: String },
+    /// Divergence `i` is not the call the generator makes at its index, of `function` (in a
+    /// sequence when `sequence`), `call` ([`brief_call`]).
+    Call { i: usize, function: usize, sequence: bool, call: String },
     /// The storage a sequence call carries from the diverging call before it.
     Carried(String),
     /// Divergence `i` has a SolidCore result on `deployment`, whose construction gives none.
@@ -1278,13 +1400,13 @@ fn brief(entries: &[impl AsRef<str>]) -> String {
     }
 }
 
-/// A call as a refusal shows it: its call data, value and starting storage, briefly.
-fn brief_call(calldata: &str, value: &str, storage: &[String]) -> String {
+/// A call as a refusal shows it: its call data and value, briefly, and its starting storage
+/// already shown by [`brief`].
+fn brief_call(calldata: &str, value: &str, storage: &str) -> String {
     format!(
-        "CallDoc {{ calldata: {}, value: {}, storage: {} }}",
+        "CallDoc {{ calldata: {}, value: {}, storage: {storage} }}",
         clip(calldata),
-        clip(value),
-        brief(storage)
+        clip(value)
     )
 }
 

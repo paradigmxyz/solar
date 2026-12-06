@@ -1097,33 +1097,32 @@ fn pad_trials(r: &mut Report) {
     }
 }
 
-/// The CPU time this thread spends reading `body`, as the scheduler counts it
-/// (`/proc/thread-self/schedstat`), or the wall time where it counts none.
+/// The CPU time this thread spends on `work`, as the scheduler counts it
+/// (`/proc/thread-self/schedstat`), or the wall time where it counts none, and what it gives.
 #[allow(clippy::disallowed_methods)] // The scheduler's counter, not a source the compiler loads.
-fn read_timed(body: &str) -> (Result<Envelope, ReadError>, std::time::Duration) {
+fn timed<T>(work: impl FnOnce() -> T) -> (T, std::time::Duration) {
     let on_cpu = || {
         let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
         stat.split(' ').next()?.parse::<u64>().ok()
     };
     let (cpu, wall) = (on_cpu(), std::time::Instant::now());
-    let read = read(body);
+    let done = work();
     let spent = match (cpu, on_cpu()) {
         (Some(start), Some(end)) => std::time::Duration::from_nanos(end - start),
         _ => wall.elapsed(),
     };
-    (read, spent)
+    (done, spent)
 }
 
 /// Refuses `body` for `why` in at most 1.5 times the CPU time (plus 0.1 s) of refusing `control`,
-/// a body as large that is refused before the work under test, returning the refusal.
-fn refused_within(body: &str, why: &str, control: &str) -> String {
-    let (refused, base) = read_timed(control);
+/// a body as large that is refused before the work under test, and twice `once`, work done once
+/// that the control does not do; returning the refusal.
+fn refused_within(body: &str, why: &str, control: &str, once: std::time::Duration) -> String {
+    let (refused, base) = timed(|| read(control));
     assert!(refused.is_err(), "the control reads");
-    let (read, spent) = read_timed(body);
-    assert!(
-        spent < base * 3 / 2 + std::time::Duration::from_millis(100),
-        "{spent:?} against {base:?}"
-    );
+    let (read, spent) = timed(|| read(body));
+    let bound = base * 3 / 2 + once * 2 + std::time::Duration::from_millis(100);
+    assert!(spent < bound, "{spent:?} against {base:?} and {once:?}");
     let e = read.unwrap_err();
     assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{why}: {e}");
     e.to_string()
@@ -1164,7 +1163,7 @@ fn diverging_calls_find_their_function_by_signature() {
     };
     let why = "function p0() has 0 calls, where the generator makes 5 to 54 of it on 1 deployments";
     let control = edited(&["x()"]);
-    refused_within(&edited(&[]), why, &control);
+    refused_within(&edited(&[]), why, &control, Default::default());
     // The control is refused before the diverging calls, showing only the first functions.
     let why = "not a solar-certify document: incomplete functions [\"p0()\", \"p1()\", \"p2()\", \"p3()\", .. 131997 more] are \
                not the functions with no call compared [\"p0()\", \"p1()\", \"p2()\", \"p3()\", \
@@ -1175,6 +1174,17 @@ fn diverging_calls_find_their_function_by_signature() {
 /// The padded trials with `a()` alone, at the 39 calls the generator makes of it whatever
 /// number of draws they took, and one diverging call at index 0 that starts from `storage`.
 fn padded_trials_diverging_from(storage: Vec<String>) -> String {
+    padded_trials_diverging("a()", vec![(0, "a()".into(), calldata("a()", 0), storage)])
+}
+
+/// The padded trials with `signature` alone, at the 39 calls the generator makes of it whatever
+/// number of draws they took (on 3 deployments: 15 single calls, then sequences of 6 calls from
+/// index 15), with a diverging call at each of `rows`' indices, of its function, call data and
+/// starting storage.
+fn padded_trials_diverging(
+    signature: &str,
+    rows: Vec<(u64, String, String, Vec<String>)>,
+) -> String {
     let Document::SourceDifferential(SourceDifferential::Ran(diverging)) = harness("call_diverge")
     else {
         unreachable!()
@@ -1182,12 +1192,18 @@ fn padded_trials_diverging_from(storage: Vec<String>) -> String {
     ran_edited(harness("ctor_agree"), |r| {
         pad_trials(r);
         r.functions.truncate(1);
+        r.functions[0].signature = signature.into();
         (r.functions[0].calls, r.functions[0].compared) = (39, 39);
         (r.calls, r.compared) = (39, 39);
-        let mut d = diverging.divergences[0].clone();
-        (d.index, d.function) = (0, "a()".into());
-        (d.call.calldata, d.call.storage) = (calldata("a()", 0), storage);
-        r.divergences = vec![d];
+        r.divergences = rows
+            .into_iter()
+            .map(|(index, function, calldata, storage)| {
+                let mut d = diverging.divergences[0].clone();
+                (d.index, d.function) = (index, function);
+                (d.call.calldata, d.call.storage) = (calldata, storage);
+                d
+            })
+            .collect();
         r.verdict = Verdict::Diverge;
     })
 }
@@ -1208,6 +1224,102 @@ fn a_mismatched_call_is_shown_once_and_briefly() {
          calldata: \"{0}\", value: \"0\", storage: [] }} the generator makes at 0 from seed 1",
         calldata("a()", 0)
     );
-    assert!(refused_within(&edited, &why, &control).len() < 1024);
+    assert!(refused_within(&edited, &why, &control, Default::default()).len() < 1024);
     read(&padded_trials_diverging_from(vec![])).unwrap();
+}
+
+/// A function whose signature is 4 MB, with one diverging call whose call data is not the
+/// generator's, is refused in about the time it takes to read: its selector is hashed once,
+/// not on each of the 393 numbers of draws. With the generator's call data it reads.
+#[test]
+fn each_selector_is_hashed_once() {
+    let signature = format!("a{}()", "x".repeat(4 << 20));
+    let edited = |data: String| {
+        padded_trials_diverging(&signature, vec![(0, signature.clone(), data, vec![])])
+    };
+    let wrong = edited(calldata("a()", 0));
+    let control = wrong.replacen("\"solc_resource_limited\":0", "\"solc_resource_limited\":5", 1);
+    assert_ne!(control, wrong);
+    let shown = format!("a{}.. (4194307 bytes)", "x".repeat(95));
+    let why = format!(
+        "divergence 0 is the call {shown} CallDoc {{ calldata: \"{}\", value: \"0\", storage: \
+         [] }}, not the call {shown} CallDoc {{ calldata: \"{}\", value: \"0\", storage: [] }} \
+         the generator makes at 0 from seed 1",
+        calldata("a()", 0),
+        calldata(&signature, 0)
+    );
+    // Its selector, hashed once.
+    let once = timed(|| keccak256(signature.as_bytes())).1;
+    assert!(refused_within(&wrong, &why, &control, once).len() < 1024);
+    read(&edited(calldata(&signature, 0))).unwrap();
+}
+
+/// A sequence call after one that did not diverge, listing 500000 starting storage entries,
+/// and a diverging call after it whose call data is not the generator's, are refused in about
+/// the time it takes to read: nothing shows where the first starts, so its storage is not
+/// compared on each of the 393 numbers of draws. With the generator's call data it reads.
+#[test]
+fn an_unknown_sequence_start_is_not_compared() {
+    let entries: Vec<String> = (0..500_000u32).map(|k| format!("{k:x}:1")).collect();
+    let edited = |data: String| {
+        padded_trials_diverging(
+            "a()",
+            vec![
+                (16, "a() (sequence)".into(), calldata("a()", 0), entries.clone()),
+                (20, "a() (sequence)".into(), data, vec![]),
+            ],
+        )
+    };
+    let wrong = edited(calldata("b()", 0));
+    let control = wrong.replacen("\"solc_resource_limited\":0", "\"solc_resource_limited\":5", 1);
+    assert_ne!(control, wrong);
+    let why = format!(
+        "divergence 1 is the call a() (sequence) CallDoc {{ calldata: \"{}\", value: \"0\", \
+         storage: [] }}, not the call a() (sequence) CallDoc {{ calldata: \"{}\", value: \"0\", \
+         storage: [] }} the generator makes at 20 from seed 1",
+        calldata("b()", 0),
+        calldata("a()", 0)
+    );
+    assert!(refused_within(&wrong, &why, &control, Default::default()).len() < 1024);
+    read(&edited(calldata("a()", 0))).unwrap();
+}
+
+/// A sequence call after a diverging one whose solc leg leaves 250000 slots, showing the 250000
+/// it carries from there, and a diverging call after it whose call data is not the generator's,
+/// are refused in about the time it takes to read: what it carries is rendered and compared to
+/// its row once, not on each of the 393 numbers of draws. With the generator's call data it
+/// reads.
+#[test]
+fn carried_storage_is_compared_once() {
+    let entries: Vec<String> = (0..250_000u32).map(|k| format!("{k:x}:1")).collect();
+    let left = format!("returned out=0x logs=[] storage={{{}}}", entries.join(","));
+    let edited = |data: String| {
+        let mut body = padded_trials_diverging(
+            "a()",
+            vec![
+                (16, "a() (sequence)".into(), calldata("a()", 0), vec![]),
+                (17, "a() (sequence)".into(), calldata("a()", 0), entries.clone()),
+                (20, "a() (sequence)".into(), data, vec![]),
+            ],
+        );
+        // The first row's legs but solar's.
+        for leg in ["solc", "solidcore", "solidcore_runtime"] {
+            let shown = format!("\"{leg}\":\"returned out=0x logs=[] storage={{0:1}}\"");
+            assert!(body.contains(&shown));
+            body = body.replacen(&shown, &format!("\"{leg}\":\"{left}\""), 1);
+        }
+        body
+    };
+    let wrong = edited(calldata("b()", 0));
+    let control = wrong.replacen("\"solc_resource_limited\":0", "\"solc_resource_limited\":5", 1);
+    assert_ne!(control, wrong);
+    let why = format!(
+        "divergence 2 is the call a() (sequence) CallDoc {{ calldata: \"{}\", value: \"0\", \
+         storage: [] }}, not the call a() (sequence) CallDoc {{ calldata: \"{}\", value: \"0\", \
+         storage: [] }} the generator makes at 20 from seed 1",
+        calldata("b()", 0),
+        calldata("a()", 0)
+    );
+    assert!(refused_within(&wrong, &why, &control, Default::default()).len() < 1024);
+    read(&edited(calldata("a()", 0))).unwrap();
 }
