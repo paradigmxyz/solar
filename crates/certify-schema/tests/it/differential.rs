@@ -994,19 +994,8 @@ fn padded_trials_and(count: usize, signature: impl Fn(usize) -> String, calls: u
 /// The constructor's trials of the harness's `ctor_agree` padded to 32 words, its functions'
 /// counts replaced by `counts` when given, and the `added` functions with their counts.
 fn padded_trials_with(counts: Option<&[u64]>, added: Vec<(String, u64)>) -> String {
-    let pad = |hex: &str| format!("{hex}{}", "00".repeat(32 * 32 - (hex.len() - 2) / 2));
     ran_edited(harness("ctor_agree"), |r| {
-        for run in &mut r.deployment.runs {
-            run.args = pad(&run.args);
-        }
-        let zeros = ",0".repeat(30);
-        for k in ["0", "1", "2"] {
-            r.lean.log = r.lean.log.replacen(
-                &format!("DEPLOYW {k},0 "),
-                &format!("DEPLOYW {k},0{zeros} "),
-                1,
-            );
-        }
+        pad_trials(r);
         for (f, n) in r.functions.iter_mut().zip(counts.unwrap_or_default()) {
             (f.calls, f.compared) = (*n, *n);
         }
@@ -1092,4 +1081,133 @@ fn starting_storage_counts_toward_the_bound() {
          schedules for each of the 8 numbers of draws the constructor's trials may take, each of \
          69 calls, 4 starting storages of 500014 slots and 3 functions on each of 3 deployments",
     );
+}
+
+/// Pads the constructor's trials of the harness's `ctor_agree` to 32 words, with Lean's records
+/// matched, so they may take any of 393 numbers of draws.
+fn pad_trials(r: &mut Report) {
+    let pad = |hex: &str| format!("{hex}{}", "00".repeat(32 * 32 - (hex.len() - 2) / 2));
+    for run in &mut r.deployment.runs {
+        run.args = pad(&run.args);
+    }
+    let zeros = ",0".repeat(30);
+    for k in ["0", "1", "2"] {
+        r.lean.log =
+            r.lean.log.replacen(&format!("DEPLOYW {k},0 "), &format!("DEPLOYW {k},0{zeros} "), 1);
+    }
+}
+
+/// The CPU time this thread spends reading `body`, as the scheduler counts it
+/// (`/proc/thread-self/schedstat`), or the wall time where it counts none.
+#[allow(clippy::disallowed_methods)] // The scheduler's counter, not a source the compiler loads.
+fn read_timed(body: &str) -> (Result<Envelope, ReadError>, std::time::Duration) {
+    let on_cpu = || {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        stat.split(' ').next()?.parse::<u64>().ok()
+    };
+    let (cpu, wall) = (on_cpu(), std::time::Instant::now());
+    let read = read(body);
+    let spent = match (cpu, on_cpu()) {
+        (Some(start), Some(end)) => std::time::Duration::from_nanos(end - start),
+        _ => wall.elapsed(),
+    };
+    (read, spent)
+}
+
+/// Refuses `body` for `why` in at most 1.5 times the CPU time (plus 0.1 s) of refusing `control`,
+/// a body as large that is refused before the work under test, returning the refusal.
+fn refused_within(body: &str, why: &str, control: &str) -> String {
+    let (refused, base) = read_timed(control);
+    assert!(refused.is_err(), "the control reads");
+    let (read, spent) = read_timed(body);
+    assert!(
+        spent < base * 3 / 2 + std::time::Duration::from_millis(100),
+        "{spent:?} against {base:?}"
+    );
+    let e = read.unwrap_err();
+    assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{why}: {e}");
+    e.to_string()
+}
+
+/// The harness's report of a Counter diverging on `inc(uint256)` after 132000 functions
+/// without calls, with 60024 diverging calls of `inc(uint256)`, finds each call's function by
+/// its signature: reading every row takes time in proportion to the rows, not to the rows
+/// times the functions.
+#[test]
+fn diverging_calls_find_their_function_by_signature() {
+    let edited = |listed: &[&str]| {
+        diverging_edited(|r| {
+            let mut pad = r.functions[0].clone();
+            (pad.calls, pad.compared) = (0, 0);
+            let pads: Vec<_> = (0..132_000)
+                .map(|n| {
+                    pad.signature = format!("p{n}()");
+                    pad.clone()
+                })
+                .collect();
+            r.incomplete_functions = pads.iter().map(|f| f.signature.clone()).collect();
+            r.incomplete_functions.extend(listed.iter().map(|f| f.to_string()));
+            r.functions.splice(1..1, pads);
+            let inc = r.functions.last_mut().unwrap();
+            (inc.calls, inc.compared) = (60_024, 60_024);
+            let row = r.divergences[0].clone();
+            r.divergences = (0..60_024)
+                .map(|index| {
+                    let mut d = row.clone();
+                    d.index = index;
+                    d
+                })
+                .collect();
+            r.calls = r.functions.iter().map(|f| f.calls).sum();
+            r.compared = r.calls;
+        })
+    };
+    let why = "function p0() has 0 calls, where the generator makes 5 to 54 of it on 1 deployments";
+    let control = edited(&["x()"]);
+    refused_within(&edited(&[]), why, &control);
+    // The control is refused before the diverging calls, showing only the first functions.
+    let why = "not a solar-certify document: incomplete functions [\"p0()\", \"p1()\", \"p2()\", \"p3()\", .. 131997 more] are \
+               not the functions with no call compared [\"p0()\", \"p1()\", \"p2()\", \"p3()\", \
+               .. 131996 more]";
+    assert_eq!(read(&control).unwrap_err().to_string(), why);
+}
+
+/// The padded trials with `a()` alone, at the 39 calls the generator makes of it whatever
+/// number of draws they took, and one diverging call at index 0 that starts from `storage`.
+fn padded_trials_diverging_from(storage: Vec<String>) -> String {
+    let Document::SourceDifferential(SourceDifferential::Ran(diverging)) = harness("call_diverge")
+    else {
+        unreachable!()
+    };
+    ran_edited(harness("ctor_agree"), |r| {
+        pad_trials(r);
+        r.functions.truncate(1);
+        (r.functions[0].calls, r.functions[0].compared) = (39, 39);
+        (r.calls, r.compared) = (39, 39);
+        let mut d = diverging.divergences[0].clone();
+        (d.index, d.function) = (0, "a()".into());
+        (d.call.calldata, d.call.storage) = (calldata("a()", 0), storage);
+        r.divergences = vec![d];
+        r.verdict = Verdict::Diverge;
+    })
+}
+
+/// A diverging call listing 500000 starting storage entries, where the generator's call at its
+/// index starts from the first deployment's empty storage after each of the 393 numbers of
+/// draws, is refused once, showing only the first entries; with the empty storage it reads.
+#[test]
+fn a_mismatched_call_is_shown_once_and_briefly() {
+    let entries: Vec<String> = (0..500_000u32).map(|k| format!("{k:x}:1")).collect();
+    let edited = padded_trials_diverging_from(entries);
+    // Refused before the diverging call is regenerated, after its storage is read.
+    let control = edited.replacen("\"solc_resource_limited\":0", "\"solc_resource_limited\":5", 1);
+    assert_ne!(control, edited);
+    let why = format!(
+        "divergence 0 is the call a() CallDoc {{ calldata: \"{}\", value: \"0\", storage: \
+         [\"0:1\", \"1:1\", \"2:1\", \"3:1\", .. 499996 more] }}, not the call a() CallDoc {{ \
+         calldata: \"{0}\", value: \"0\", storage: [] }} the generator makes at 0 from seed 1",
+        calldata("a()", 0)
+    );
+    assert!(refused_within(&edited, &why, &control).len() < 1024);
+    read(&padded_trials_diverging_from(vec![])).unwrap();
 }

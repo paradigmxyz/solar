@@ -525,10 +525,10 @@ impl Report {
             ));
         }
 
-        // Functions, and the call counts they sum to.
-        let mut seen = BTreeSet::new();
+        // Functions, and the call counts they sum to, each found by its signature.
+        let mut by_signature = BTreeMap::new();
         for f in &self.functions {
-            if !seen.insert(f.signature.as_str()) {
+            if by_signature.insert(f.signature.as_str(), f).is_some() {
                 return Err(format!("function {} is listed twice", f.signature));
             }
             if f.compared > f.calls {
@@ -567,9 +567,9 @@ impl Report {
             .collect();
         if self.incomplete_functions.iter().map(String::as_str).ne(uncompared.iter().copied()) {
             return Err(format!(
-                "incomplete functions {:?} are not the functions with no call compared \
-                 {uncompared:?}",
-                self.incomplete_functions
+                "incomplete functions {} are not the functions with no call compared {}",
+                brief(&self.incomplete_functions),
+                brief(&uncompared)
             ));
         }
 
@@ -587,7 +587,7 @@ impl Report {
             }
             let sequence = d.function.strip_suffix(" (sequence)");
             let function = sequence.unwrap_or(&d.function);
-            let Some(f) = self.functions.iter().find(|f| f.signature == function) else {
+            let Some(f) = by_signature.get(function) else {
                 return Err(format!("divergence {i} calls {}, which is no function", d.function));
             };
             let n = per_function.entry(function).or_default();
@@ -713,8 +713,9 @@ impl Report {
         let rendered: Vec<Vec<String>> = deployed.iter().map(|s| render(s)).collect();
         let mut carried = BTreeMap::new();
         let fixed = Fixed { deployed: &deployed, rendered: &rendered };
-        // The refusal from the furthest stage: the counts, then the calls.
-        let mut furthest: Option<(u8, String)> = None;
+        // The refusal from the furthest stage, the counts then the calls, kept compact and
+        // rendered once.
+        let mut furthest: Option<Mismatch> = None;
         for &taken in draws {
             match self.regenerate_after(
                 taken,
@@ -725,15 +726,62 @@ impl Report {
                 &mut carried,
             ) {
                 Ok(()) => return Ok(()),
-                Err((stage, e)) => {
-                    if furthest.as_ref().is_none_or(|(s, _)| stage > *s) {
-                        furthest = Some((stage, e));
+                Err(m) => {
+                    if furthest.as_ref().is_none_or(|f| m.stage() > f.stage()) {
+                        furthest = Some(m);
                     }
                 }
             }
         }
-        Err(furthest
-            .map_or_else(|| "the constructor's trials took no number of draws".into(), |(_, e)| e))
+        Err(furthest.map_or_else(
+            || "the constructor's trials took no number of draws".into(),
+            |m| self.show(&m, constructions),
+        ))
+    }
+
+    /// The refusal `m` as a reader shows it, each row of the report shortened to what [`clip`]
+    /// and [`brief`] keep of it.
+    fn show(&self, m: &Mismatch, constructions: &[&Deploy]) -> String {
+        match m {
+            Mismatch::Schedule(e) | Mismatch::Carried(e) => e.clone(),
+            Mismatch::Count { f, singles, sequences } => {
+                let f = &self.functions[*f];
+                format!(
+                    "function {} has {} calls, where the generator makes {singles} single calls \
+                     (one more per deployment when it is payable) and {sequences} in sequences \
+                     from seed {}",
+                    cut(&f.signature),
+                    f.calls,
+                    self.seed
+                )
+            }
+            Mismatch::Past { i, made } => format!(
+                "divergence {i}'s index {} is past the {made} calls the generator makes",
+                self.divergences[*i].index
+            ),
+            Mismatch::Call { i, function, call } => {
+                let d = &self.divergences[*i];
+                format!(
+                    "divergence {i} is the call {} {}, not the call {function} {call} the \
+                     generator makes at {} from seed {}",
+                    cut(&d.function),
+                    brief_call(&d.call.calldata, &d.call.value, &d.call.storage),
+                    d.index,
+                    self.seed
+                )
+            }
+            Mismatch::Result { i, deployment } => format!(
+                "divergence {i}'s SolidCore leg {} is a result on a deployment whose construction \
+                 Lean shows as {}, which gives none",
+                clip(&self.divergences[*i].solidcore),
+                cut(&format!("{:?}", constructions[*deployment]))
+            ),
+            Mismatch::Unshown(unshown) => format!(
+                "{unshown} calls on deployments whose construction gave SolidCore no result are \
+                 neither diverging calls nor among the {} skipped for solar's resource limit",
+                self.skipped_resource_limit
+            ),
+        }
     }
 
     /// [`Report::regenerate`] after the constructor's trials took `taken` draws. The report does
@@ -747,7 +795,7 @@ impl Report {
         constructions: &[&Deploy],
         fixed: &Fixed<'_>,
         carried: &mut BTreeMap<(usize, usize), Result<Vec<String>, String>>,
-    ) -> Result<(), (u8, String)> {
+    ) -> Result<(), Mismatch> {
         // No schedule matching the counts makes more calls than they add up to.
         let counted = self.functions.iter().map(|f| f.calls).sum::<u64>();
         let limit = usize::try_from(counted).unwrap_or(usize::MAX);
@@ -756,7 +804,7 @@ impl Report {
                 params.iter().zip(payable).map(|(p, pay)| (p.as_deref(), *pay)).collect();
             let mut rng = Rng(self.seed);
             rng.skip(taken);
-            generator::schedule(&functions, storages, limit, &mut rng).map_err(|e| (0, e))
+            generator::schedule(&functions, storages, limit, &mut rng).map_err(Mismatch::Schedule)
         };
         let plain = plan(&vec![false; params.len()])?;
         let mut made = vec![(0u64, 0u64); params.len()];
@@ -770,21 +818,11 @@ impl Report {
         }
         let per_deployment = storages.len() as u64;
         let mut payable = vec![];
-        for (f, (singles, sequences)) in self.functions.iter().zip(&made) {
+        for (n, (f, &(singles, sequences))) in self.functions.iter().zip(&made).enumerate() {
             match f.calls.checked_sub(singles + sequences) {
                 Some(0) => payable.push(false),
-                Some(extra) if extra == per_deployment && *singles > 0 => payable.push(true),
-                _ => {
-                    return Err((
-                        0,
-                        format!(
-                            "function {} has {} calls, where the generator makes {singles} \
-                             single calls (one more per deployment when it is payable) and \
-                             {sequences} in sequences from seed {}",
-                            f.signature, f.calls, self.seed
-                        ),
-                    ));
-                }
+                Some(extra) if extra == per_deployment && singles > 0 => payable.push(true),
+                _ => return Err(Mismatch::Count { f: n, singles, sequences }),
             }
         }
         let schedule = if payable.contains(&true) { plan(&payable)? } else { plain };
@@ -794,14 +832,7 @@ impl Report {
         for (i, d) in self.divergences.iter().enumerate() {
             let Some(call) = usize::try_from(d.index).ok().and_then(|n| schedule.calls.get(n))
             else {
-                return Err((
-                    1,
-                    format!(
-                        "divergence {i}'s index {} is past the {} calls the generator makes",
-                        d.index,
-                        schedule.calls.len()
-                    ),
-                ));
+                return Err(Mismatch::Past { i, made: schedule.calls.len() });
             };
             let signature = &self.functions[call.function].signature;
             let function = match call.start {
@@ -822,7 +853,7 @@ impl Report {
                         .entry((i, call.deployment))
                         .or_insert_with(|| p.carried(&fixed.deployed[call.deployment]))
                         .as_deref()
-                        .map_err(|e| (1, e.clone()))?,
+                        .map_err(|e| Mismatch::Carried(e.clone()))?,
                     None => &d.call.storage,
                 },
             };
@@ -833,27 +864,13 @@ impl Report {
                 || d.call.value != value
                 || d.call.storage != storage
             {
-                let generated = CallDoc { calldata, value, storage: storage.to_vec() };
-                return Err((
-                    1,
-                    format!(
-                        "divergence {i} is the call {} {:?}, not the call {function} {generated:?} \
-                     the generator makes at {} from seed {}",
-                        d.function, d.call, d.index, self.seed
-                    ),
-                ));
+                let call = brief_call(&calldata, &value, storage);
+                return Err(Mismatch::Call { i, function: cut(&function), call });
             }
             // The statement's source side constructs first and has no result when that gives
             // none (solidity-lean `Source.result?` and `resultFromArgs?`).
             if constructions[call.deployment].storage().is_none() && d.solidcore != NO_RESULT {
-                return Err((
-                    1,
-                    format!(
-                        "divergence {i}'s SolidCore leg {:?} is a result on a deployment whose \
-                     construction Lean shows as {:?}, which gives none",
-                        d.solidcore, constructions[call.deployment]
-                    ),
-                ));
+                return Err(Mismatch::Result { i, deployment: call.deployment });
             }
         }
         // Each call on such a deployment differs from solc's and solar's, unless solar's
@@ -868,14 +885,7 @@ impl Report {
             })
             .count() as u64;
         if unshown > self.skipped_resource_limit {
-            return Err((
-                1,
-                format!(
-                    "{unshown} calls on deployments whose construction gave SolidCore no result are \
-                 neither diverging calls nor among the {} skipped for solar's resource limit",
-                    self.skipped_resource_limit
-                ),
-            ));
+            return Err(Mismatch::Unshown(unshown));
         }
         Ok(())
     }
@@ -896,7 +906,7 @@ impl Divergence {
             .and_then(|entries| {
                 if entries.is_empty() { Some(BTreeMap::new()) } else { storage(entries.split(',')) }
             })
-            .ok_or_else(|| format!("solc's leg {:?} shows no storage", self.solc))?;
+            .ok_or_else(|| format!("solc's leg {} shows no storage", clip(&self.solc)))?;
         let zeroed =
             deployed.iter().filter(|(k, _)| !left.contains_key(k)).map(|(k, _)| (*k, U256::ZERO));
         Ok(left
@@ -1204,6 +1214,78 @@ fn storage<'a>(entries: impl IntoIterator<Item = &'a str>) -> Option<BTreeMap<U2
 struct Fixed<'a> {
     deployed: &'a [Vec<(U256, U256)>],
     rendered: &'a [Vec<String>],
+}
+
+/// Why one number of draws does not regenerate the report's calls, holding only what is small
+/// ([`Report::show`] renders the one refused with): rendering a row takes as long as the row,
+/// which the bound on regenerating does not count.
+enum Mismatch {
+    /// The generator makes no schedule for the counts.
+    Schedule(String),
+    /// Function `f`'s calls are not the `singles` and `sequences` the generator makes of it.
+    Count { f: usize, singles: u64, sequences: u64 },
+    /// Divergence `i`'s index is past the `made` calls.
+    Past { i: usize, made: usize },
+    /// Divergence `i` is not the call the generator makes at its index, `function` `call`
+    /// ([`cut`] and [`brief_call`]).
+    Call { i: usize, function: String, call: String },
+    /// The storage a sequence call carries from the diverging call before it.
+    Carried(String),
+    /// Divergence `i` has a SolidCore result on `deployment`, whose construction gives none.
+    Result { i: usize, deployment: usize },
+    /// The calls on deployments without a SolidCore construction no row or count holds.
+    Unshown(u64),
+}
+
+impl Mismatch {
+    /// How far regenerating got: the counts (0), then the calls (1).
+    fn stage(&self) -> u8 {
+        match self {
+            Self::Schedule(_) | Self::Count { .. } => 0,
+            _ => 1,
+        }
+    }
+}
+
+/// The bytes of a row's field a refusal shows.
+const CLIPPED: usize = 96;
+
+/// The entries of a list a refusal shows.
+const BRIEF: usize = 4;
+
+/// `s` quoted, cut after [`CLIPPED`] bytes with how long it is.
+fn clip(s: &str) -> String {
+    if s.len() <= CLIPPED {
+        return format!("{s:?}");
+    }
+    format!("{:?}.. ({} bytes)", &s[..s.floor_char_boundary(CLIPPED)], s.len())
+}
+
+/// `s` cut after [`CLIPPED`] bytes with how long it is.
+fn cut(s: &str) -> String {
+    if s.len() <= CLIPPED {
+        return s.to_string();
+    }
+    format!("{}.. ({} bytes)", &s[..s.floor_char_boundary(CLIPPED)], s.len())
+}
+
+/// The first [`BRIEF`] of `entries`, each clipped, with how many more there are.
+fn brief(entries: &[impl AsRef<str>]) -> String {
+    let shown: Vec<String> = entries.iter().take(BRIEF).map(|e| clip(e.as_ref())).collect();
+    match entries.len().checked_sub(BRIEF).filter(|n| *n > 0) {
+        Some(more) => format!("[{}, .. {more} more]", shown.join(", ")),
+        None => format!("[{}]", shown.join(", ")),
+    }
+}
+
+/// A call as a refusal shows it: its call data, value and starting storage, briefly.
+fn brief_call(calldata: &str, value: &str, storage: &[String]) -> String {
+    format!(
+        "CallDoc {{ calldata: {}, value: {}, storage: {} }}",
+        clip(calldata),
+        clip(value),
+        brief(storage)
+    )
 }
 
 /// Storage as the harness renders it, `slot:value` hex.
