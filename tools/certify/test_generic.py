@@ -314,6 +314,8 @@ def claims_record():
     )
     cr["caveats"] = []
     cr["end_to_end_statement"] = {}
+    cr["end_to_end"] = "not proved"
+    cr["headline_replay"] = None
     cr["solar_sha256"] = BIN
     ok, need_c, comps = generic.strict(cr, "certified")
     rec = {

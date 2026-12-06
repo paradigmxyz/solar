@@ -814,7 +814,8 @@ echo "== 6b. the published statement"
 # Classical.choice and Quot.sound. The statuses come from the statement's kind alone.
 final_record="$lean_dir/.lake/certify-$name.json.final"
 replay_receipt="$lean_dir/.lake/certify-$name.json.replay"
-rm -f "$final_record" "$replay_receipt"
+headline_receipt="$lean_dir/.lake/certify-$name.json.headline-replay"
+rm -f "$final_record" "$replay_receipt" "$headline_receipt"
 final_thm=
 if [[ -f "$dir/shape.json" ]]; then
     # A specification from solar-verify's export: written fresh from the source in this run, as
@@ -1208,10 +1209,31 @@ PYEOF
         [[ "$(closure_fp)" == "$closure_before" ]] || die "building $name.Headline changed final's closure"
         umods=("$name.Headline")
         hthms=("Certified.$name.Final.headline" "Certified.$name.Final.nonVacuous")
-        audit "$lean_dir/.lake/certify-headline-$name.out" "${umods[@]}" -- "${hthms[@]}"
+        audit "$lean_dir/.lake/certify-headline-$name.out" "${umods[@]}" -- "${hthms[@]}" "Certified.$name.Final.endToEnd"
         e2e_thms=("${hthms[@]}")
         e2e_kind="generic, from $final_thm"
         bind_check
+        # The kernel replays the headline's closure too, as it replays final's above: endToEnd
+        # (headline and nonVacuous as one HeadlineStatement) with the companion, so that every
+        # constant the end-to-end theorems reach is replayed in this run, final's closure and
+        # solidity-lean's Headline module included. The receipt is the record's headline_replay.
+        hreplay_prefix="$lean_dir/.lake/certify-$name.headline-closure"
+        rm -f "$hreplay_prefix".*
+        no_planted_bins
+        echo "kernel replay of the closure of Certified.$name.Final.endToEnd: $shards shard(s)"
+        hreplay_status=0
+        bash "$here/admit.sh" replay "$shards" "$replay_memory" -- \
+            lake env "$certify_bin" replay "$name.Headline" "Certified.$name.Final.endToEnd" \
+            "Certified.$name.Final.HeadlineStatement" "$hreplay_prefix" \
+            --receipt "$headline_receipt" --toolchain "$toolchain" --shards "$shards" --memory "$replay_memory" \
+            > "$hreplay_prefix.json" 2> "$hreplay_prefix.err" || hreplay_status=$?
+        grep -h '^certify: error: ' "$hreplay_prefix.err" >&2 || true
+        grep -h -E '^(ADMITTED|CLOSURE|AXIOMS|SHARD|REPLAYED|replay:)' "$hreplay_prefix".*-of-"$shards".out || true
+        python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("message") or "certify replay: " + r.get("error", ""))' \
+            "$hreplay_prefix.json" || cat "$hreplay_prefix.json" "$hreplay_prefix.err" >&2
+        [[ $hreplay_status -eq 0 && -s "$headline_receipt" ]] ||
+            die "the kernel replay of $name.Headline's closure is not accounted for"
+        [[ "$(closure_fp)" == "$closure_before" ]] || die "final's closure changed while the headline was replayed"
         kept=()
         for c in "${caveats[@]}"; do
             [[ "$c" == "not end to end: solidity-lean states no source or spec theorem for $name" ]] || kept+=("$c")
@@ -1251,12 +1273,12 @@ python3 - "$record" "$dir/record.json" "$lean_dir/.lake/certify-headline-$name.o
     "$source" "$plain" "$version" "$head" "$final" "$mir_status" "$assembly_status" "$spec_status" \
     "$negatives" "$e2e_kind" "$lean_dir/.lake/certify-vacuous-$name" \
     "$lean_dir/.lake/certify-audit-$name.out" "$executes" "$lean_dir/.lake/certify-$name.json.binding" \
-    "$final_record" "$replay_receipt" "$solar_sha" <<'EOF'
+    "$final_record" "$replay_receipt" "$solar_sha" "$headline_receipt" <<'EOF'
 import json, re, sys
 
 (out, committed, audit_out, contract, name, source, bytecode, solar, lean, final, mir, assembly,
  spec, negatives, e2e_kind, vacuous_file, proofs_audit, executes, binding_file,
- final_file, replay_file, solar_sha) = sys.argv[1:]
+ final_file, replay_file, solar_sha, headline_file) = sys.argv[1:]
 lines = lambda suffix: [l for l in open(out + suffix).read().splitlines() if l]
 e2e = lines(".headline")
 text = open(audit_out).read() if e2e else ""
@@ -1420,6 +1442,10 @@ if final:
     # proved there; the Proofs/ walk alone may only decode.
     assembly = ("executed: inside the published statement " + final["theorem"]
                 + " (Shapes.Equiv and Resources over Target.runWith of the exact bytes); Proofs/: " + assembly)
+try:
+    headline_replay = json.load(open(headline_file)) if e2e_kind.startswith("generic") else None
+except (OSError, ValueError):
+    headline_replay = None
 record = {
     "contract": contract,
     "name": name,
@@ -1440,6 +1466,9 @@ record = {
     "statuses": statuses,
     "final": final,
     "replay": replay if final else None,
+    # The kernel replay's receipt of the generic headline's closure (endToEnd), when the run's
+    # end-to-end theorems are the generic headline; None otherwise.
+    "headline_replay": headline_replay,
     "end_to_end_statement": stmts,
     "binding": binding,
     "hypotheses": {t: premises(s)[0] if s else None for t, s in stmts.items()},

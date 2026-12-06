@@ -137,6 +137,22 @@ def callers_any(any_gas, unstated=None):
     )
 
 
+def claim(caller, any_spec):
+    """What the published statement claims, in one line: equivalence and spec, and the callers each
+    holds from (ANY_SPEC is any_caller_spec's verdict on the caller route "any", else None)."""
+    if caller != "any":
+        return "equivalence and specification in the fixed frame (caller 0x2000)"
+    if any_spec[0]:
+        return (
+            "equivalence and specification for every admitted caller (below 2^160, other than the "
+            "contract)"
+        )
+    return (
+        "equivalence for every admitted caller (below 2^160, other than the contract); "
+        "specification only in the fixed frame (caller 0x2000)"
+    )
+
+
 def any_caller_spec(ast, fns):
     """Whether the caller route "any" also states the exported spec from every caller: (True, None),
     or (False, why), at the pinned checker always (False, why), the last reason below.
@@ -6397,6 +6413,39 @@ def source_bound(record):
     return v == want and record.get("source_ast") == want
 
 
+def replay_full(rp):
+    """Whether the kernel replay receipt RP accounts for its whole closure: every constant
+    replayed in the run, none trusted, none unaccounted."""
+    return (
+        isinstance(rp.get("closure"), int)
+        and rp.get("closure", 0) > 0
+        and rp.get("replayed_count") == rp.get("closure")
+        and rp.get("trusted_count") == 0
+        and rp.get("unaccounted") == []
+    )
+
+
+def headline_replay_problem(rec, name):
+    """Why a record whose end-to-end theorems are the generic headline (end_to_end "proved
+    (generic, ...)") does not carry the kernel replay of its closure in full, bound to
+    Certified.NAME.Final.endToEnd : HeadlineStatement, or None."""
+    if not str(rec.get("end_to_end") or "").startswith("proved (generic"):
+        return None
+    rp = rec.get("headline_replay") or {}
+    ns = f"Certified.{name}.Final"
+    if (
+        rp.get("theorem") != f"{ns}.endToEnd"
+        or rp.get("statement") != f"{ns}.HeadlineStatement"
+    ):
+        return (
+            f"end_to_end: the headline replay is of {rp.get('theorem')} : {rp.get('statement')}, "
+            f"not {ns}.endToEnd : {ns}.HeadlineStatement"
+        )
+    if not replay_full(rp):
+        return "end_to_end: the kernel replay of the generic headline's closure is not accounted for in full"
+    return None
+
+
 def strict(record, tier):
     """The typed strict predicate of the requested tier: each component an explicit boolean read
     from the record's typed fields (the replay receipt's counts, the published statement's
@@ -6412,13 +6461,7 @@ def strict(record, tier):
         "spec": proved("spec"),
         "source_bound": source_bound(record),
         "provenance_clean": st.get("provenance") == "clean",
-        "replay_full": (
-            isinstance(rp.get("closure"), int)
-            and rp.get("closure", 0) > 0
-            and rp.get("replayed_count") == rp.get("closure")
-            and rp.get("trusted_count") == 0
-            and rp.get("unaccounted") == []
-        ),
+        "replay_full": replay_full(rp),
         "strongest": st.get("strongest") is True,
     }
     need = [
@@ -6445,6 +6488,8 @@ REPLAY_KEYS = [
     ("environment",),
     # On the caller route "any": whether the statement also states the spec from every caller.
     ("caller_spec",),
+    # What the published statement claims, in one line (equivalence and spec, and from which callers).
+    ("claim",),
     ("bytecode_sha256",),
     ("gas_bound",),
     ("requested_tier",),
@@ -6495,7 +6540,7 @@ def dig(d, path):
 # The record's claims, which --replay holds to the hashed certify-record.json (scripts/certify's
 # record, in run_files) and to the fresh run: record.json itself is not hashed, so a claim it
 # makes is believed only where certify-record.json or the fresh run says the same.
-CLAIM_KEYS = ("final", "replay", "statuses", "caveats")
+CLAIM_KEYS = ("final", "replay", "statuses", "caveats", "end_to_end", "headline_replay")
 # NOTE: replay.replayed is compared by module, in order, not by olean digest: 28 of the 3966
 # oleans of acc4-flag's closure were not bit-identical between its run and its fresh replay.
 FRESH_KEYS = [
@@ -6508,6 +6553,11 @@ FRESH_KEYS = [
     ("replay", "unaccounted"),
     ("replay", "replayed_beyond_plan"),
     ("replay", "checker", "sha256"),
+    ("end_to_end",),
+    ("headline_replay", "closure"),
+    ("headline_replay", "replayed_count"),
+    ("headline_replay", "trusted_count"),
+    ("headline_replay", "unaccounted"),
 ]
 
 
@@ -6996,6 +7046,8 @@ def claims_problem(rec, d):
         )
     ) is not None:
         return f"{q} differs between record.json and certify-record.json (end_to_end_statement)"
+    if (why := headline_replay_problem(cr, rec.get("name"))) is not None:
+        return why
     tier = rec.get("requested_tier")
     if tier not in ("compiled", "functional", "certified"):
         return f"requested_tier {tier!r} is not a tier"
@@ -7630,6 +7682,8 @@ def main():
                 else f"the exported spec is stated in the fixed frame only: {any_spec[1]}"
             )
             log(f"caller route any: {record['caller_spec']}")
+        record["claim"] = claim(caller, any_spec)
+        log(f"claim: {record['claim']}")
         if fresh_certified(lean_dir, name, contract):
             # The base already holds this source's record: regenerated here in full, never reused.
             record["base_held_record"] = True
@@ -7865,6 +7919,8 @@ def main():
         shutil.copy(inner, rec_dir / "certify-record.json")
         if (why := after_run_problem(lean_dir, name, inputs, rec, pin)) is not None:
             finish("REJECTED", 1, f"REJECTED: {why}")
+        if (why := headline_replay_problem(rec, name)) is not None:
+            finish("REJECTED", 1, f"REJECTED: {why}")
         ok, need_c, comps = strict(dict(rec, name=name, contract=contract), tier)
         reached = reached_tier(comps)
         res = {
@@ -7875,6 +7931,8 @@ def main():
             "caveats": rec.get("caveats"),
             "published_statement": rec.get("end_to_end_statement"),
             "final": rec.get("final"),
+            "end_to_end": rec.get("end_to_end"),
+            "headline_replay": rec.get("headline_replay"),
         }
         if ok:
             finish(

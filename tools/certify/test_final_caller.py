@@ -180,7 +180,19 @@ class Route(unittest.TestCase):
                 head,
             )
             self.assertEqual(head.count(f"({g}.Spec.assumed_of_nil rfl)"), 2)
-            for t in ("headline", "nonVacuous"):
+            # endToEnd: both as one constant statement, the one the kernel replay is bound to.
+            self.assertIn(
+                f"def {NS}.HeadlineStatement : Prop :=\n"
+                f"  {g}.Headline _root_.{NS}.src _root_.{NS}.spec _root_.{NS}.code ∧\n"
+                f"    {g}.Headline.NonVacuous _root_.{NS}.spec _root_.{NS}.code\n",
+                head,
+            )
+            self.assertIn(
+                f"theorem {NS}.endToEnd : _root_.{NS}.HeadlineStatement :=\n"
+                f"  ⟨_root_.{NS}.headline, _root_.{NS}.nonVacuous⟩\n",
+                head,
+            )
+            for t in ("headline", "nonVacuous", "endToEnd"):
                 self.assertIn(f"#print axioms {NS}.{t}\n", head)
 
     def test_any_route_adds_the_claim(self):

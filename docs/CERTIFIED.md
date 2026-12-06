@@ -188,7 +188,8 @@ requires nor verifies the compiler's recorded build provenance, so it cannot sho
 was built from a clean tree, and no record it writes counts as a result on this page. The Rust
 driver (`crates/certify`) is to replace it as the record writer. Regeneration through it is pending: it
 calls the checker's `modules` command, which the pinned checker at solidity-lean `0751c3cc` does not
-expose yet. `scripts/certify` stops with an error when a
+expose yet. The Rust driver writes and reads schema 2.1 and stays on that pin; the checker at the
+generic driver's pin (`46492dc3e`) reads requests at 2.4 to 2.7 only. `scripts/certify` stops with an error when a
 step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
 `CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the
@@ -234,10 +235,15 @@ Its theorem `Certified.<name>.Final.headline : Headline src spec code` takes the
 spec to the exact code. Its theorem `nonVacuous : Headline.NonVacuous spec code` states that the
 headline says something of the code. Both follow from `final` by `headline_of_expected` and
 `nonVacuous_of_expected`, and `Spec.assumed_of_nil` discharges the spec's empty assumptions.
-After the replay, `scripts/certify` builds the module in the sandbox, audits both theorems and
-checks that they bind the fresh export. Final's closure must be unchanged after the build. The
-run records both as its end-to-end theorems (`generic, from` the final theorem) in place of a
-contract-specific `CERTIFIED/<name>/headline`. A contract that has its own headline keeps it.
+`endToEnd : HeadlineStatement` states both as one definition. After the replay,
+`scripts/certify` builds the module in the sandbox, audits the three theorems and checks that
+headline and nonVacuous bind the fresh export. The kernel then replays the closure of `endToEnd`
+with its companion, as it replays final's, so every constant the end-to-end theorems reach is
+replayed in the run; the receipt is the record's `headline_replay`, and generic.py rejects a
+record that claims the generic headline without that receipt in full. Final's closure must be
+unchanged after the build and the replay. The run records headline and nonVacuous as its
+end-to-end theorems (`generic, from` the final theorem) in place of a contract-specific
+`CERTIFIED/<name>/headline`. A contract that has its own headline keeps it.
 
 The negative controls below are part of the [scripts/certify](../scripts/certify) gate, which the
 legacy runs used. There, negative controls run unless a run passes `--no-negatives`, which records the caveat
@@ -401,7 +407,11 @@ These hold for every result above, and each record lists its own:
   allowed statuses (`bundleAllowed`) are a disjunction with a hypothesis inside, and
   `certify_sat%` refuses them with "a disjunction has a hypothesis inside: which branch must be
   satisfiable is unknown". The driver therefore never states it, the record's excluded entry for
-  callers says so, and [final.py](../tools/certify/final.py) refuses a shape that asks for it.
+  callers says so, and [final.py](../tools/certify/final.py) refuses a shape that asks for it. The
+  record's `claim` reads "equivalence for every admitted caller (below 2^160, other than the
+  contract); specification only in the fixed frame (caller 0x2000)". Stating the spec from every
+  caller needs a solidity-lean change: a walk that takes `bundleAllowed` with its own
+  non-vacuity, or a companion lemma for that conjunct.
 - **The source subset.** A contract outside it is refused with `BLOCKED: <feature>` before any
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
   [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external

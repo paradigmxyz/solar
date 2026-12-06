@@ -190,6 +190,76 @@ class Shape(unittest.TestCase):
         self.assertIn('record["environment"] = ENVIRONMENT_ANY', src[i : i + 120])
 
 
+class Claim(unittest.TestCase):
+    """The record's one-line claim (record.json claim) on each caller route."""
+
+    def test_claims(self):
+        self.assertEqual(
+            generic.claim("0x2000", None),
+            "equivalence and specification in the fixed frame (caller 0x2000)",
+        )
+        self.assertEqual(
+            generic.claim("any", (False, generic.NO_EVERY_CALLER_SPEC)),
+            "equivalence for every admitted caller (below 2^160, other than the contract); "
+            "specification only in the fixed frame (caller 0x2000)",
+        )
+        self.assertEqual(
+            generic.claim("any", (True, None)),
+            "equivalence and specification for every admitted caller (below 2^160, other than "
+            "the contract)",
+        )
+
+
+class HeadlineReplay(unittest.TestCase):
+    """A record whose end-to-end theorems are the generic headline needs the kernel replay of the
+    headline's closure, in full, bound to endToEnd : HeadlineStatement."""
+
+    NS = "Certified.foo.Final"
+
+    def rec(self, **rp):
+        full = {
+            "theorem": f"{self.NS}.endToEnd",
+            "statement": f"{self.NS}.HeadlineStatement",
+            "closure": 10,
+            "replayed_count": 10,
+            "trusted_count": 0,
+            "unaccounted": [],
+        }
+        return {
+            "end_to_end": f"proved (generic, from {self.NS}.final): {self.NS}.headline, {self.NS}.nonVacuous",
+            "headline_replay": dict(full, **rp),
+        }
+
+    def test_full_replay_accepted(self):
+        self.assertIsNone(generic.headline_replay_problem(self.rec(), "foo"))
+
+    def test_other_end_to_end_needs_none(self):
+        for e2e in ("not proved", "proved (contract-specific): Foo.headline"):
+            self.assertIsNone(
+                generic.headline_replay_problem({"end_to_end": e2e}, "foo"), e2e
+            )
+
+    def test_refusals(self):
+        missing = dict(self.rec(), headline_replay=None)
+        for why, rec in (
+            ("missing", missing),
+            ("other theorem", self.rec(theorem=f"{self.NS}.final")),
+            ("other statement", self.rec(statement=f"{self.NS}.Statement")),
+            ("partial", self.rec(replayed_count=9)),
+            ("trusted", self.rec(trusted_count=1)),
+            ("unaccounted", self.rec(unaccounted=["x"])),
+        ):
+            self.assertIsNotNone(generic.headline_replay_problem(rec, "foo"), why)
+
+    def test_scripts_certify_replays_the_headline(self):
+        self.assertIn(
+            '"$certify_bin" replay "$name.Headline" "Certified.$name.Final.endToEnd" \\\n'
+            '            "Certified.$name.Final.HeadlineStatement"',
+            CERTIFY,
+        )
+        self.assertIn('"headline_replay": headline_replay,', CERTIFY)
+
+
 class Certify(unittest.TestCase):
     """scripts/certify's statuses and caveats, pinned in its source."""
 
