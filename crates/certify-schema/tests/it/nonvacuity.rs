@@ -31,11 +31,11 @@ fn companion(name: &str, of: &str) -> TheoremResult {
     }
 }
 
-/// Asserts that `edit` makes the report refused when read, saying `why`.
+/// Asserts that `edit` makes the report refused when written and when read, saying `why`.
 fn refused(edit: &dyn Fn(&mut LeanReport), why: &str) {
     let mut r = report();
     edit(&mut r);
-    let err = Envelope::from_json(&Envelope::new(r).to_json()).unwrap_err();
+    let err = Envelope::from_json(&super::written::unwritable(r, why)).unwrap_err();
     let message = err.to_string();
     assert!(
         matches!(err, ReadError::Json(_))

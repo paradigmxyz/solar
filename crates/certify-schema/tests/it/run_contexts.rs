@@ -1,10 +1,14 @@
 //! The route `runContexts` of `asm_cert`: the execution route's checker with contexts
 //! (`AssembleCtx.checkX`), on the contexts certificate's fields.
 
-use super::examples;
+use super::{
+    bounded_memory::{cert, refused},
+    examples,
+    written::Written,
+};
 use solar_certify_schema::{
-    Document, Envelope, Kind, VERSION,
-    cert::{AsmCert, AsmRoute},
+    Document, Envelope, Int, Kind, VERSION,
+    cert::{AsmCert, AsmRoute, Frames},
 };
 
 #[test]
@@ -40,17 +44,17 @@ fn at(text: &str, version: &str) -> String {
 /// same document.
 #[test]
 fn earlier_versions_refuse_the_routes() {
-    let Document::AsmCert(bounded) = examples::bounded_memory_asm_cert() else { unreachable!() };
-    // The 2.4 shape of a boundedMemory certificate: its fields without `mem`.
-    let bounded = AsmCert { mem: None, ..bounded };
     for (document, route) in [
         (examples::run_contexts_asm_cert(), "runContexts"),
         (examples::known_contexts_asm_cert(), "knownContexts"),
-        (bounded.into(), "boundedMemory"),
+        (examples::bounded_memory_asm_cert(), "boundedMemory"),
     ] {
-        let text = Envelope::new(document).to_json();
+        // The 2.4 shape: the certificate's fields without `mem`.
+        let mut written: Written = Written::of(document);
+        written.body.remove("mem").unwrap();
         for version in ["2.0", "2.1", "2.2", "2.3", "2.4"] {
-            let e = Envelope::from_json(&at(&text, version)).unwrap_err().to_string();
+            written.version = version.to_string();
+            let e = Envelope::from_json(&written.to_json()).unwrap_err().to_string();
             assert!(
                 e.contains(&format!(
                     "a version {version} asm_cert has the route {route}, which version 2.5 adds"
@@ -79,5 +83,94 @@ fn every_other_kind_reads_at_2_4() {
             .unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert_eq!(read.version.to_string(), "2.4");
         assert_eq!(read.document, document, "{kind}");
+    }
+}
+
+fn run_contexts() -> AsmCert {
+    cert(examples::run_contexts_asm_cert())
+}
+
+/// Lean's reader refuses each refusal fixture of `runContexts`
+/// (`Certify/Tests/Stages/RunContextsControls.lean`), each the certificate with one field
+/// changed: with ctxs null, with a gas bound, with knowns, with frames, skipping a block, or with
+/// calls.
+#[test]
+fn the_lean_refusal_fixtures_are_refused() {
+    let c = run_contexts();
+    let blocks = c.ctxs.as_ref().unwrap().len();
+    refused(AsmCert { ctxs: None, ..c.clone() }, "the route runContexts without ctxs");
+    refused(
+        AsmCert { gas_bound: Some(Int::from(1502803)), ..c.clone() },
+        "the route runContexts states no gas bound",
+    );
+    refused(
+        AsmCert { knowns: Some(vec![vec![]; blocks]), ..c.clone() },
+        "the route runContexts takes no knowns",
+    );
+    refused(
+        AsmCert { frames: Some(Frames { blocks: vec![], calls: vec![] }), ..c.clone() },
+        "the route runContexts takes no frames",
+    );
+    refused(
+        AsmCert { skipped: vec![1], ..c.clone() },
+        "the route runContexts checks every block, so it skips none",
+    );
+    let mut calls = c;
+    calls.cert.calls = true;
+    refused(
+        calls,
+        "the route runContexts is for code without calls; code with calls takes certify_ctx",
+    );
+}
+
+/// Each route with contexts checks every block of code without calls, against contexts that state
+/// each block's needs, types and creations, and reads no frames.
+#[test]
+fn the_contexts_routes_share_their_rules() {
+    for c in [
+        run_contexts(),
+        cert(examples::known_contexts_asm_cert()),
+        cert(examples::bounded_memory_asm_cert()),
+    ] {
+        let route = c.route.name();
+        refused(
+            AsmCert { skipped: vec![0], ..c.clone() },
+            &format!("the route {route} checks every block, so it skips none"),
+        );
+        let mut calls = c.clone();
+        calls.cert.calls = true;
+        refused(
+            calls,
+            &format!(
+                "the route {route} is for code without calls; code with calls takes certify_ctx"
+            ),
+        );
+        refused(
+            AsmCert { frames: Some(Frames { blocks: vec![], calls: vec![] }), ..c.clone() },
+            &format!("the route {route} takes no frames"),
+        );
+        let base = "the base of a certificate with contexts has no needs, types or creations";
+        let mut needs = c.clone();
+        needs.cert.needs.push(1);
+        refused(needs, base);
+        let mut types = c.clone();
+        types.cert.types.push(vec![Some(true)]);
+        refused(types, base);
+        let mut creates = c;
+        creates.cert.creates = true;
+        refused(creates, base);
+    }
+}
+
+/// The writers refuse what the reader refuses: a `boundedMemory` certificate without its bound
+/// is not written, by either writer.
+#[test]
+fn a_bounded_memory_certificate_without_its_bound_is_not_written() {
+    let c = AsmCert { mem: None, ..cert(examples::bounded_memory_asm_cert()) };
+    let envelope = Envelope::new(c);
+    for e in [envelope.try_to_json().unwrap_err(), envelope.try_to_json_compact().unwrap_err()] {
+        assert_eq!(e.kind, Kind::AsmCert);
+        assert_eq!(e.version, VERSION);
+        assert!(e.why.contains("route boundedMemory has no memory bound"), "{e}");
     }
 }

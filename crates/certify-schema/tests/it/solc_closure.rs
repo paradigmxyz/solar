@@ -42,12 +42,13 @@ fn add_source(a: &mut SolcAst, path: &str, id: u64) {
     redigest(a);
 }
 
-/// Asserts that the closure example, edited, is written but refused when read, saying `why`.
+/// Asserts that the closure example, edited, is refused when written and when read, saying
+/// `why`.
 fn refused(edit: &dyn Fn(&mut SolcAst), why: &str) {
     let mut a = closure_ast();
     edit(&mut a);
     assert!(a.validate().is_err(), "{why}");
-    let e = Envelope::from_json(&Envelope::new(a).to_json()).unwrap_err();
+    let e = Envelope::from_json(&super::written::unwritable(a, why)).unwrap_err();
     assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{why}: {e}");
 }
 

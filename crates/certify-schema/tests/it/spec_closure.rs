@@ -1,7 +1,7 @@
 //! The closure a `spec_export` or `loop_heads` names: what the reader refuses of it, and the
 //! shapes before it.
 
-use super::{examples, v2_4};
+use super::{examples, v2_4, written::unwritable};
 use solar_certify_schema::{
     Document, Envelope, Kind, ReadError, Sha256, VERSION,
     loops::LoopHeads,
@@ -20,15 +20,14 @@ fn heads() -> LoopHeads {
     h
 }
 
-/// Asserts that `edit` makes each document's closure refused when read, saying `why`.
+/// Asserts that `edit` makes each document's closure refused when written and when read, saying
+/// `why`.
 fn refused(edit: &dyn Fn(&mut SpecClosure), why: &str) {
     let mut e = export();
     edit(e.closure.as_mut().unwrap());
     let mut h = heads();
     edit(h.closure.as_mut().unwrap());
-    for (kind, text) in
-        [("spec_export", Envelope::new(e).to_json()), ("loop_heads", Envelope::new(h).to_json())]
-    {
+    for (kind, text) in [("spec_export", unwritable(e, why)), ("loop_heads", unwritable(h, why))] {
         let err = Envelope::from_json(&text).unwrap_err();
         let prefix = format!("a {kind} whose closure does not hold: ");
         let message = err.to_string();

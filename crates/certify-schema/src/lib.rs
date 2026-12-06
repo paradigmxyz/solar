@@ -358,14 +358,7 @@ fn decode_record_2_1(body: &str) -> serde_json::Result<Document> {
 /// A `source_facts` at the current version, refused when it does not hold for its loops
 /// ([`source::SourceFacts::validate`]).
 fn decode_source_facts(body: &str) -> serde_json::Result<Document> {
-    let facts = strict::from_str::<source::SourceFacts>(body)?;
-    facts.validate().map_err(|e| {
-        serde_json::Error::custom(format_args!(
-            "a source_facts whose loops do not hold: {}",
-            e.join("; ")
-        ))
-    })?;
-    Ok(facts.into())
+    checked(strict::from_str::<source::SourceFacts>(body)?.into())
 }
 
 /// A 2.0, 2.1 or 2.2 `source_facts`, read as the current version states it
@@ -383,16 +376,7 @@ fn decode_source_facts_2_1(body: &str, version: Version) -> serde_json::Result<D
 /// A `spec_export` at the current version, refused when its closure does not hold
 /// ([`spec::SpecClosure::validate`]).
 fn decode_spec_export(body: &str) -> serde_json::Result<Document> {
-    let export = strict::from_str::<spec::SpecExport>(body)?;
-    if let Some(c) = &export.closure {
-        c.validate().map_err(|e| {
-            serde_json::Error::custom(format_args!(
-                "a spec_export whose closure does not hold: {}",
-                e.join("; ")
-            ))
-        })?;
-    }
-    Ok(export.into())
+    checked(strict::from_str::<spec::SpecExport>(body)?.into())
 }
 
 /// A `spec_export` of 2.1 to 2.3, read as the current version states it
@@ -404,16 +388,7 @@ fn decode_spec_export_2_3(body: &str) -> serde_json::Result<Document> {
 /// A `loop_heads` at the current version, refused when its closure does not hold
 /// ([`spec::SpecClosure::validate`]).
 fn decode_loop_heads(body: &str) -> serde_json::Result<Document> {
-    let heads = strict::from_str::<loops::LoopHeads>(body)?;
-    if let Some(c) = &heads.closure {
-        c.validate().map_err(|e| {
-            serde_json::Error::custom(format_args!(
-                "a loop_heads whose closure does not hold: {}",
-                e.join("; ")
-            ))
-        })?;
-    }
-    Ok(heads.into())
+    checked(strict::from_str::<loops::LoopHeads>(body)?.into())
 }
 
 /// A `loop_heads` of 2.0 to 2.3, read as the current version states it
@@ -431,14 +406,7 @@ fn decode_source_differential(body: &str) -> serde_json::Result<Document> {
 /// A `solc_ast` at the current version, refused when its closure does not hold
 /// ([`source::SolcAst::validate`]).
 fn decode_solc_ast(body: &str) -> serde_json::Result<Document> {
-    let ast = strict::from_str::<source::SolcAst>(body)?;
-    ast.validate().map_err(|e| {
-        serde_json::Error::custom(format_args!(
-            "a solc_ast whose closure does not hold: {}",
-            e.join("; ")
-        ))
-    })?;
-    Ok(ast.into())
+    checked(strict::from_str::<source::SolcAst>(body)?.into())
 }
 
 /// A 2.3 document of a kind whose words may use `BinOp::Mod` (`loop_leaves`, `loop_candidate`):
@@ -496,14 +464,7 @@ fn refuse_unnamed_loop<T: de::DeserializeOwned>(
 /// A `lean_report` at the current version, refused when its companions or capabilities do not
 /// hold ([`lean::LeanReport::validate`]).
 fn decode_lean_report(body: &str) -> serde_json::Result<Document> {
-    let report = strict::from_str::<lean::LeanReport>(body)?;
-    report.validate().map_err(|e| {
-        serde_json::Error::custom(format_args!(
-            "a lean_report whose companions or capabilities do not hold: {}",
-            e.join("; ")
-        ))
-    })?;
-    Ok(report.into())
+    checked(strict::from_str::<lean::LeanReport>(body)?.into())
 }
 
 /// A `lean_report` of 2.0 to 2.3, read as the current version states it
@@ -541,14 +502,47 @@ fn decode_replay_receipt_2_3(body: &str) -> serde_json::Result<Document> {
 /// An `asm_cert` at the current version, refused when the fields its route reads do not hold
 /// ([`cert::AsmCert::validate`]).
 fn decode_asm_cert(body: &str) -> serde_json::Result<Document> {
-    let doc = strict::from_str::<cert::AsmCert>(body)?;
-    doc.validate().map_err(|e| {
-        serde_json::Error::custom(format_args!(
-            "an asm_cert whose route's fields do not hold: {}",
-            e.join("; ")
-        ))
-    })?;
-    Ok(doc.into())
+    checked(strict::from_str::<cert::AsmCert>(body)?.into())
+}
+
+/// A document at the current version, refused when the rules its decoder checks beyond its shape
+/// do not hold ([`rules`]).
+fn checked(document: Document) -> serde_json::Result<Document> {
+    rules(&document).map_err(serde_json::Error::custom)?;
+    Ok(document)
+}
+
+/// Whether a document holds the rules the current version's decoder of its kind checks beyond
+/// its shape, or why not, in the words that decoder refuses it with: a `source_facts`'s loops, a
+/// `spec_export`'s and a `loop_heads`' closure, a `solc_ast`'s closure, a `lean_report`'s
+/// companions and capabilities, an `asm_cert`'s route fields and a `source_differential`'s
+/// report. [`Envelope::try_to_json`] refuses what it refuses, so that what is written reads
+/// back.
+fn rules(document: &Document) -> Result<(), String> {
+    let (what, why) = match document {
+        Document::SourceFacts(d) => ("a source_facts whose loops do not hold", d.validate()),
+        Document::SpecExport(d) => (
+            "a spec_export whose closure does not hold",
+            d.closure.as_ref().map_or(Ok(()), spec::SpecClosure::validate),
+        ),
+        Document::LoopHeads(d) => (
+            "a loop_heads whose closure does not hold",
+            d.closure.as_ref().map_or(Ok(()), spec::SpecClosure::validate),
+        ),
+        Document::SolcAst(d) => ("a solc_ast whose closure does not hold", d.validate()),
+        Document::LeanReport(d) => {
+            ("a lean_report whose companions or capabilities do not hold", d.validate())
+        }
+        Document::AsmCert(d) => ("an asm_cert whose route's fields do not hold", d.validate()),
+        Document::SourceDifferential(d) => {
+            return match d {
+                differential::SourceDifferential::Ran(r) => r.validate(),
+                differential::SourceDifferential::Stopped(s) => s.validate(),
+            };
+        }
+        _ => return Ok(()),
+    };
+    why.map_err(|e| format!("{what}: {}", e.join("; ")))
 }
 
 /// An `asm_cert` of 2.0 to 2.4, read as the current version states it
@@ -958,7 +952,9 @@ impl Envelope {
     /// It is written at [`VERSION`], but for a `replay_receipt` without a statement digest,
     /// which only a version before 2.4 states: one read at such a version is written at it, in its
     /// shape, so it reads back as itself; one at 2.4 or with what that version cannot state (a
-    /// `companion`) is refused ([`WriteError`]).
+    /// `companion`) is refused ([`WriteError`]). A document at [`VERSION`] that the decoder of
+    /// its kind would refuse beyond its shape (an `asm_cert` whose route's fields do not hold,
+    /// say) is refused the same way, with the reason that decoder gives.
     pub fn try_to_json(&self) -> Result<String, WriteError> {
         let mut s = serde_json::to_string_pretty(&self.write_envelope()?)
             .expect("a JSON value always serializes");
@@ -991,7 +987,10 @@ impl Envelope {
                 let old = lean::v2_3::downgrade_receipt(r.clone()).map_err(refused)?;
                 (self.version, serde_json::to_value(old).expect("a schema type always serializes"))
             }
-            document => (VERSION, document.body().expect("a schema type always serializes")),
+            document => {
+                rules(document).map_err(|why| WriteError { kind, version: self.version, why })?;
+                (VERSION, document.body().expect("a schema type always serializes"))
+            }
         };
         sort_keys(&mut body);
         Ok(WriteEnvelope { schema: SCHEMA_ID, version, kind, body })

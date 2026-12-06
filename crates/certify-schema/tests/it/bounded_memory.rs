@@ -2,28 +2,28 @@
 //! (`SolidCore.Refinement.Solar.AssembleCtxMem.checkXM`), on the fields of `knownContexts` and
 //! `mem`, and what the reader refuses of the fields each route reads.
 
-use super::examples;
+use super::{examples, written::unwritable};
 use solar_certify_schema::{
     Document, Envelope, Int, Kind, ReadError, VERSION,
     cert::{AsmCert, AsmRoute, LengthDecode},
 };
 
-fn cert(document: Document) -> AsmCert {
+pub(super) fn cert(document: Document) -> AsmCert {
     let Document::AsmCert(c) = document else { unreachable!() };
     c
 }
 
-fn bounded() -> AsmCert {
+pub(super) fn bounded() -> AsmCert {
     cert(examples::bounded_memory_asm_cert())
 }
 
-fn known() -> AsmCert {
+pub(super) fn known() -> AsmCert {
     cert(examples::known_contexts_asm_cert())
 }
 
-/// `c` is refused when read, with `why`.
-fn refused(c: AsmCert, why: &str) {
-    let err = Envelope::from_json(&Envelope::new(c).to_json()).unwrap_err();
+/// `c` is refused when written and when read, with `why`.
+pub(super) fn refused(c: AsmCert, why: &str) {
+    let err = Envelope::from_json(&unwritable(c, why)).unwrap_err();
     let message = err.to_string();
     assert!(
         matches!(err, ReadError::Json(_))

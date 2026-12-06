@@ -140,14 +140,21 @@ pub struct AsmCert {
 }
 
 impl AsmCert {
-    /// Whether the fields its route reads hold: `mem` is set for the route `boundedMemory` and
-    /// for no other; `knownContexts` and `boundedMemory` have `ctxs` and `knowns`;
-    /// `boundedMemory` has no gas bound, and its memory bound names a slot and a block, each slot
-    /// a word (not negative and below 2^256, where it would alias a lower slot), each block one
-    /// of the program's (a row of `ctxs`), and none of its `base`, `per_word` and fuel numbers
-    /// is negative. On `runContexts`, `knownContexts` and `boundedMemory`, `maxs` has one entry
-    /// per block of `ctxs`, the largest `max` of that block's contexts (0 for a block without
-    /// one), as Lean's reader requires. Returns every reason it does not.
+    /// Whether the fields its route reads hold, as the pinned checker's reader and commands
+    /// require them: `mem` is set for the route `boundedMemory` and for no other.
+    ///
+    /// On `runContexts`, `ctxs` is set and `gas_bound`, `knowns` and `frames` are not (the
+    /// route checks every gas with the contexts alone). On `knownContexts` and `boundedMemory`,
+    /// `ctxs` and `knowns` are set and `frames` is not; `knownContexts` states its gas bound
+    /// and `boundedMemory` states none. On all three, `skipped` is empty (each checks every
+    /// block), `cert.calls` is false (each is for code without calls), the base certificate has
+    /// no needs, types or creations (each context has its own), and `maxs` has one entry per
+    /// block of `ctxs`, the largest `max` of that block's contexts (0 for a block without one).
+    ///
+    /// The memory bound of `boundedMemory` names a slot and a block, each slot a word (not
+    /// negative and below 2^256, where it would alias a lower slot), each block one of the
+    /// program's (a row of `ctxs`), and none of its `base`, `per_word` and fuel numbers is
+    /// negative. Returns every reason it does not hold.
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let route = self.route.name();
         let bounded = self.route == AsmRoute::BoundedMemory;
@@ -158,6 +165,20 @@ impl AsmCert {
             (None, true) => why.push(format!("route {route} has no memory bound")),
             _ => {}
         }
+        if self.route == AsmRoute::RunContexts {
+            if self.ctxs.is_none() {
+                why.push(format!("the route {route} without ctxs"));
+            }
+            if self.gas_bound.is_some() {
+                why.push(format!("the route {route} states no gas bound"));
+            }
+            if self.knowns.is_some() {
+                why.push(format!("the route {route} takes no knowns"));
+            }
+            if self.frames.is_some() {
+                why.push(format!("the route {route} takes no frames"));
+            }
+        }
         if matches!(self.route, AsmRoute::KnownContexts | AsmRoute::BoundedMemory) {
             if self.ctxs.is_none() {
                 why.push(format!("route {route} has no ctxs"));
@@ -165,11 +186,38 @@ impl AsmCert {
             if self.knowns.is_none() {
                 why.push(format!("route {route} has no knowns"));
             }
+            if self.frames.is_some() {
+                why.push(format!("the route {route} takes no frames"));
+            }
+        }
+        if self.route == AsmRoute::KnownContexts && self.gas_bound.is_none() {
+            why.push(format!(
+                "the route {route} states its gas bound at the final EVM IR's fixed fuel, and \
+                 gas_bound is null"
+            ));
         }
         let contexts = matches!(
             self.route,
             AsmRoute::RunContexts | AsmRoute::KnownContexts | AsmRoute::BoundedMemory
         );
+        if contexts {
+            if !self.skipped.is_empty() {
+                why.push(format!("the route {route} checks every block, so it skips none"));
+            }
+            if self.cert.calls {
+                why.push(format!(
+                    "the route {route} is for code without calls; code with calls takes \
+                     certify_ctx"
+                ));
+            }
+            let c = &self.cert;
+            if !c.needs.iter().all(|&n| n == 0) || !c.types.iter().all(Vec::is_empty) || c.creates {
+                why.push(
+                    "the base of a certificate with contexts has no needs, types or creations"
+                        .to_string(),
+                );
+            }
+        }
         if contexts && let Some(ctxs) = &self.ctxs {
             if self.maxs.len() != ctxs.len() {
                 why.push(format!(

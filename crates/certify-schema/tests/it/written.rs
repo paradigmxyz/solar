@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use solar_certify_schema::{Document, Envelope};
+use solar_certify_schema::{Document, Envelope, SCHEMA_ID, VERSION};
 use std::collections::BTreeMap;
 
 /// A JSON object, its members as written.
@@ -77,4 +77,28 @@ fn edit<T: Serialize + DeserializeOwned>(value: &mut Box<RawValue>, f: impl FnOn
     let mut t = decode(value);
     f(&mut t);
     *value = raw(&t);
+}
+
+/// `body` in the current version's envelope, written without the writer's check: for a test of
+/// what the reader refuses. Asserts that both writers refuse it first, saying `why`, as the
+/// reader is to.
+pub(crate) fn unwritable<B: Serialize + Clone + Into<Document>>(body: B, why: &str) -> String {
+    let document: Document = body.clone().into();
+    let envelope = Envelope::new(document.clone());
+    for (writer, written) in
+        [("pretty", envelope.try_to_json()), ("compact", envelope.try_to_json_compact())]
+    {
+        let e = written.expect_err(why);
+        assert!(
+            e.kind == document.kind() && e.version == VERSION && e.to_string().contains(why),
+            "{writer}: {why}: {e}"
+        );
+    }
+    Written {
+        schema: SCHEMA_ID.into(),
+        version: VERSION.to_string(),
+        kind: document.kind().to_string(),
+        body,
+    }
+    .to_json()
 }
