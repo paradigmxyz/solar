@@ -699,12 +699,10 @@ fn process_var(key: &str) -> Option<String> {
     std::env::var(key).ok()
 }
 
-/// `path` as an absolute path from the current directory, unless it is a bare program name,
-/// which `PATH` resolves wherever it runs.
+/// `path` as an absolute path from the current directory, a bare name included: `--solar solar`
+/// names the file `solar` here, never a program `PATH` finds, and `--work work` a directory here
+/// whatever directory a step runs in.
 pub fn absolute_path(path: &Path) -> Result<PathBuf> {
-    if path.components().count() == 1 && path.is_relative() {
-        return Ok(path.to_path_buf());
-    }
     std::path::absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))
 }
 
@@ -1886,21 +1884,26 @@ Certified/foo/sub/bytecode.hex: ["provenance: the solidity-lean checkout is not 
     }
 
     /// A bind run's programs and directories are absolute, as the steps that run in other
-    /// directories need; a bare program name stays for `PATH`.
+    /// directories need, bare names included.
     #[test]
     fn bind_paths_are_absolute() {
         let cwd = std::env::current_dir().unwrap();
-        let shown: Vec<String> = ["lake", "../target/debug/solar", "./wpg", "work/run", "/abs/x"]
-            .iter()
-            .map(|p| {
-                let a = absolute_path(Path::new(p)).unwrap();
-                format!("{p}: {}", a.display().to_string().replace(cwd.to_str().unwrap(), "<cwd>"))
-            })
-            .collect();
+        let shown: Vec<String> =
+            ["solar", "work", "../target/debug/solar", "./wpg", "work/run", "/abs/x"]
+                .iter()
+                .map(|p| {
+                    let a = absolute_path(Path::new(p)).unwrap();
+                    format!(
+                        "{p}: {}",
+                        a.display().to_string().replace(cwd.to_str().unwrap(), "<cwd>")
+                    )
+                })
+                .collect();
         snapbox::assert_data_eq!(
             shown.join("\n"),
             snapbox::str![[r#"
-lake: lake
+solar: <cwd>/solar
+work: <cwd>/work
 ../target/debug/solar: <cwd>/../target/debug/solar
 ./wpg: <cwd>/wpg
 work/run: <cwd>/work/run
