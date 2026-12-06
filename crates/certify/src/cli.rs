@@ -236,9 +236,11 @@ pub struct BindArgs {
     /// The run's directory, which must not exist; default: REPORT with the extension `d`.
     #[arg(long, value_name = "DIR")]
     pub work: Option<PathBuf>,
-    /// The lake program.
-    #[arg(long, default_value = "lake")]
-    pub lake: PathBuf,
+    /// The Lean toolchain wpgate runs with, an absolute directory, which must be the toolchain
+    /// `tools/certify/toolchain.sha256` records; default: the elan toolchain the package's
+    /// `lean-toolchain` names.
+    #[arg(long, value_name = "DIR")]
+    pub lean_toolchain: Option<PathBuf>,
     /// Runs the compiles and Lean without the read-only-home sandbox.
     #[arg(long)]
     pub no_sandbox: bool,
@@ -311,9 +313,11 @@ pub struct DiscoverArgs {
     /// The checker package's repository.
     #[arg(long, value_name = "NAME")]
     pub checker_repository: String,
-    /// The lake program.
-    #[arg(long, default_value = "lake")]
-    pub lake: PathBuf,
+    /// The Lean toolchain wpgate runs with, an absolute directory, which must be the toolchain
+    /// `tools/certify/toolchain.sha256` records; default: the elan toolchain the package's
+    /// `lean-toolchain` names.
+    #[arg(long, value_name = "DIR")]
+    pub lean_toolchain: Option<PathBuf>,
 }
 
 /// The arguments of `run`.
@@ -594,7 +598,7 @@ pub fn bind_command(
     err: &mut dyn std::io::Write,
 ) -> Result<i32> {
     if let Some(BindAction::Discover(d)) = &args.action {
-        return discover_command(env, d, err);
+        return discover_command(root, env, d, err);
     }
     let (Some(inventory), Some(report)) = (&args.inventory, &args.report) else {
         return Err(Error::refused("bind: an inventory and --report are required"));
@@ -630,7 +634,7 @@ pub fn bind_command(
     view.push(".wpgate");
     let wpgate = match &args.wp_dir {
         Some(wp_dir) => Some(bind::Wpgate::new(
-            &absolute_path(&args.lake)?,
+            &bind_toolchain(root, args.lean_toolchain.as_deref(), wp_dir, &process_var)?,
             wp_dir,
             Path::new(&view),
             runner.clone(),
@@ -676,6 +680,28 @@ pub fn bind_command(
     Ok(bound.report.exit)
 }
 
+/// The Lean toolchain of `bind`'s checks: `flag` (`--lean-toolchain`), else the elan toolchain
+/// the package at `wp_dir` names under `var`'s `ELAN_HOME` or `HOME` (the process's own, which
+/// [`Env`] leaves out), admitted against the checkout's `tools/certify/toolchain.sha256` before
+/// any program runs.
+pub fn bind_toolchain(
+    root: &Path,
+    flag: Option<&Path>,
+    wp_dir: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Result<bind::Toolchain> {
+    let dir = match flag {
+        Some(dir) => absolute_path(dir)?,
+        None => bind::elan_toolchain(var("ELAN_HOME").as_deref(), var("HOME").as_deref(), wp_dir)?,
+    };
+    bind::Toolchain::admit(&dir, &root.join(crate::pins::TOOLCHAIN_SHA256_PATH))
+}
+
+/// The process's variable `key`, when set to UTF-8.
+fn process_var(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
 /// `path` as an absolute path from the current directory, unless it is a bare program name,
 /// which `PATH` resolves wherever it runs.
 pub fn absolute_path(path: &Path) -> Result<PathBuf> {
@@ -687,6 +713,7 @@ pub fn absolute_path(path: &Path) -> Result<PathBuf> {
 
 /// `bind discover`: writes the inventory a set of compiles implies; prints what it found.
 pub fn discover_command(
+    root: &Path,
     env: &Env,
     args: &DiscoverArgs,
     err: &mut dyn std::io::Write,
@@ -712,8 +739,9 @@ pub fn discover_command(
     let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
     let mut view = work.clone().into_os_string();
     view.push(".wpgate");
-    let wpgate =
-        bind::Wpgate::new(&absolute_path(&args.lake)?, &args.wp_dir, Path::new(&view), runner)?;
+    let toolchain =
+        bind_toolchain(root, args.lean_toolchain.as_deref(), &args.wp_dir, &process_var)?;
+    let wpgate = bind::Wpgate::new(&toolchain, &args.wp_dir, Path::new(&view), runner)?;
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),

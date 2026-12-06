@@ -1904,9 +1904,12 @@ fn reporting(text: &str, exit: i32) -> String {
     )
 }
 
+/// The elan name of the fake package's toolchain.
+const FAKE_TOOLCHAIN: &str = "leanprover/lean4:v4.35.0";
+
 /// A package whose wpgate is the shell script `wpgate`, in which `@VIEW@` names the view of the
-/// package, a toolchain and a lake that names it and, asked for anything else, writes a forged
-/// report wherever `--report` points.
+/// package, naming the toolchain [`FAKE_TOOLCHAIN`], installed under the elan home `elan` and
+/// recorded in the checkout's `tools/certify/toolchain.sha256`, both beside the package.
 struct FakePackage {
     tmp: tempfile::TempDir,
 }
@@ -1914,20 +1917,14 @@ struct FakePackage {
 impl FakePackage {
     fn new(wpgate: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let tc = tmp.path().join("tc");
+        let tc = fake_toolchain_dir(tmp.path());
         script(&tc.join("bin/lean"), "exit 0\n");
-        script(
-            &tmp.path().join("lake"),
-            &format!(
-                r#"if [ "$1 $2 $3" = "env which lean" ]; then echo {}/bin/lean; exit 0; fi
-while [ $# -gt 0 ]; do [ "$1" = --report ] && echo forged > "$2"; shift; done
-exit 0
-"#,
-                tc.display()
-            ),
-        );
+        std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
+        record_toolchain(tmp.path(), &tc);
         let wpgate = wpgate.replace("@VIEW@", &tmp.path().join("view").display().to_string());
         script(&tmp.path().join("wp/.lake/build/bin/wpgate"), &wpgate);
+        std::fs::write(tmp.path().join("wp/lean-toolchain"), format!("{FAKE_TOOLCHAIN}\n"))
+            .unwrap();
         std::fs::create_dir(tmp.path().join("run")).unwrap();
         Self { tmp }
     }
@@ -1953,16 +1950,40 @@ impl Drop for FakePackage {
     }
 }
 
+/// The directory of the fake package's toolchain under the elan home `<root>/elan`.
+fn fake_toolchain_dir(root: &Path) -> PathBuf {
+    root.join("elan/toolchains/leanprover--lean4---v4.35.0")
+}
+
+/// Records the toolchain at `tc` in the checkout `root`'s `tools/certify/toolchain.sha256` and
+/// `toolchain.files`.
+fn record_toolchain(root: &Path, tc: &Path) {
+    let list = crate::provenance::toolchain_list(tc).unwrap();
+    let record = root.join(crate::pins::TOOLCHAIN_SHA256_PATH);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(record.with_extension("files"), &list).unwrap();
+    std::fs::write(&record, format!("{}\n", util::sha256_hex(&list))).unwrap();
+}
+
+/// The fake package's toolchain, admitted against its checkout `root`'s record.
+fn fake_toolchain(root: &Path) -> Result<Toolchain> {
+    Toolchain::admit(&fake_toolchain_dir(root), &root.join(crate::pins::TOOLCHAIN_SHA256_PATH))
+}
+
 /// The checker of the fake package at `root` whose package is `wp`, viewed at `<root>/view`.
 fn fake_wpgate(root: &Path, wp: &Path) -> Wpgate {
-    let runner = StepRunner {
+    Wpgate::new(&fake_toolchain(root).unwrap(), wp, &root.join("view"), fake_runner(root)).unwrap()
+}
+
+/// The runner of the fake package at `root`'s checks.
+fn fake_runner(root: &Path) -> StepRunner {
+    StepRunner {
         cgroup_parent: None,
         memory_mb: 1000,
         admission_dir: root.join("admission"),
         sandbox: false,
         roots: Roots::system(),
-    };
-    Wpgate::new(&root.join("lake"), wp, &root.join("view"), runner).unwrap()
+    }
 }
 
 /// A request of the fake package at `root` that pins `wpgate`'s executable.
@@ -2056,7 +2077,7 @@ exit 3
 "#,
     );
     let wpgate = package.wpgate();
-    let tc = package.tmp.path().join("tc").canonicalize().unwrap();
+    let tc = fake_toolchain_dir(package.root()).canonicalize().unwrap();
     assert_eq!(wpgate.toolchain, tc);
     let request = package.request(&wpgate);
     assert_eq!(wpgate.check(&request).unwrap(), 3);
@@ -2268,4 +2289,97 @@ fn runs_the_checked_solar_when_its_snapshot_is_swapped() {
     }
     assert!(!marker.exists(), "the substitute ran: {compiled:?}");
     assert_eq!(compiled.unwrap(), 7);
+}
+
+/// In a child process ([`in_child`]): `bind`'s toolchain is the elan toolchain the package names,
+/// admitted against the checkout's record, and the check runs the pinned wpgate with it.
+#[test]
+#[ignore = "run in a child process by the tests that need its own PATH or directory"]
+fn admits_the_elan_toolchain_in_a_child() {
+    let (Some(root), Some(wp)) =
+        (std::env::var_os("CERTIFY_TEST_ROOT"), std::env::var_os("CERTIFY_TEST_WP"))
+    else {
+        return;
+    };
+    let (root, wp) = (Path::new(&root), Path::new(&wp));
+    let elan = root.join("elan").display().to_string();
+    let var = |k: &str| (k == "ELAN_HOME").then(|| elan.clone());
+    let toolchain = crate::cli::bind_toolchain(root, None, wp, &var).unwrap();
+    assert_eq!(toolchain.root(), fake_toolchain_dir(root).canonicalize().unwrap());
+    let wpgate = Wpgate::new(&toolchain, wp, &root.join("view"), fake_runner(root)).unwrap();
+    let request = fake_request(root, &wpgate);
+    let exit = wpgate.check(&request).unwrap();
+    let report = std::fs::read_to_string(&request.report).unwrap_or_default();
+    assert_eq!((exit, report.as_str()), (3, "pinned\n"));
+}
+
+/// No lake runs to find the toolchain: a `lake` first on the caller's `PATH` that names another
+/// toolchain never starts, and the check runs with the recorded one.
+#[test]
+fn runs_no_lake_to_find_the_toolchain() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    let root = package.root();
+    let marker = root.join("lake-ran");
+    let other = root.join("other");
+    script(&other.join("bin/lean"), "exit 0\n");
+    script(
+        &root.join("fake-bin/lake"),
+        &format!("touch {}\necho {}/bin/lean\n", marker.display(), other.display()),
+    );
+    in_child(
+        "bind::tests::admits_the_elan_toolchain_in_a_child",
+        root,
+        &format!("{}:/usr/bin:/bin", root.join("fake-bin").display()),
+        root,
+        &root.join("wp").display().to_string(),
+    );
+    assert!(!marker.exists(), "a lake ran");
+}
+
+/// The toolchain must be the one the record lists, file for file, given as an absolute path, with
+/// no link out of it.
+#[test]
+fn admits_only_the_recorded_toolchain() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    let root = package.root();
+    let tc = fake_toolchain_dir(root);
+    let record = root.join(crate::pins::TOOLCHAIN_SHA256_PATH);
+    assert!(fake_toolchain(root).is_ok());
+    let refused = |dir: &Path| Toolchain::admit(dir, &record).unwrap_err().to_string();
+    let e = refused(Path::new("elan/toolchains/leanprover--lean4---v4.35.0"));
+    assert!(e.contains("is not an absolute path"), "{e}");
+    std::fs::write(tc.join("lib.txt"), "another library\n").unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("is not the one") && e.contains("changed: ./lib.txt"), "{e}");
+    std::fs::write(tc.join("lib.txt"), "library\n").unwrap();
+    std::os::unix::fs::symlink("/usr/bin", tc.join("bin/more")).unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("links outside the Lean toolchain"), "{e}");
+    std::fs::remove_file(tc.join("bin/more")).unwrap();
+    std::os::unix::fs::symlink("lean", tc.join("bin/lean-link")).unwrap();
+    assert!(fake_toolchain(root).is_ok());
+    std::fs::rename(tc.join("bin/lean"), tc.join("bin/lean.real")).unwrap();
+    std::os::unix::fs::symlink("lean.real", tc.join("bin/lean")).unwrap();
+    let e = refused(&tc);
+    assert!(e.contains("bin/lean is not an executable file"), "{e}");
+}
+
+#[test]
+fn names_the_elan_toolchain_of_the_package() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    let wp = package.root().join("wp");
+    let named = |elan: Option<&str>, home: Option<&str>| {
+        elan_toolchain(elan, home, &wp).map_err(|e| e.to_string())
+    };
+    let tc = "toolchains/leanprover--lean4---v4.35.0";
+    assert_eq!(named(Some("/e"), Some("/h")), Ok(Path::new("/e").join(tc)));
+    assert_eq!(named(None, Some("/h")), Ok(Path::new("/h/.elan").join(tc)));
+    assert!(named(None, None).unwrap_err().contains("pass --lean-toolchain"));
+    for bad in ["", "a b", "leanprover/../x", "x:"] {
+        std::fs::write(wp.join("lean-toolchain"), bad).unwrap();
+        assert!(
+            named(Some("/e"), None).unwrap_err().contains("is not one toolchain name"),
+            "{bad}"
+        );
+    }
 }

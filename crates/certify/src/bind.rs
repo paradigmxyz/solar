@@ -851,7 +851,8 @@ pub trait PairLean: Sync {
 pub struct Wpgate {
     /// The binding package, a realpath.
     pub wp_dir: PathBuf,
-    /// The Lean toolchain's root, a realpath: wpgate reads its library through `bin/lean` there.
+    /// The Lean toolchain's root, admitted ([`Toolchain::admit`]): wpgate reads its library
+    /// through `bin/lean` there.
     pub toolchain: PathBuf,
     /// The read-only copy of the package's wpgate, held open: every check runs the file opened.
     pub executable: HeldExe,
@@ -860,17 +861,22 @@ pub struct Wpgate {
 }
 
 impl Wpgate {
-    /// The checker of the package at `wp_dir`, with the toolchain `lake env which lean` names
-    /// there, run from the view of the package made in the new directory `view`.
+    /// The checker of the package at `wp_dir`, with the admitted `toolchain`, run from the view
+    /// of the package made in the new directory `view`.
     ///
-    /// NOTE: lake only names the toolchain and never runs a check; the check runs the copy of the
-    /// executable the view holds ([`Self::check`]).
-    pub fn new(lake: &Path, wp_dir: &Path, view: &Path, runner: StepRunner) -> Result<Self> {
+    /// NOTE: nothing runs to find the toolchain: the caller names it and the record admits it
+    /// before any program starts; the check runs the copy of the executable the view holds
+    /// ([`Self::check`]).
+    pub fn new(
+        toolchain: &Toolchain,
+        wp_dir: &Path,
+        view: &Path,
+        runner: StepRunner,
+    ) -> Result<Self> {
         let wp_dir = std::fs::canonicalize(wp_dir)
             .map_err(|e| Error::io(format!("resolving the package {}", wp_dir.display()), e))?;
-        let toolchain = lean_toolchain(lake, &wp_dir)?;
         let executable = HeldExe::open(&package_view(&wp_dir, view)?)?;
-        Ok(Self { wp_dir, toolchain, executable, runner })
+        Ok(Self { wp_dir, toolchain: toolchain.root().to_path_buf(), executable, runner })
     }
 
     /// The path of the checker executable every check runs: the view's copy of the package's
@@ -1013,36 +1019,95 @@ pub fn package_view(wp_dir: &Path, view: &Path) -> Result<PathBuf> {
     Ok(copy)
 }
 
-/// The root of the toolchain `lake env which lean` names in `dir`: the realpath of that `lean`
-/// is `<root>/bin/lean`, an executable file.
-fn lean_toolchain(lake: &Path, dir: &Path) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut cmd = Command::new(lake);
-    cmd.args(["env", "which", "lean"]).current_dir(dir).stdin(std::process::Stdio::null());
-    let out = util::retry_busy(|| cmd.output())
-        .map_err(|e| Error::io(format!("running {} env which lean", lake.display()), e))?;
-    let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || named.is_empty() {
-        return Err(Error::refused(format!(
-            "`lake env which lean` in {} names no lean",
-            dir.display()
-        )));
+/// A Lean toolchain the record admits: the realpath of a directory given as an absolute path,
+/// with `bin/lean` an executable regular file, every symbolic link in it naming a file or
+/// directory in it, and every regular file in it as the record lists it
+/// ([`crate::provenance::check_toolchain`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toolchain(PathBuf);
+
+impl Toolchain {
+    /// Admits the toolchain at `dir` against `record` (`tools/certify/toolchain.sha256` and its
+    /// sibling `toolchain.files`), running nothing.
+    pub fn admit(dir: &Path, record: &Path) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        if !dir.is_absolute() {
+            return Err(Error::refused(format!(
+                "the Lean toolchain {} is not an absolute path",
+                dir.display()
+            )));
+        }
+        let root = std::fs::canonicalize(dir)
+            .map_err(|e| Error::io(format!("resolving the Lean toolchain {}", dir.display()), e))?;
+        let lean = root.join("bin/lean");
+        let executable = std::fs::symlink_metadata(&lean)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        if !executable {
+            return Err(Error::refused(format!("{} is not an executable file", lean.display())));
+        }
+        links_inside(&root, &root)?;
+        crate::provenance::check_toolchain(&root, record, None)?;
+        Ok(Self(root))
     }
-    let lean = std::fs::canonicalize(&named)
-        .map_err(|e| Error::io(format!("resolving the toolchain's lean {named}"), e))?;
-    let root = lean
-        .parent()
-        .filter(|bin| bin.file_name().is_some_and(|n| n == "bin"))
-        .and_then(Path::parent)
-        .ok_or_else(|| {
-            Error::refused(format!("{} is not a toolchain's bin/lean", lean.display()))
-        })?;
-    let executable =
-        std::fs::metadata(&lean).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if !executable {
-        return Err(Error::refused(format!("{} is not an executable file", lean.display())));
+
+    /// The toolchain's root, a realpath.
+    pub fn root(&self) -> &Path {
+        &self.0
     }
-    Ok(root.to_path_buf())
+}
+
+/// The directory of the elan toolchain the package at `wp_dir` names in its `lean-toolchain`
+/// file, under `elan_home` (`ELAN_HOME`) or else `<home>/.elan` (`HOME`): elan's name for it,
+/// `/` as `--` and `:` as `---`, under `toolchains`.
+pub fn elan_toolchain(
+    elan_home: Option<&str>,
+    home: Option<&str>,
+    wp_dir: &Path,
+) -> Result<PathBuf> {
+    let file = wp_dir.join("lean-toolchain");
+    let name = util::read_to_string(&file)?.trim().to_string();
+    let named = !name.is_empty()
+        && !name.contains(char::is_whitespace)
+        && !name.split(['/', ':']).any(|p| p.is_empty() || p == "." || p == "..");
+    if !named {
+        return Err(Error::refused(format!("{} is not one toolchain name", file.display())));
+    }
+    let elan = match (elan_home, home) {
+        (Some(e), _) if !e.is_empty() => PathBuf::from(e),
+        (_, Some(h)) if !h.is_empty() => Path::new(h).join(".elan"),
+        _ => {
+            return Err(Error::refused(
+                "no Lean toolchain: neither ELAN_HOME nor HOME is set; pass --lean-toolchain",
+            ));
+        }
+    };
+    Ok(elan.join("toolchains").join(name.replace('/', "--").replace(':', "---")))
+}
+
+/// Refuses a symbolic link under `dir` that does not name a file or directory inside `root`, a
+/// realpath: the record lists only regular files, so a link out would reach unrecorded bytes.
+fn links_inside(root: &Path, dir: &Path) -> Result<()> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::io(format!("listing {}", dir.display()), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(format!("listing {}", dir.display()), e))?;
+        let path = entry.path();
+        let kind =
+            entry.file_type().map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+        if kind.is_dir() {
+            links_inside(root, &path)?;
+        } else if kind.is_symlink() {
+            let inside = std::fs::canonicalize(&path).is_ok_and(|t| t.starts_with(root));
+            if !inside {
+                return Err(Error::refused(format!(
+                    "{} links outside the Lean toolchain {}",
+                    path.display(),
+                    root.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What identifies a file and its contents' last change: its device, inode, size, and

@@ -77,11 +77,11 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ```bash
 cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir DIR] \
-    --inventory-sha256 SHA256 [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N]
-    [--jobs N] [--control NAME]
+    --inventory-sha256 SHA256 [--solar PATH] [--work DIR] [--lean-toolchain DIR] [--no-sandbox] \
+    [--runs N] [--jobs N] [--control NAME]
 cargo run -p solar-certify -- bind discover --jobs JOBS.json --solar BIN --base DIR --work DIR \
     --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N] \
-    --wp-dir DIR --checker-repository NAME --checker-commit COMMIT [--lake LAKE]
+    --wp-dir DIR --checker-repository NAME --checker-commit COMMIT [--lean-toolchain DIR]
 ```
 
 `bind` checks a `binding_inventory` exactly and writes a `binding_report`; it exits 0 only when the
@@ -101,7 +101,10 @@ package, the new directory `<work>.wpgate` (for `bind discover` too): every entr
 to the package's own, except `.lake/build/bin`, a read-only directory holding only a read-only
 copy of the package's `.lake/build/bin/wpgate`, read once. wpgate finds its package from its own
 path, so it reaches the package through the view, and the file that runs is the copy the gate
-hashed. lake only names the toolchain (`lake env which lean`) and never runs a check. The
+hashed. No program runs to find the Lean toolchain: it is `--lean-toolchain`, an absolute
+directory, else the elan toolchain the package's `lean-toolchain` names under `ELAN_HOME` (else
+`~/.elan`), and before anything runs its realpath must hold an executable regular `bin/lean`, no
+symbolic link out of it, and exactly the files `tools/certify/toolchain.sha256` records. The
 copy's digest must be the pinned `checker.executable_sha256` before the first pair, before and
 after each pair and after the last, and its device, inode, size and change times must be the
 same before and after each pair; anything else fails the run. Every step starts its program by
