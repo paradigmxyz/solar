@@ -227,6 +227,18 @@ a theorem `satisfiable` proving it with only the three axioms
 For the generic driver's expected statement, [final.py](../tools/certify/final.py) writes both as
 `Satisfiable.lean` and `Companion.lean`, and `Final.lean` imports the companion.
 
+Without constructor arguments, final.py also writes `Headline.lean`, which states what
+`Final.Statement` means end to end
+([Headline.lean](https://github.com/paradigmxyz/solidity-lean/blob/46492dc3e4eb4f99f45b7f8e33af72d56d01bd49/Verify/Generic/Headline.lean)).
+Its theorem `Certified.<name>.Final.headline : Headline src spec code` takes the source and the
+spec to the exact code. Its theorem `nonVacuous : Headline.NonVacuous spec code` states that the
+headline says something of the code. Both follow from `final` by `headline_of_expected` and
+`nonVacuous_of_expected`, and `Spec.assumed_of_nil` discharges the spec's empty assumptions.
+After the replay, `scripts/certify` builds the module in the sandbox, audits both theorems and
+checks that they bind the fresh export. Final's closure must be unchanged after the build. The
+run records both as its end-to-end theorems (`generic, from` the final theorem) in place of a
+contract-specific `CERTIFIED/<name>/headline`. A contract that has its own headline keeps it.
+
 The negative controls below are part of the [scripts/certify](../scripts/certify) gate, which the
 legacy runs used. There, negative controls run unless a run passes `--no-negatives`, which records the caveat
 `negative tests skipped`. Any caveat, that one included, keeps a run below `CERTIFIED`: it prints

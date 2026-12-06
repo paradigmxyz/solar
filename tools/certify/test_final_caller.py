@@ -74,6 +74,7 @@ def run(shape):
                 ("record", "record.json"),
                 ("satisfiable", "Satisfiable.lean"),
                 ("companion", "Companion.lean"),
+                ("headline", "Headline.lean"),
             )
         }
         return p.returncode, p.stdout + p.stderr, out
@@ -116,6 +117,7 @@ class Route(unittest.TestCase):
             ("final", "Final.lean"),
             ("satisfiable", "Satisfiable.lean"),
             ("companion", "Companion.lean"),
+            ("headline", "Headline.lean"),
         ):
             self.assertEqual(
                 out[k], (HERE / "testdata" / f"final_caller_fixed.{f}").read_text()
@@ -123,7 +125,7 @@ class Route(unittest.TestCase):
 
     def test_fixed_route_is_the_absent_route(self):
         # generic.caller 0x2000 and no caller at all emit the same files, byte for byte.
-        for k in ("statement", "final", "satisfiable", "companion"):
+        for k in ("statement", "final", "satisfiable", "companion", "headline"):
             self.assertEqual(self.fixed[2][k], self.absent[2][k])
 
     def test_companion_modules(self):
@@ -153,6 +155,33 @@ class Route(unittest.TestCase):
         self.assertIn("import c_1.AnyCaller\n", self.anyr[2]["companion"])
         self.assertIn(any_fact, self.anyr[2]["companion"])
         self.assertNotIn("AnyCaller", self.fixed[2]["companion"])
+
+    def test_headline_module(self):
+        # The headline is read off final's binding and Expected conjuncts: the second conjunct on
+        # the fixed route, the first of the rest on the any route, whose statement goes on.
+        g = "_root_.SolidCore.Verify.Generic"
+        for (_, _, out), expected in (
+            (self.fixed, f"_root_.{NS}.final.2\n"),
+            (self.anyr, f"_root_.{NS}.final.2.1\n"),
+        ):
+            head = out["headline"]
+            self.assertEqual(
+                [ln for ln in head.splitlines() if ln.startswith("import ")],
+                ["import c_1.Final", "import Verify.Generic.Headline"],
+            )
+            self.assertIn(
+                f"theorem {NS}.headline :\n    {g}.Headline _root_.{NS}.src _root_.{NS}.spec _root_.{NS}.code :=\n"
+                f"  {g}.headline_of_expected _root_.{NS}.final.1 " + expected,
+                head,
+            )
+            self.assertIn(
+                f"theorem {NS}.nonVacuous : {g}.Headline.NonVacuous _root_.{NS}.spec _root_.{NS}.code :=\n"
+                f"  {g}.nonVacuous_of_expected _root_.{NS}.final.1 " + expected,
+                head,
+            )
+            self.assertEqual(head.count(f"({g}.Spec.assumed_of_nil rfl)"), 2)
+            for t in ("headline", "nonVacuous"):
+                self.assertIn(f"#print axioms {NS}.{t}\n", head)
 
     def test_any_route_adds_the_claim(self):
         _, _, out = self.anyr

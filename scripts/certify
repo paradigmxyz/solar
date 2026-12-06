@@ -379,7 +379,7 @@ echo "solar $version"
 # replacement objects off, replace refs and grafts refused, index flags reported, every committed
 # file hashed from disk, untracked and ignored files counted), except for the outputs the driver
 # writes under Certified/*/; final's closure is checked again below against this contract's own.
-generated='^Certified/[a-z][a-z0-9_]*/(Statement\.lean|Final\.lean|Satisfiable\.lean|Companion\.lean|record\.json|options|loops|\.compile\.log|Shape\.lean|VC\.lean|VC/.*|Discharge\.lean|Discharge/.*|SpecConnect\.lean|gen/.*|Proofs/.*)$'
+generated='^Certified/[a-z][a-z0-9_]*/(Statement\.lean|Final\.lean|Satisfiable\.lean|Companion\.lean|Headline\.lean|record\.json|options|loops|\.compile\.log|Shape\.lean|VC\.lean|VC/.*|Discharge\.lean|Discharge/.*|SpecConnect\.lean|gen/.*|Proofs/.*)$'
 tree_diff dirty "clean_tree.py on the solidity-lean checkout" python3 "$here/clean_tree.py" "$lean_dir" --allow "$generated"
 [[ -z "$dirty" ]] ||
     caveats+=("provenance: the solidity-lean checkout is not its commit: $(head -5 <<<"$dirty" | tr '\n' ';')")
@@ -621,6 +621,32 @@ else
     assembly_status="decoded only: $name.Proofs.Assembly (the bytecode decodes to the final EVM IR's instructions; no execution theorem)"
     caveats+=("assembly decoded, not executed")
 fi
+# bind_check: whether each end-to-end theorem (hthms, of the modules umods) is about the freshly
+# exported bytecode: its statement, or else its proof, must reach (through the definitions it
+# unfolds) a constant of the module under NAME.gen.CONTRACT (its Bytecode or Manifest) this run
+# exported. A theorem about a checked-in copy of the code that never meets the fresh export is
+# reported unbound. The check only reads the environment, so a failure to run it is reported,
+# never taken as binding.
+bind_check() {
+    local bind="$lean_dir/.lake/certify-bind-$name.lean" t
+    {
+        printf 'import Lean\n'
+        printf 'import %s\n' "${umods[@]}" "$name.gen.$contract.Bytecode" "$name.gen.$contract.Manifest"
+        cat "$here/bind.lean.in"
+        printf '\nopen Lean in\n#eval show CoreM Unit from do\n  let env ← getEnv\n'
+        for t in "${hthms[@]}"; do
+            printf '  IO.println s!"BIND %s {bindsTo env %s %s false} {bindsTo env %s %s true}"\n' \
+                "$t" "\`$name.gen.$contract" "\`$t" "\`$name.gen.$contract" "\`$t"
+        done
+    } > "$bind"
+    if guarded "$log" "" lake env lean -M "$memory" "$bind"; then
+        sed -n 's/^BIND \([^ ]*\) \([a-z]*\) \([a-z]*\)$/\1 \2 \3/p' "$log" > "$lean_dir/.lake/certify-$name.json.binding"
+    else
+        : > "$lean_dir/.lake/certify-$name.json.binding"
+        caveats+=("the binding of the end-to-end theorems to the fresh bytecode was not checked")
+    fi
+}
+
 e2e_thms=()
 e2e_kind=""
 
@@ -770,28 +796,7 @@ if [[ -f "$dir/headline" || ( $require_spec -eq 1 && -f "$dir/spec" ) ]]; then
     audit "$lean_dir/.lake/certify-headline-$name.out" "${umods[@]}" -- "${hthms[@]}"
     e2e_thms=("${hthms[@]}")
     e2e_kind="contract-specific"
-    # Whether each end-to-end theorem is about the freshly exported bytecode: its statement, or
-    # else its proof, must reach (through the definitions it unfolds) a constant of the module
-    # under NAME.gen.CONTRACT (its Bytecode or Manifest) this run exported. A theorem about a checked-in copy of the code
-    # that never meets the fresh export is reported unbound. The check only reads the
-    # environment, so a failure to run it is reported, never taken as binding.
-    bind="$lean_dir/.lake/certify-bind-$name.lean"
-    {
-        printf 'import Lean\n'
-        printf 'import %s\n' "${umods[@]}" "$name.gen.$contract.Bytecode" "$name.gen.$contract.Manifest"
-        cat "$here/bind.lean.in"
-        printf '\nopen Lean in\n#eval show CoreM Unit from do\n  let env ← getEnv\n'
-        for t in "${hthms[@]}"; do
-            printf '  IO.println s!"BIND %s {bindsTo env %s %s false} {bindsTo env %s %s true}"\n' \
-                "$t" "\`$name.gen.$contract" "\`$t" "\`$name.gen.$contract" "\`$t"
-        done
-    } > "$bind"
-    if guarded "$log" "" lake env lean -M "$memory" "$bind"; then
-        sed -n 's/^BIND \([^ ]*\) \([a-z]*\) \([a-z]*\)$/\1 \2 \3/p' "$log" > "$lean_dir/.lake/certify-$name.json.binding"
-    else
-        : > "$lean_dir/.lake/certify-$name.json.binding"
-        caveats+=("the binding of the end-to-end theorems to the fresh bytecode was not checked")
-    fi
+    bind_check
 elif [[ $require_headline -eq 1 ]]; then
     die "$dir/headline is missing: solidity-lean states no source or spec theorem for $name"
 else
@@ -910,15 +915,16 @@ if [[ -f "$dir/shape.json" ]]; then
         fi
         printf '%s\n' "$lin_line" > "$lean_dir/.lake/certify-$name.json.linearization"
     fi
-    rm -f "$dir/Final.lean" "$dir/Statement.lean" "$dir/Satisfiable.lean" "$dir/Companion.lean"
+    rm -f "$dir/Final.lean" "$dir/Statement.lean" "$dir/Satisfiable.lean" "$dir/Companion.lean" "$dir/Headline.lean"
     final_thm="$(python3 "$here/final.py" "$dir/shape.json" --name "$name" --contract "$contract" \
         --hex "$plain" --out "$dir/Final.lean" --statement-out "$dir/Statement.lean" --record "$final_record")" ||
         die "final.py cannot write the published statement"
     # Its record is where the statuses come from: missing, empty or malformed fails the run.
     check_final_record "$final_record"
-    # With its non-vacuity companion's modules when final.py writes them (statement expected).
+    # With its non-vacuity companion's modules and its headline when final.py writes them
+    # (statement expected).
     published=("$dir/Final.lean" "$dir/Statement.lean")
-    for f in Satisfiable Companion; do
+    for f in Satisfiable Companion Headline; do
         if [[ -f "$dir/$f.lean" ]]; then published+=("$dir/$f.lean"); fi
     done
     bash "$here/audit.sh" scan "${published[@]}" || die "the published statement fails the scan"
@@ -1185,6 +1191,33 @@ PYEOF
     closure_after="$(closure_fp)" || die "cannot fingerprint final's closure"
     [[ "$closure_after" == "$closure_before" ]] || die "final's closure changed while it was checked"
     echo "published: $final_thm"
+    # The headline final.py writes beside the statement (solidity-lean's Verify/Generic/Headline.lean):
+    # what Final.Statement means end to end, from the source and the spec to the exact code, and its
+    # non-vacuity, both from final by headline_of_expected and nonVacuous_of_expected. Built in
+    # the sandbox, audited and bound like a contract-specific headline; it is then the run's
+    # end-to-end theorem, in place of the missing CERTIFIED/NAME/headline. A contract with its
+    # own headline keeps it. The step may build NAME.Headline and solidity-lean's Headline module
+    # with what it imports, never a module of final's closure, which is fingerprinted again after.
+    if [[ -f "$dir/Headline.lean" && ${#e2e_thms[@]} -eq 0 ]]; then
+        printf '%s: ' "$name.Headline"
+        if ! guarded "$log" "=$name.Headline Verify.Generic.Headline" env LEAN_NUM_THREADS="$CERTIFY_LAKE_JOBS" lake "-KleanMemory=$memory" build "$name.Headline"; then
+            grep -E '^error' -A12 "$log" | head -60 >&2 || tail -40 "$log" >&2
+            die "$name.Headline does not check: the headline does not follow from final"
+        fi
+        tail -n 1 "$log"
+        [[ "$(closure_fp)" == "$closure_before" ]] || die "building $name.Headline changed final's closure"
+        umods=("$name.Headline")
+        hthms=("Certified.$name.Final.headline" "Certified.$name.Final.nonVacuous")
+        audit "$lean_dir/.lake/certify-headline-$name.out" "${umods[@]}" -- "${hthms[@]}"
+        e2e_thms=("${hthms[@]}")
+        e2e_kind="generic, from $final_thm"
+        bind_check
+        kept=()
+        for c in "${caveats[@]}"; do
+            [[ "$c" == "not end to end: solidity-lean states no source or spec theorem for $name" ]] || kept+=("$c")
+        done
+        caveats=(${kept[@]+"${kept[@]}"})
+    fi
 elif [[ $require_final -eq 1 ]]; then
     die "--require-final: $dir/shape.json is missing: no published statement for $name"
 else
