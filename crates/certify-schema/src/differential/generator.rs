@@ -9,11 +9,16 @@
 //!   lists and of sequences are constants ([`RANDOM`], [`SEQUENCES`]), so a report's seed fixes
 //!   them all.
 //! - Lean's records (`DEPLOY`, `DEPLOYW`, `R` and `END`) are read by [`parse_records`].
+//! - What the reader regenerates of one check is bounded by [`admit`], which the harness checks its
+//!   own check against before making a call, so the two admit the same checks.
 //!
 //! It depends only on `U256`, which the including module provides.
 
 use super::U256;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// The caller's address.
 pub(crate) const CALLER: u64 = 0x2000;
@@ -36,6 +41,8 @@ pub(crate) const MAX_WORDS: usize = 32;
 pub(crate) const MAX_CALLS: usize = 1 << 16;
 /// The calls of each sequence, all sequences together.
 pub(crate) const SEQUENCE_CALLS_IN_ALL: usize = SEQUENCES * SEQUENCE_CALLS;
+/// The most steps the reader takes to regenerate one check ([`admit`]).
+pub(crate) const MAX_WORK: u64 = 1 << 20;
 /// The random argument lists the constructor's trials are drawn from.
 const CONSTRUCTOR_RANDOM: usize = 1;
 /// The random argument lists a sequence call is drawn from.
@@ -572,6 +579,111 @@ pub(crate) fn call_bounds(params: Option<&[Param]>, deployments: usize) -> (u64,
     let (fewest, most) = (1 + dirty, 1 + dirty + values + RANDOM as u64);
     let d = deployments as u64;
     (d * (4 * fewest + 1), d * (4 * most + 2) + SEQUENCE_CALLS_IN_ALL as u64)
+}
+
+/// The numbers of draws the constructor's trials take from the generator, for each constructor
+/// of these words whose trials from `seed` are the deployments' arguments (`args`): one run with
+/// none without constructor parameters. Only the parameters the trials vary show in them (the
+/// first, and the second when the first has one value besides zero); each other parameter only
+/// takes draws, its own number whatever the others are ([`trial_draws`]).
+pub(crate) fn constructor_draws(seed: u64, args: &[Vec<u8>]) -> Result<BTreeSet<u64>, String> {
+    if let [only] = args
+        && only.is_empty()
+    {
+        return Ok(BTreeSet::from([0]));
+    }
+    let refused = || {
+        format!(
+            "deployment arguments {:?} are not the trials the generator makes from seed {seed} \
+             for a constructor of their words",
+            args.iter()
+                .map(|a| format!("0x{}", a.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+                .collect::<Vec<_>>()
+        )
+    };
+    let n = args[0].len() / 32;
+    if n == 0 || n > MAX_WORDS || args[0].len() % 32 != 0 {
+        return Err(refused());
+    }
+    let scalars = scalars();
+    let each: BTreeSet<u64> =
+        scalars.iter().map(|s| trial_draws(&[Param::Word(s.clone())])).collect();
+    let others = |count: usize| {
+        let mut sums = BTreeSet::from([0u64]);
+        for _ in 0..count {
+            sums = sums.iter().flat_map(|s| each.iter().map(move |e| s + e)).collect();
+        }
+        sums
+    };
+    // The trials of a constructor starting with `shown`, the rest any words: they never reach
+    // past the parameters they vary.
+    let trials = |shown: &[Param]| -> Vec<Vec<u8>> {
+        let mut ctor = shown.to_vec();
+        ctor.resize(n, Param::Word(Scalar::Uint(256)));
+        trials(&ctor, &mut Rng(seed)).iter().map(|a| encode(a)).collect()
+    };
+    let past = |lists: &[Vec<u8>], words: usize| {
+        lists.iter().any(|l| l[32 * words..].iter().any(|b| *b != 0))
+    };
+    let mut draws = BTreeSet::new();
+    let mut add = |shown: &[Param]| {
+        let taken = trial_draws(shown);
+        draws.extend(others(n - shown.len()).into_iter().map(|o| o + taken));
+    };
+    for first in &scalars {
+        let shown = [Param::Word(first.clone())];
+        let lists = trials(&shown);
+        if !past(&lists, 1) {
+            if lists == args {
+                add(&shown);
+            }
+            continue;
+        }
+        for second in &scalars {
+            let shown = [Param::Word(first.clone()), Param::Word(second.clone())];
+            let lists = trials(&shown);
+            if !past(&lists, 2) && lists == args {
+                add(&shown);
+            }
+        }
+    }
+    if draws.is_empty() { Err(refused()) } else { Ok(draws) }
+}
+
+/// Refuses a check whose calls the reader would not regenerate: more than [`MAX_CALLS`] calls,
+/// or more than [`MAX_WORK`] steps to regenerate them. For each of the `draws` numbers of draws
+/// the constructor's trials may take ([`constructor_draws`]) the reader builds at most two
+/// schedules (without and with the payable functions); each draws the four starting storages of
+/// each of the `deployed` deployments (their slots and slots 0 to 3), looks at each of
+/// `functions` functions on each deployment, and stops past the `calls` calls. The harness admits
+/// its check through this before making a call and the reader a report before building one, so
+/// the reader regenerates every check the harness completes.
+pub(crate) fn admit(
+    draws: usize,
+    deployed: &[&BTreeMap<U256, U256>],
+    functions: usize,
+    calls: u64,
+) -> Result<(), String> {
+    if calls > MAX_CALLS as u64 {
+        return Err(format!(
+            "the check makes {calls} calls, more than the {MAX_CALLS} the generator makes"
+        ));
+    }
+    let slots: u64 = deployed.iter().map(|s| s.len() as u64 + 4).sum();
+    let schedule = calls
+        .saturating_add(slots.saturating_mul(4))
+        .saturating_add((functions as u64).saturating_mul(deployed.len() as u64));
+    let work = (draws as u64).saturating_mul(2).saturating_mul(schedule);
+    if work > MAX_WORK {
+        return Err(format!(
+            "regenerating the check takes {work} steps, more than the {MAX_WORK} the reader \
+             takes: two schedules for each of the {draws} numbers of draws the constructor's \
+             trials may take, each of {calls} calls, 4 starting storages of {slots} slots and \
+             {functions} functions on each of {} deployments",
+            deployed.len()
+        ));
+    }
+    Ok(())
 }
 
 /// How a list of constructor words is written in the Lean file and its output.

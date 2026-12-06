@@ -7,7 +7,7 @@
 //! - `DIFF_LAKE`: lake.
 
 use super::*;
-use std::time::SystemTime;
+use std::{collections::BTreeMap, time::SystemTime};
 
 fn env(k: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| {
@@ -904,4 +904,37 @@ fn frontend_checks_the_solc_pin() {
     assert_eq!(run_frontend(&o, &extra), 2, "a solc that is not the pinned one");
     assert!(!dir.join("out").join("a.json").exists(), "nothing was compared");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The harness refuses, before making any call, the checks the report's reader refuses to
+/// regenerate, and admits those it reads: it admits its check through the reader's bound
+/// ([`generator::admit`]) with the inputs the reader takes from the report.
+#[test]
+fn the_harness_admits_what_the_reader_regenerates() {
+    // `ctor_agree`'s deployments with its constructor padded to 32 words, whose trials may have
+    // taken any of 393 numbers of draws.
+    let st = |pairs: &[(u64, u64)]| -> BTreeMap<U256, U256> {
+        pairs.iter().map(|(k, v)| (U256::from(*k), U256::from(*v))).collect()
+    };
+    let (a, b, c) = (st(&[]), st(&[(0, 1), (1, 1)]), st(&[(0, 2), (1, 2)]));
+    let ctor = vec![abi::Param::Word(generator::Scalar::Uint(256)); 32];
+    let trials = generator::trials(&ctor, &mut generator::Rng(1));
+    // With 18 functions without parameters, 339 calls: the reader reads it
+    // (the_reader_reads_what_the_harness_admits).
+    admit(1, &trials, &[&a, &b, &c], 21, 339).unwrap();
+    // With 80, 1269 calls: the reader refuses it.
+    let e = admit(1, &trials, &[&a, &b, &c], 83, 1269).unwrap_err();
+    assert_eq!(
+        e,
+        "regenerating the check takes 1243452 steps, more than the 1048576 the reader takes: two \
+         schedules for each of the 393 numbers of draws the constructor's trials may take, each \
+         of 1269 calls, 4 starting storages of 16 slots and 83 functions on each of 3 deployments"
+    );
+    // A deployment leaving 500000 slots.
+    let slots: BTreeMap<U256, U256> =
+        (1..=500_000u64).map(|k| (U256::from(k), U256::from(1))).collect();
+    let e = admit(1, &[vec![]], &[&slots], 2, 70).unwrap_err();
+    assert!(e.contains("4 starting storages of 500004 slots"), "{e}");
+    // The counter's check, as the harness makes it.
+    admit(1, &[vec![]], &[&a], 2, 70).unwrap();
 }

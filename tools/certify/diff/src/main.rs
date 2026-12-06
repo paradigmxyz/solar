@@ -498,6 +498,8 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let functions: Vec<(Option<&[abi::Param]>, bool)> =
         fns.iter().map(|f| (f.params.as_deref().ok(), f.payable)).collect();
     let schedule = generator::schedule(&functions, &storages, generator::MAX_CALLS, &mut rng)?;
+    // A check the report's reader would not regenerate is refused before any call is made.
+    admit(o.seed, &ctor_args, &storages, fns.len(), schedule.calls.len())?;
     let mut calls: Vec<(String, Call, Option<Vec<U256>>)> = vec![];
     for p in &schedule.calls[..schedule.singles] {
         let f = &fns[p.function];
@@ -735,6 +737,22 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         verdict,
     };
     Ok((Doc::Ran(Box::new(report)), code))
+}
+
+/// [`generator::admit`] for the check the harness is about to make, given its constructor's
+/// trials (`ctor_args`, encoded as the report records them), the storage each deployment solc's
+/// bytecode returned on left, its functions and the calls planned: the same inputs the reader
+/// takes from the report.
+fn admit(
+    seed: u64,
+    ctor_args: &[Vec<abi::Arg>],
+    storages: &[&std::collections::BTreeMap<U256, U256>],
+    functions: usize,
+    calls: usize,
+) -> Result<(), String> {
+    let args: Vec<Vec<u8>> = ctor_args.iter().map(|a| abi::encode(a)).collect();
+    let draws = generator::constructor_draws(seed, &args)?;
+    generator::admit(draws.len(), storages, functions, calls as u64)
 }
 
 /// A new directory under `root` that no other invocation uses: `create_dir` is atomic and fails on

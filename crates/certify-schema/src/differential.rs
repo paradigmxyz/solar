@@ -24,7 +24,7 @@
 //! for both shapes.
 
 use alloy_primitives::{U256, hex, keccak256};
-use generator::{Deploy, Param, Rng, Scalar, Start};
+use generator::{Deploy, Param, Rng, Start};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,10 +41,6 @@ const RESOURCE_HALTS: [&str; 3] = ["OutOfGas", "StackOverflow", "CallTooDeep"];
 
 /// The most lines of Lean's log a report keeps.
 const LOG_LINES: usize = 12;
-/// The most calls the reader regenerates for one report, across every number of draws the
-/// constructor's trials may take: each builds at most two schedules, each stopped within one
-/// argument list past the counted calls.
-const MAX_WORK: u64 = 1 << 18;
 
 /// What a check concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -442,7 +438,7 @@ impl Report {
         }
         // The constructor's trials: the lists the generator makes from the seed for some
         // constructor of these words, each such constructor fixing the draws they took.
-        let draws = constructor_draws(self.seed, &args)?;
+        let draws = generator::constructor_draws(self.seed, &args)?;
         for (i, run) in runs.iter().enumerate() {
             for (leg, deployed) in [("solc", &run.solc), ("solar", &run.solar)] {
                 if let Deployed::Storage(s) = deployed
@@ -708,27 +704,26 @@ impl Report {
             }
         }
         let counted: u64 = self.functions.iter().map(|f| f.calls).sum();
-        if counted > generator::MAX_CALLS as u64 {
-            return Err(format!(
-                "the report counts {counted} calls, more than the {} the generator makes",
-                generator::MAX_CALLS
-            ));
-        }
-        // Each number of draws builds at most two schedules (without and with the payable
-        // functions), each stopped past the counted calls.
-        let work = (draws.len() as u64).saturating_mul(2 * counted);
-        if work > MAX_WORK {
-            return Err(format!(
-                "regenerating {counted} calls twice for each of the {} numbers of draws the \
-                 constructor's trials may take is more than the {MAX_WORK} calls the reader \
-                 builds",
-                draws.len()
-            ));
-        }
+        generator::admit(draws.len(), storages, self.functions.len(), counted)?;
+        // What no number of draws changes, made once: each deployment's storage, as pairs and as
+        // the harness renders it, and what each sequence call carries from the diverging call
+        // before it on each deployment.
+        let deployed: Vec<Vec<(U256, U256)>> =
+            storages.iter().map(|s| s.iter().map(|(k, v)| (*k, *v)).collect()).collect();
+        let rendered: Vec<Vec<String>> = deployed.iter().map(|s| render(s)).collect();
+        let mut carried = BTreeMap::new();
+        let fixed = Fixed { deployed: &deployed, rendered: &rendered };
         // The refusal from the furthest stage: the counts, then the calls.
         let mut furthest: Option<(u8, String)> = None;
         for &taken in draws {
-            match self.regenerate_after(taken, &params, storages, constructions) {
+            match self.regenerate_after(
+                taken,
+                &params,
+                storages,
+                constructions,
+                &fixed,
+                &mut carried,
+            ) {
                 Ok(()) => return Ok(()),
                 Err((stage, e)) => {
                     if furthest.as_ref().is_none_or(|(s, _)| stage > *s) {
@@ -750,6 +745,8 @@ impl Report {
         params: &[Option<Vec<Param>>],
         storages: &[&BTreeMap<U256, U256>],
         constructions: &[&Deploy],
+        fixed: &Fixed<'_>,
+        carried: &mut BTreeMap<(usize, usize), Result<Vec<String>, String>>,
     ) -> Result<(), (u8, String)> {
         // No schedule matching the counts makes more calls than they add up to.
         let counted = self.functions.iter().map(|f| f.calls).sum::<u64>();
@@ -792,9 +789,8 @@ impl Report {
         }
         let schedule = if payable.contains(&true) { plan(&payable)? } else { plain };
 
-        let render = |s: &[(U256, U256)]| -> Vec<String> {
-            s.iter().map(|(k, v)| format!("{k:x}:{v:x}")).collect()
-        };
+        // Each starting storage of this schedule rendered once, by where it is held.
+        let mut starts: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for (i, d) in self.divergences.iter().enumerate() {
             let Some(call) = usize::try_from(d.index).ok().and_then(|n| schedule.calls.get(n))
             else {
@@ -814,26 +810,30 @@ impl Report {
             };
             let mut data = keccak256(signature.as_bytes())[..4].to_vec();
             data.extend(generator::encode(&call.args));
-            let deployed: Vec<(U256, U256)> =
-                storages[call.deployment].iter().map(|(k, v)| (*k, *v)).collect();
             // A sequence carries the storage solc's earlier calls left: a call after its first
             // starts from what the call before it left, which the report shows only when that
             // call diverges too.
             let before = i.checked_sub(1).map(|p| &self.divergences[p]);
-            let storage = match &call.start {
-                Start::Given(s) => render(s),
-                Start::Sequence(0) => render(&deployed),
+            let storage: &[String] = match &call.start {
+                Start::Given(s) => starts.entry(s.as_ptr() as usize).or_insert_with(|| render(s)),
+                Start::Sequence(0) => &fixed.rendered[call.deployment],
                 Start::Sequence(_) => match before.filter(|p| p.index + 1 == d.index) {
-                    Some(p) => p.carried(&deployed).map_err(|e| (1, e))?,
-                    None => d.call.storage.clone(),
+                    Some(p) => carried
+                        .entry((i, call.deployment))
+                        .or_insert_with(|| p.carried(&fixed.deployed[call.deployment]))
+                        .as_deref()
+                        .map_err(|e| (1, e.clone()))?,
+                    None => &d.call.storage,
                 },
             };
-            let generated = CallDoc {
-                calldata: format!("0x{}", hex::encode(&data)),
-                value: format!("{:x}", call.value),
-                storage,
-            };
-            if d.function != function || d.call != generated {
+            let calldata = format!("0x{}", hex::encode(&data));
+            let value = format!("{:x}", call.value);
+            if d.function != function
+                || d.call.calldata != calldata
+                || d.call.value != value
+                || d.call.storage != storage
+            {
+                let generated = CallDoc { calldata, value, storage: storage.to_vec() };
                 return Err((
                     1,
                     format!(
@@ -1199,69 +1199,14 @@ fn storage<'a>(entries: impl IntoIterator<Item = &'a str>) -> Option<BTreeMap<U2
     Some(map)
 }
 
-/// The numbers of draws the constructor's trials take from the generator, for each constructor
-/// of these words whose trials from `seed` are the deployments' arguments (`args`): one run with
-/// none without constructor parameters. Only the parameters the trials vary show in them (the
-/// first, and the second when the first has one value besides zero); each other parameter only
-/// takes draws, its own number whatever the others are ([`generator::trial_draws`]).
-fn constructor_draws(seed: u64, args: &[Vec<u8>]) -> Result<BTreeSet<u64>, String> {
-    if let [only] = args
-        && only.is_empty()
-    {
-        return Ok(BTreeSet::from([0]));
-    }
-    let refused = || {
-        format!(
-            "deployment arguments {:?} are not the trials the generator makes from seed {seed} \
-             for a constructor of their words",
-            args.iter().map(|a| format!("0x{}", hex::encode(a))).collect::<Vec<_>>()
-        )
-    };
-    let n = args[0].len() / 32;
-    if n == 0 || n > generator::MAX_WORDS || args[0].len() % 32 != 0 {
-        return Err(refused());
-    }
-    let scalars = generator::scalars();
-    let each: BTreeSet<u64> =
-        scalars.iter().map(|s| generator::trial_draws(&[Param::Word(s.clone())])).collect();
-    let others = |count: usize| {
-        let mut sums = BTreeSet::from([0u64]);
-        for _ in 0..count {
-            sums = sums.iter().flat_map(|s| each.iter().map(move |e| s + e)).collect();
-        }
-        sums
-    };
-    // The trials of a constructor starting with `shown`, the rest any words: they never reach
-    // past the parameters they vary.
-    let trials = |shown: &[Param]| -> Vec<Vec<u8>> {
-        let mut ctor = shown.to_vec();
-        ctor.resize(n, Param::Word(Scalar::Uint(256)));
-        generator::trials(&ctor, &mut Rng(seed)).iter().map(|a| generator::encode(a)).collect()
-    };
-    let past = |lists: &[Vec<u8>], words: usize| {
-        lists.iter().any(|l| l[32 * words..].iter().any(|b| *b != 0))
-    };
-    let mut draws = BTreeSet::new();
-    let mut add = |shown: &[Param]| {
-        let taken = generator::trial_draws(shown);
-        draws.extend(others(n - shown.len()).into_iter().map(|o| o + taken));
-    };
-    for first in &scalars {
-        let shown = [Param::Word(first.clone())];
-        let lists = trials(&shown);
-        if !past(&lists, 1) {
-            if lists == args {
-                add(&shown);
-            }
-            continue;
-        }
-        for second in &scalars {
-            let shown = [Param::Word(first.clone()), Param::Word(second.clone())];
-            let lists = trials(&shown);
-            if !past(&lists, 2) && lists == args {
-                add(&shown);
-            }
-        }
-    }
-    if draws.is_empty() { Err(refused()) } else { Ok(draws) }
+/// What [`Report::regenerate`] makes once for every number of draws: each deployment's storage,
+/// as pairs and rendered.
+struct Fixed<'a> {
+    deployed: &'a [Vec<(U256, U256)>],
+    rendered: &'a [Vec<String>],
+}
+
+/// Storage as the harness renders it, `slot:value` hex.
+fn render(s: &[(U256, U256)]) -> Vec<String> {
+    s.iter().map(|(k, v)| format!("{k:x}:{v:x}")).collect()
 }

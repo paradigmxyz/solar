@@ -981,6 +981,19 @@ fn malformed_reports_never_crash_the_reader() {
 /// The constructor's trials padded to 32 words, so they may take any of 393 numbers of draws,
 /// and 22 functions of 32 words each claiming `calls` calls.
 fn padded_trials_and_wide_functions(calls: u64) -> String {
+    padded_trials_and(22, |n| format!("f{n}(uint256[32])"), calls)
+}
+
+/// The constructor's trials of the harness's `ctor_agree` padded to 32 words, so they may take
+/// any of 393 numbers of draws, with `count` more functions, each named by `signature` and
+/// claiming `calls` calls.
+fn padded_trials_and(count: usize, signature: impl Fn(usize) -> String, calls: u64) -> String {
+    padded_trials_with(None, (0..count).map(|n| (signature(n), calls)).collect())
+}
+
+/// The constructor's trials of the harness's `ctor_agree` padded to 32 words, its functions'
+/// counts replaced by `counts` when given, and the `added` functions with their counts.
+fn padded_trials_with(counts: Option<&[u64]>, added: Vec<(String, u64)>) -> String {
     let pad = |hex: &str| format!("{hex}{}", "00".repeat(32 * 32 - (hex.len() - 2) / 2));
     ran_edited(harness("ctor_agree"), |r| {
         for run in &mut r.deployment.runs {
@@ -994,16 +1007,18 @@ fn padded_trials_and_wide_functions(calls: u64) -> String {
                 1,
             );
         }
+        for (f, n) in r.functions.iter_mut().zip(counts.unwrap_or_default()) {
+            (f.calls, f.compared) = (*n, *n);
+        }
         let template = r.functions[0].clone();
-        for n in 0..22 {
+        for (signature, calls) in added {
             let mut f = template.clone();
-            f.signature = format!("f{n}(uint256[32])");
-            f.calls = calls;
-            f.compared = calls;
+            f.signature = signature;
+            (f.calls, f.compared) = (calls, calls);
             r.functions.push(f);
         }
-        r.calls += 22 * calls;
-        r.compared += 22 * calls;
+        r.calls = r.functions.iter().map(|f| f.calls).sum();
+        r.compared = r.functions.iter().map(|f| f.compared).sum();
     })
 }
 
@@ -1021,12 +1036,60 @@ fn impossible_counts_are_refused_before_any_call() {
 
 #[test]
 fn possible_counts_too_costly_to_regenerate_are_refused() {
-    let edited = padded_trials_and_wide_functions(16);
+    let edited = padded_trials_and_wide_functions(60);
     let start = std::time::Instant::now();
     refused(
         &edited,
-        "regenerating 421 calls twice for each of the 393 numbers of draws the constructor's \
-         trials may take is more than the 262144 calls the reader builds",
+        "regenerating the check takes 1201008 steps, more than the 1048576 the reader takes: two \
+         schedules for each of the 393 numbers of draws the constructor's trials may take, each \
+         of 1389 calls, 4 starting storages of 16 slots and 25 functions on each of 3 deployments",
     );
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+/// The padded trials with 18 functions without parameters, at the counts the generator makes
+/// after the constructor's trials took 99 draws, 339 calls in all, are read: within the bound the
+/// harness admits its own checks by ([`generator::admit`]). With 80 such functions they are
+/// refused by that bound, which the harness refuses the same check by before making a call.
+#[test]
+fn the_reader_reads_what_the_harness_admits() {
+    let sequences = [0, 0, 0, 1, 1, 2, 1, 1, 0, 0, 1, 0, 1, 1, 1, 3, 2, 1];
+    let added = sequences.iter().enumerate().map(|(n, s)| (format!("g{n}()"), 15 + s)).collect();
+    let edited = padded_trials_with(Some(&[17, 20, 16]), added);
+    let start = std::time::Instant::now();
+    read(&edited).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    let edited = padded_trials_and(80, |n| format!("g{n}()"), 15);
+    refused(
+        &edited,
+        "regenerating the check takes 1243452 steps, more than the 1048576 the reader takes: two \
+         schedules for each of the 393 numbers of draws the constructor's trials may take, each \
+         of 1269 calls, 4 starting storages of 16 slots and 83 functions on each of 3 deployments",
+    );
+}
+
+/// The harness's agreeing report of a constructor check, whose trials may have taken any of 8
+/// numbers of draws, with its second deployment leaving 500000 slots on both legs and in Lean's
+/// record, is refused before any call is built: each schedule draws three starting storages over
+/// those slots, which the bound counts. Reading the report itself takes time in proportion to
+/// its size.
+#[test]
+fn starting_storage_counts_toward_the_bound() {
+    let slots: Vec<String> = (0..500_000u32).map(|k| format!("{k:x}:1")).collect();
+    let edited = ran_edited(harness("ctor_agree"), |r| {
+        let run = &mut r.deployment.runs[1];
+        (run.solc, run.solar) =
+            (Deployed::Storage(slots.clone()), Deployed::Storage(slots.clone()));
+        r.lean.log = r.lean.log.replacen(
+            "DEPLOYW 1,0 returned st=0:1,1:1\n",
+            &format!("DEPLOYW 1,0 returned st={}\n", slots.join(",")),
+            1,
+        );
+    });
+    refused(
+        &edited,
+        "regenerating the check takes 32002144 steps, more than the 1048576 the reader takes: two \
+         schedules for each of the 8 numbers of draws the constructor's trials may take, each of \
+         69 calls, 4 starting storages of 500014 slots and 3 functions on each of 3 deployments",
+    );
 }
