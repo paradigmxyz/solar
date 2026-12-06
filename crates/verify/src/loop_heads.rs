@@ -28,7 +28,7 @@ use solar_certify_schema::{
     spec::SpecClosure,
 };
 use solar_parse::interface::{Session, Span, source_map::SourceFile as LoadedFile};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 /// The manifest format, which a reader checks first.
 pub(crate) const FORMAT: &str = "solar-verify loop heads 1";
@@ -268,6 +268,24 @@ pub(crate) fn storage_layouts(
     if let Some(e) = out.errors.iter().find(|e| e.severity == "error") {
         let message = serde_json::to_string(&e.message).map_err(|e| e.to_string())?;
         if sources.closure.is_some() {
+            // The loader names a file a remapping maps to an absolute path by its path from the
+            // base path, and the compiler resolves the remapping to the absolute path, which no
+            // file is named: such an import does not resolve.
+            let absolute: Vec<&str> = sources
+                .remappings
+                .iter()
+                .filter(|r| r.split_once('=').is_some_and(|(_, to)| Path::new(to).is_absolute()))
+                .map(String::as_str)
+                .collect();
+            if !absolute.is_empty() {
+                return Err(format!(
+                    "the compiler rejects the closure, read by the names the run gave its files: \
+                     the run names each file relative to the base path, and the remappings {} \
+                     map to absolute paths, which name no file it read (give each target \
+                     relative to the base path): {message}",
+                    absolute.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
+                ));
+            }
             // The compiler reads the closure by the loader's names and the remappings only, so an
             // import the loader found through `--base-path` or `--include-path` does not resolve.
             return Err(format!(

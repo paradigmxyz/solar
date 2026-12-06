@@ -4281,6 +4281,37 @@ fn loop_heads_closure() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A closure run whose remapping maps to an absolute path is refused by the loop-head outputs
+/// with that reason: the run names the files it read relative to the base path, so the compiler
+/// finds no file by the absolute path. Nothing is written.
+#[test]
+fn loop_heads_closure_absolute_remapping() {
+    let dir = std::fs::canonicalize("tests/snapshots/imports/loop_closure").unwrap();
+    let remapping = format!("bounds/={}/bounds/", dir.to_str().unwrap());
+    let tmp = std::env::temp_dir().join(format!("solar-verify-lh-abs-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for flag in ["--emit-loop-heads-doc", "--emit-loop-heads"] {
+        let out = tmp.join("out.json");
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(&dir)
+            .args(["--dry-run", flag, out.to_str().unwrap(), &remapping, "Entry.sol"])
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{flag}: {err}");
+        assert!(
+            err.contains("the run names each file relative to the base path")
+                && err.contains(&format!("the remappings `{remapping}` map to absolute paths"))
+                && err.contains("give each target relative to the base path"),
+            "{flag}: {err}"
+        );
+        assert!(!err.contains("give it as a remapping"), "{flag}: {err}");
+        assert!(!out.exists(), "{flag} wrote an output");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A closure run names its file only by the path its closure lists: an entry given by any other
 /// spelling (absolute, or `./`) is refused by the spec export and the loop-head outputs, and a
 /// manifest with a closure that names a file outside it is refused by `--check-loop-heads`.
