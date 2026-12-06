@@ -242,17 +242,16 @@ pub fn compile(solc: &HeldExe, source: &Path) -> Result<Compiled> {
         _ => Path::new("."),
     };
     let shown = solc.path();
-    let mut child = solc
-        .command()
-        .arg("--standard-json")
+    let mut cmd = solc.command();
+    cmd.arg("--standard-json")
         .arg("--base-path")
         .arg(dir)
         .arg("--allow-paths")
         .arg(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = util::retry_busy(|| cmd.spawn())
         .map_err(|e| Error::io(format!("running {}", shown.display()), e))?;
     let input = standard_input(name);
     let written = child.stdin.take().expect("piped stdin").write_all(input.as_bytes());

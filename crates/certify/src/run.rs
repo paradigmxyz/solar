@@ -319,15 +319,9 @@ impl Solar {
         options: &[String],
         extra: &[String],
     ) -> Result<Compiled> {
-        let out = self
-            .exe
-            .command()
-            .current_dir(dir)
-            .arg(source)
-            .args(options)
-            .arg("--emit=bin-runtime")
-            .args(extra)
-            .output()
+        let mut cmd = self.exe.command();
+        cmd.current_dir(dir).arg(source).args(options).arg("--emit=bin-runtime").args(extra);
+        let out = util::retry_busy(|| cmd.output())
             .map_err(|e| Error::io(format!("running {}", self.exe.path().display()), e))?;
         Ok(Compiled {
             status: out.status.code().unwrap_or(-1),

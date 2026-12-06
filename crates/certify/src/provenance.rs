@@ -145,10 +145,7 @@ pub fn solar_commit(solar: &HeldExe, compiler: Option<&Compiler>) -> Result<Stri
         return Ok(commit.to_string());
     }
     let shown = solar.path().display();
-    let out = solar
-        .command()
-        .arg("--version")
-        .output()
+    let out = crate::util::retry_busy(|| solar.command().arg("--version").output())
         .map_err(|e| Error::io(format!("running {shown} --version"), e))?;
     if !out.status.success() {
         return Err(die(format!("{shown} --version fails")));

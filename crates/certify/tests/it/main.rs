@@ -134,8 +134,7 @@ impl Scratch {
             i += at + 40;
         }
         let path = self.tmp.path().join("foreign-solar");
-        std::fs::copy(&self.solar, &path).unwrap();
-        std::fs::write(&path, bytes).unwrap();
+        write_executable(&path, bytes);
         path.display().to_string()
     }
 
@@ -597,10 +596,10 @@ another: certify: error: [TMP]/other-solc is not the pinned solc 0.8.35 (exit 1)
     );
 }
 
-/// Writes the executable script `path` through another process (`install`), so that no
+/// Writes the executable `path` through another process (`install`), so that no
 /// descriptor of this one, which a test forking at the same time would inherit, ever holds it open
 /// for writing; one that did would fail its exec with ETXTBSY.
-fn write_executable(path: &Path, text: &str) {
+fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
     let source = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(source.path(), text).unwrap();
     let installed =
