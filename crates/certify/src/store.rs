@@ -259,27 +259,35 @@ impl Store {
 /// Whether a directory of owner `uid` and mode `mode` lets no user but this one and root rename
 /// what it holds: it is this user's or root's, and writable by no one else unless sticky.
 fn keeps_entries(uid: u32, mode: u32) -> bool {
-    let ours = uid == nix::unistd::geteuid().as_raw() || uid == 0 || Some(uid) == unmapped_uid();
+    let ours = uid != overflow_uid()
+        && (uid == nix::unistd::geteuid().as_raw() || (uid == 0 && root_is_root()));
     let shared = mode & 0o022 != 0 && mode & 0o1000 == 0;
     ours && !shared
 }
 
-/// The owner a file of a user outside this process's user namespace reads as (the kernel's
-/// overflow uid), when the process is in a user namespace that does not map every user: there
-/// root's own directories, `/` and `/tmp`, read as that owner, which outside one is the real user
-/// `nobody` and counts as another user.
-///
-/// NOTE: an unmapped owner may be any user outside the namespace; a namespace that maps only some
-/// users trusts whoever set it up to have kept other users' directories off the store's path.
-fn unmapped_uid() -> Option<u32> {
-    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+/// The owner a file reads as when its owner is not mapped into this process's user namespace
+/// (the kernel's overflow uid). It never counts as this user or as root: Linux reports every
+/// unmapped owner as that one uid, so it may be any user outside the namespace, and outside one it
+/// is the real user `nobody`.
+fn overflow_uid() -> u32 {
+    static UID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *UID.get_or_init(|| {
-        let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
-        let whole = map.split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"];
-        if whole {
-            return None;
-        }
-        std::fs::read_to_string("/proc/sys/kernel/overflowuid").ok()?.trim().parse().ok()
+        std::fs::read_to_string("/proc/sys/kernel/overflowuid")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(65534)
+    })
+}
+
+/// Whether an owner of uid 0 is the host's root: only when this process's user namespace maps
+/// every uid to itself (`/proc/self/uid_map` the one line `0 0 4294967295`), which only the
+/// initial namespace, or one its root made with the same ids, can. In any other namespace uid 0
+/// is whoever made it, so its directories count as another user's, and a store there is refused.
+fn root_is_root() -> bool {
+    static ROOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ROOT.get_or_init(|| {
+        std::fs::read_to_string("/proc/self/uid_map")
+            .is_ok_and(|map| map.split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"])
     })
 }
 
@@ -667,5 +675,63 @@ mod tests {
         assert_eq!(exe.path(), store.root().join("tool"));
         assert_eq!(mode(exe.path()), 0o555);
         assert!(store.file(&src, "tool").is_err(), "an entry is made once");
+    }
+
+    /// The child half of [`refuses_an_unmapped_owner_in_a_partial_namespace`]: run only by that
+    /// test, in a user namespace that maps only this user, where it tries a store under the
+    /// directory it is given.
+    #[test]
+    fn partial_namespace_child() {
+        let Some(dir) = std::env::var_os("CERTIFY_STORE_PARTIAL_DIR") else { return };
+        match Store::new_in(Path::new(&dir), "s") {
+            Ok(store) => println!("MADE {}", store.root().display()),
+            Err(e) => println!("REFUSED {e}"),
+        }
+    }
+
+    #[test]
+    fn refuses_an_unmapped_owner_in_a_partial_namespace() {
+        if let Err(e) = crate::sandbox::check_userns() {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let uid = nix::unistd::geteuid().as_raw();
+        let map = format!("{uid} {uid} 1\n");
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "store::tests::partial_namespace_child", "--nocapture"])
+            .env("CERTIFY_STORE_PARTIAL_DIR", tmp.path())
+            .env("RUST_TEST_THREADS", "1");
+        // In the child, a user namespace mapping only this user: every directory of another user
+        // above the store, root's included, reads as the overflow owner.
+        // SAFETY: unshare, open, write and close are async-signal-safe, and the map is made before
+        // the fork.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::unshare(libc::CLONE_NEWUSER) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let fd =
+                    libc::open(c"/proc/self/uid_map".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let n = libc::write(fd, map.as_ptr().cast(), map.len());
+                libc::close(fd);
+                if n != map.len() as isize {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        let at = stdout.find("MADE ").or_else(|| stdout.find("REFUSED "));
+        let at = at.unwrap_or_else(|| panic!("the child ran no check: {stdout}"));
+        let line = stdout[at..].lines().next().unwrap_or_default();
+        assert!(line.contains("where another user may rename it"), "{line}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }
