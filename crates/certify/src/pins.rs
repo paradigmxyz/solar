@@ -350,8 +350,133 @@ pub(crate) fn realpath(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 
 // --- git ---
 
-/// Runs `git -C dir ARGS` with replacement objects off and no inherited repository overrides,
-/// returning its output whatever its status.
+/// Where the system's git may be, in the order tried: the git that runs is never one found on the
+/// caller's `PATH`.
+const SYSTEM_GIT: [&str; 2] = ["/usr/bin/git", "/bin/git"];
+
+/// The environment of every git command, the caller's dropped: no global or system configuration,
+/// no replacement objects, no prompt, no transport (`GIT_ALLOW_PROTOCOL` names none, which
+/// overrides any configuration) and, for a git that knows it, no lazy fetch.
+const GIT_ENV: [(&str, &str); 13] = [
+    ("PATH", "/usr/bin:/bin"),
+    ("HOME", "/nonexistent"),
+    ("LC_ALL", "C"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_OPTIONAL_LOCKS", "0"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", "none"),
+    ("GIT_PROTOCOL_FROM_USER", "0"),
+    ("GIT_ASKPASS", "/bin/false"),
+];
+
+/// The configuration every git command is given, over the repository's: no transport, hook, file
+/// system monitor or signature check.
+const GIT_CONFIG: [&str; 10] = [
+    "protocol.allow=never",
+    "protocol.file.allow=never",
+    "protocol.ext.allow=never",
+    "protocol.ssh.allow=never",
+    "protocol.git.allow=never",
+    "protocol.http.allow=never",
+    "protocol.https.allow=never",
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "log.showSignature=false",
+];
+
+/// The transports [`owned_checkout`] fetches the pin over: the `https` of [`SOLIDITY_LEAN_URL`]
+/// and a local path's `file`.
+const FETCH_PROTOCOLS: &str = "https:file";
+
+/// The caller's variables a fetch keeps, so it reaches the remote through the caller's proxy and
+/// certificate authorities.
+const FETCH_VARS: [&str; 6] =
+    ["https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// `git -C dir` as every git command starts: the system's git ([`SYSTEM_GIT`]) with only
+/// [`GIT_ENV`] and [`GIT_CONFIG`], so it reads the repository found at `dir` and its local
+/// objects alone.
+fn git_command(dir: &Path) -> Result<Command> {
+    let git = SYSTEM_GIT
+        .iter()
+        .find(|g| Path::new(g).is_file())
+        .ok_or_else(|| die(format!("no git in {}", SYSTEM_GIT.join(" or "))))?;
+    let mut cmd = Command::new(git);
+    cmd.env_clear().envs(GIT_ENV);
+    for c in GIT_CONFIG {
+        cmd.arg("-c").arg(c);
+    }
+    cmd.arg("-C").arg(dir);
+    Ok(cmd)
+}
+
+/// Whether repository configuration `key` makes git fetch or run something when it reads: a
+/// partial clone's promisor remote, which fetches a missing object, or a filter, diff driver or
+/// external diff, which run a command on a file's contents.
+fn starts_something(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let (section, rest) = key.split_once('.').unwrap_or((&key, ""));
+    let (sub, name) = match rest.rsplit_once('.') {
+        Some((_, name)) => (true, name),
+        None => (false, rest),
+    };
+    match section {
+        "extensions" => name == "partialclone",
+        "remote" => sub && matches!(name, "promisor" | "partialclonefilter"),
+        "filter" => sub && matches!(name, "clean" | "smudge" | "process"),
+        "diff" => {
+            if sub {
+                matches!(name, "textconv" | "command")
+            } else {
+                name == "external"
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Refuses the repository at `dir` when its own configuration, the files it includes and a
+/// worktree's among it, sets a key that [`starts_something`]; a directory that holds no
+/// repository passes. Returns git's output when it cannot list that configuration.
+fn check_local_only(dir: &Path) -> Result<Option<Output>> {
+    let out = git_command(dir)?
+        .args(["config", "--list", "--show-scope", "-z"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::io("running git", e))?;
+    if !out.status.success() {
+        return Ok(Some(out));
+    }
+    // local\0core.bare\nfalse\0command\0core.fsmonitor\nfalse\0
+    let fields: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
+    let keys: Vec<String> = fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[scope, _]| *scope != b"command")
+        .map(|[_, entry]| {
+            String::from_utf8_lossy(entry.split(|&b| b == b'\n').next().unwrap_or_default())
+        })
+        .filter(|k| starts_something(k))
+        .map(|k| k.into_owned())
+        .collect();
+    if !keys.is_empty() {
+        return Err(die(format!(
+            "the git repository at {} sets {}: git would fetch or run a command reading it",
+            dir.display(),
+            keys.join(", ")
+        )));
+    }
+    Ok(None)
+}
+
+/// Runs `git -C dir ARGS` on the repository found at `dir` and its local objects alone
+/// ([`git_command`]), once its configuration is checked to fetch and run nothing
+/// ([`check_local_only`]), returning its output whatever its status.
 pub(crate) fn git<I, S>(dir: &Path, args: I) -> Result<Output>
 where
     I: IntoIterator<Item = S>,
@@ -366,22 +491,11 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
-    cmd.env("GIT_NO_REPLACE_OBJECTS", "1").env("GIT_OPTIONAL_LOCKS", "0");
-    for k in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_GRAFT_FILE",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-    ] {
-        cmd.env_remove(k);
+    if let Some(out) = check_local_only(dir)? {
+        return Ok(out);
     }
+    let mut cmd = git_command(dir)?;
+    cmd.args(args);
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("running git", e))?;
@@ -828,6 +942,23 @@ pub fn owned_checkout(dir: &Path, pin: &str, url: &str) -> Result<()> {
     let run = |args: &[&str], what: String| -> Result<()> {
         if git(dir, args)?.status.success() { Ok(()) } else { Err(die(what)) }
     };
+    // The one command that reaches the remote: [`git_command`] with [`FETCH_PROTOCOLS`] allowed
+    // (`GIT_ALLOW_PROTOCOL` overrides the configuration) and [`FETCH_VARS`] kept.
+    let fetch = |args: &[&str], what: String| -> Result<()> {
+        if let Some(out) = check_local_only(dir)? {
+            return Err(die(format!("{what}: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        }
+        let mut cmd = git_command(dir)?;
+        cmd.env("GIT_ALLOW_PROTOCOL", FETCH_PROTOCOLS);
+        for k in FETCH_VARS {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        let out = cmd.args(args).stdin(Stdio::null()).output();
+        let out = out.map_err(|e| Error::io("running git", e))?;
+        if out.status.success() { Ok(()) } else { Err(die(what)) }
+    };
     let shown = dir.display().to_string();
     if !dir.is_dir() || !own(dir)? {
         let dotgit = dir.join(".git");
@@ -847,7 +978,7 @@ pub fn owned_checkout(dir: &Path, pin: &str, url: &str) -> Result<()> {
         return Err(die(format!("{shown} is not a git checkout of its own")));
     }
     if !git(dir, ["cat-file", "-e", &format!("{pin}^{{commit}}")])?.status.success() {
-        run(
+        fetch(
             &["fetch", "-q", "--depth", "1", "origin", pin],
             format!("cannot fetch solidity-lean {pin}"),
         )?;
@@ -857,7 +988,7 @@ pub fn owned_checkout(dir: &Path, pin: &str, url: &str) -> Result<()> {
         format!("cannot check out solidity-lean {pin}"),
     )?;
     run(&["clean", "-q", "-fdx", "-e", ".lake"], format!("cannot clean {shown}"))?;
-    run(
+    fetch(
         &["submodule", "update", "-q", "--init", "--recursive"],
         format!("cannot update the submodules of {shown}"),
     )?;
@@ -1378,5 +1509,82 @@ certify: error: <repo> is at <two>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED
         owned_checkout(&dir, &f.pin, f.repo.to_str().unwrap()).unwrap();
         assert!(!dir.join("stray").exists());
         assert!(dir.join(".lake/keep").exists());
+    }
+
+    // --- git ---
+
+    /// The files under `dir`, recursively.
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { out.extend(files_under(&p)) } else { out.push(p) }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn fetches_no_missing_object() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("up");
+        std::fs::create_dir_all(&up).unwrap();
+        g(&up, &["init", "-q"]);
+        g(&up, &["config", "uploadpack.allowFilter", "true"]);
+        put(&up.join("a.txt"), b"only upstream has this blob\n");
+        commit(&up, "base");
+        let blob = g(&up, &["rev-parse", "HEAD:a.txt"]);
+        let clone = tmp.path().join("clone");
+        let url = format!("file://{}", up.display());
+        g(tmp.path(), &["clone", "-q", "--no-checkout", "--filter=blob:none", &url, "clone"]);
+        let objects = files_under(&clone.join(".git/objects"));
+
+        // A partial clone is refused before git runs.
+        let err = git(&clone, ["cat-file", "-p", &blob]).unwrap_err().to_string();
+        assert!(err.contains("remote.origin.promisor"), "{err}");
+        // Were it not, git still has no transport to fetch the blob with.
+        let out = git_command(&clone).unwrap().args(["cat-file", "-p", &blob]).output().unwrap();
+        assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert_eq!(files_under(&clone.join(".git/objects")), objects);
+    }
+
+    #[test]
+    fn runs_no_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        g(&repo, &["init", "-q"]);
+        let marker = tmp.path().join("ran");
+        g(&repo, &["config", "filter.x.clean", &format!("touch {}; cat", marker.display())]);
+        put(&repo.join(".gitattributes"), b"* filter=x\n");
+        put(&repo.join("a.txt"), b"a\n");
+        let err = git(&repo, ["hash-object", "a.txt"]).unwrap_err().to_string();
+        assert!(err.contains("filter.x.clean"), "{err}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn names_what_starts_something() {
+        for key in [
+            "extensions.partialClone",
+            "remote.origin.promisor",
+            "remote.a.b.partialclonefilter",
+            "filter.lfs.process",
+            "filter.X.Smudge",
+            "diff.pdf.textconv",
+            "diff.ext.command",
+            "diff.external",
+        ] {
+            assert!(starts_something(key), "{key}");
+        }
+        for key in [
+            "core.bare",
+            "remote.origin.url",
+            "filter.clean",
+            "diff.renames",
+            "extensions.objectformat",
+        ] {
+            assert!(!starts_something(key), "{key}");
+        }
     }
 }

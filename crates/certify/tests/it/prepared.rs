@@ -1,13 +1,17 @@
 //! `run --prepare-only` in a scratch checkout whose runs are under `Certified/`, as the pinned
 //! checkout's are: what it leaves in the checkout and how it exits.
 
-use super::{Scratch, git, solar, write_executable};
+use super::{Scratch, git, solar};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
 use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
 use std::{
+    fs::OpenOptions,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Output,
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 impl Scratch {
@@ -22,27 +26,57 @@ impl Scratch {
         cmd.output().unwrap()
     }
 
-    /// Runs `run --prepare-only` as [Self::prepare_certified] does, named `name`, with `git`,
-    /// the first on `PATH`, running `script` before the real git.
+    /// Runs `run --prepare-only` as [Self::prepare_certified] does, named `name`, with the test
+    /// running `script` each time a git the driver starts opens the scratch checkout's
+    /// configuration, while that git waits: the configuration includes a FIFO, which git opens and
+    /// reads to its end only once `script` has run and the test has closed it.
     fn prepare_with_git(&self, name: &str, script: &str) -> Output {
-        let path = std::env::var_os("PATH").unwrap();
-        let git =
-            std::env::split_paths(&path).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
-        let bin = self.tmp.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        write_executable(
-            &bin.join("git"),
-            &format!("#!/bin/sh\n{script}\nexec '{}' \"$@\"\n", git.display()),
-        );
-        let mut paths = vec![bin];
-        paths.extend(std::env::split_paths(&path));
+        let lean = self.tmp.path().join("lean");
+        let config = lean.join(".git/config");
+        let saved = std::fs::read(&config).unwrap();
+        let fifo = self.tmp.path().join("config.fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        git(&lean, &["config", "include.path", fifo.to_str().unwrap()]);
         let mut cmd = self.driver();
-        cmd.env("PATH", std::env::join_paths(paths).unwrap())
-            .env("SOLIDITY_LEAN_DIR", self.path("lean"))
+        cmd.env("SOLIDITY_LEAN_DIR", self.path("lean"))
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
-            .args(["run", &self.path("counter.sol"), "--prepare-only", "--name", name]);
-        cmd.output().unwrap()
+            .args(["run", &self.path("counter.sol"), "--prepare-only", "--name", name])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = cmd.spawn().unwrap();
+        let done = AtomicBool::new(false);
+        let out = std::thread::scope(|s| {
+            // A writer opens without waiting only while a reader, a git, has the FIFO open.
+            let server = s.spawn(|| {
+                loop {
+                    let open =
+                        OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
+                    match open {
+                        Ok(writer) => {
+                            let status =
+                                Command::new("/bin/sh").arg("-c").arg(script).status().unwrap();
+                            assert!(status.success(), "the script failed: {status}");
+                            drop(writer);
+                        }
+                        Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                            if done.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(e) => panic!("opening {}: {e}", fifo.display()),
+                    }
+                }
+            });
+            let out = child.wait_with_output().unwrap();
+            done.store(true, Ordering::SeqCst);
+            server.join().unwrap();
+            out
+        });
+        std::fs::write(&config, saved).unwrap();
+        std::fs::remove_file(&fifo).unwrap();
+        out
     }
 
     /// Runs `run --prepare-only` named `name` and this process's id, a name no earlier run

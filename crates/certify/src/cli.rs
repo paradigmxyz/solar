@@ -445,13 +445,10 @@ pub fn check_env(env: &Env) -> Result<Vec<String>> {
     Ok(caveats)
 }
 
+/// Runs git in `dir` on the repository found there and its local objects alone
+/// ([`pins::git`]); returns whether it succeeded and its output, trimmed.
 fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| Error::io("running git", e))?;
+    let out = pins::git(dir, args)?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 

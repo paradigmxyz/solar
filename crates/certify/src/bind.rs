@@ -31,7 +31,6 @@ use solar_certify_schema::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -462,27 +461,10 @@ fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
     git_bytes(dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
-/// Runs git in `dir` on the repository found there alone: the git of the system's `PATH`
-/// (`/usr/bin:/bin`), not the caller's, with the caller's variables, global and system
-/// configuration dropped and replacement objects off; returns its output as it wrote it.
+/// Runs git in `dir` on the repository found there and its local objects alone
+/// ([`crate::pins::git`]); returns its output as it wrote it.
 fn git_bytes(dir: &Path, args: &[&str]) -> std::result::Result<Vec<u8>, String> {
-    let mut cmd = Command::new("git");
-    cmd.env_clear();
-    let out = cmd
-        .envs([
-            ("PATH", "/usr/bin:/bin"),
-            ("HOME", "/nonexistent"),
-            ("LC_ALL", "C"),
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ("GIT_NO_REPLACE_OBJECTS", "1"),
-            ("GIT_TERMINAL_PROMPT", "0"),
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
+    let out = crate::pins::git(dir, args).map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "git {} failed: {}",

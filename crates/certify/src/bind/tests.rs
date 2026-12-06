@@ -7,6 +7,7 @@ use solar_certify_schema::{
     binding::{AllowedPatch, Base, ExpectedCompiler},
     manifest::SourceFile,
 };
+use std::process::Command;
 
 /// The commit and binary the committed exports record.
 const COMMIT: &str = "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98";
@@ -2382,4 +2383,21 @@ fn names_the_elan_toolchain_of_the_package() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn reads_no_object_the_checkout_lacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    git(&up, &["init", "-q"]);
+    git(&up, &["config", "uploadpack.allowFilter", "true"]);
+    std::fs::write(up.join("a.txt"), b"only upstream has this blob\n").unwrap();
+    git(&up, &["add", "-A"]);
+    git(&up, &["commit", "-q", "-m", "base"]);
+    let blob = git(&up, &["rev-parse", "HEAD:a.txt"]);
+    let url = format!("file://{}", up.display());
+    git(tmp.path(), &["clone", "-q", "--no-checkout", "--filter=blob:none", &url, "clone"]);
+    let err = super::git_bytes(&tmp.path().join("clone"), &["cat-file", "-p", &blob]).unwrap_err();
+    assert!(err.contains("remote.origin.promisor"), "{err}");
 }
