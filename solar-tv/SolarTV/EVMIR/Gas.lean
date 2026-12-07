@@ -88,16 +88,21 @@ def labelPushCost (fork : Fork) (labelOffset : Nat) : Nat :=
   else pureCost (.push 1) fork
 
 def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory.State)
-    (gas labelOffset : Nat) (fork : Fork := .cancun) : Result :=
+    (gas : Nat) (labelOffset : Option Nat) (fork : Fork := .cancun) : Result :=
   match terminal with
   | .control (.jump _) | .control (.branch _ _) | .control (.branchStop _) =>
-    let push := labelPushCost fork labelOffset
-    if gas < push then exhausted
-    else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
-    else
-      let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
-      if gas - push < transfer then exhausted
-      else halted (Memory.finish terminal stack memory) (gas - push - transfer)
+    match labelOffset with
+    | none =>
+      -- Assembly omits the label push and transfer when the target is the layout fallthrough.
+      halted (Memory.finish terminal stack memory) gas
+    | some labelOffset =>
+      let push := labelPushCost fork labelOffset
+      if gas < push then exhausted
+      else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
+      else
+        let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
+        if gas - push < transfer then exhausted
+        else halted (Memory.finish terminal stack memory) (gas - push - transfer)
   | .output _ =>
     let expanded := match stack with
       | offset :: size :: _ => SolarTV.Memory.expand memory offset.toNat size.toNat
@@ -108,9 +113,11 @@ def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory
   | .control .stop | .control .invalid | .control .returnEmpty | .control .revertEmpty =>
     halted (Memory.finish terminal stack memory) gas
 
-/-- `labelOffset` is the assembled byte offset pushed by a static transfer. -/
+/-- `labelOffset` is the assembled byte offset of the pushed label, or `none` when assembly
+lowers the static transfer to a fallthrough. -/
 def execute (ctx : Context) (ops : List Op) (terminal : Memory.Terminal) (stack : Stack)
-    (memory : SolarTV.Memory.State) (gas labelOffset : Nat) (fork : Fork := .cancun) : Result :=
+    (memory : SolarTV.Memory.State) (gas : Nat) (labelOffset : Option Nat)
+    (fork : Fork := .cancun) : Result :=
   match ops with
   | [] => finish terminal stack memory gas labelOffset fork
   | .gas :: ops =>
