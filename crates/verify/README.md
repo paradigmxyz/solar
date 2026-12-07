@@ -52,8 +52,9 @@ Flags:
   (see [LEAN.md](LEAN.md)).
 - `--instrument OUT.sol`: write the file with every `@custom:check` as a `require`. A check in an
   imported file is an error, since the verification assumed it.
-- `--spec-check`: test the trusted base against its code in the file instead of verifying (see
-  Testing assumptions); `--spec-check-runs N` samples per function (default 256), `--seed N`.
+- `--spec-check`: test the trusted base against its code in the file and the files it imports
+  instead of verifying (see Testing assumptions); `--spec-check-runs N` samples per function
+  (default 256), `--seed N`.
 
 Imports resolve as with `solar` and solc, so a project needs no flattening: pass remappings as
 `PREFIX=PATH` (or `CONTEXT:PREFIX=PATH`), and `--base-path PATH` and `--include-path PATH` (`-I`).
@@ -63,7 +64,8 @@ namespaces (`{A as B}`, `* as M`, `"a.sol" as M`) and a name two files define ar
 a file-level constant two files define with the same type and initializer.
 Contracts from imported files are not verified, but the functions a verified contract inherits
 from them are, as its own. `mutate` takes the same options, and verifies each mutant, and compiles
-it with solc for TCE, at the file's own path.
+it with solc for TCE, at the file's own path. `--spec-check` takes them too, and compiles the
+file where it is, so a relative import resolves there as well.
 
 Without Z3 the tests that need it are skipped with a message on stderr; set `SOLAR_VERIFY_REQUIRE_Z3=1`
 to make them fail instead.
@@ -352,8 +354,8 @@ on the Lean side yet.
 - `@custom:assume`, `@custom:trusted`, and interface ensures. Broadcast lemmas are axioms only once
   proved, and `src/broadcast.rs` keeps every proof from resting on a lemma that rests on it. Ghost
   updates are checked to be erasable (see Ghost code) but their values are whatever they compute.
-  `--spec-check` tests trusted functions and interface specs whose code is in the file, on samples
-  (see Testing assumptions).
+  `--spec-check` tests trusted functions and interface specs whose code is in the file or the
+  files it imports, on samples (see Testing assumptions).
 - Other contracts reach this contract's storage only through its public functions: no
   `delegatecall` into it.
 - No code is ever deployed at the zero address, and code a contract cannot remove itself stays
@@ -380,18 +382,22 @@ on the Lean side yet.
 
 `solar-verify --spec-check FILE.sol` tests the contracts the proofs trust but do not prove, after
 Verus's [SpecCheck](https://github.com/verus-lang/verus-spec-check), against the code the file
-contains:
+and the files it imports contain:
 
 - each `@custom:trusted` function with a body and specs, in its own contract when that deploys
-  (a library's internal functions get a wrapper contract), else in the first contract in the
-  file that inherits it and deploys;
-- each interface function with specs, in every contract of the file that inherits the interface
-  and implements it;
-- the built-in `Math.mulDiv` summary, against the `Math.mulDiv` of the file.
+  (a library's internal functions get a wrapper contract), else in the first contract that
+  inherits it and deploys;
+- each interface function with specs, in every contract that inherits the interface and
+  implements it;
+- the built-in `Math.mulDiv` summary, against the `Math.mulDiv` among them.
 
 The file is compiled with Solar, with a harness added: an external wrapper for each internal or
 private function under test, and a setter and a getter for each state variable of a value type
-and each mapping from a value type to a value type. Each sample deploys the contract in a fresh
+and each mapping from a value type to a value type. The harness of a contract goes in the file
+that declares it, and the compiler reads that file with it from memory, in the file's place:
+imports, relative ones too, resolve as they do when the file is verified, with the same
+remappings, `--base-path` and `--include-path`, and nothing is written next to the sources or
+anywhere else. Each sample deploys the contract in a fresh
 in-process EVM (Osaka, zero constructor arguments), writes random values to that state (mapping
 entries at the sample's arguments, the caller, the contract and zero), and calls the function
 with arguments drawn from boundary values (0, 1, the type's extremes, powers of two and their
@@ -419,7 +425,11 @@ reached. A sample whose specs read what the harness does not observe (ghost stat
 entries at other keys, structs, arrays and nested mappings, which keep their constructor values)
 counts as undetermined. A function whose parameters or returns are not value types, a public
 library function, or a contract whose constructor reverts on zero arguments is listed as not
-tested. This is testing, not proof: a check that holds may fail on inputs no sample drew.
+tested. So is an internal function tested in a contract of another file, when its signature
+names a type that the contract does not inherit and its file neither declares nor imports by
+name (`import {T} from`), as the wrapper could not name it; an inherited state variable of such
+a type gets no setter and keeps its constructor value. This is testing, not proof: a check that
+holds may fail on inputs no sample drew.
 
 ## Spec mutation testing
 

@@ -233,6 +233,21 @@ fn mutate_counter() {
     assert_data_eq!(tidy(&run.stdout), file!["snapshots/counter.mutate.stdout"]);
 }
 
+/// Whether each target `--spec-check` tested held, by the name of its function.
+fn spec_check_verdicts(stdout: &str) -> BTreeMap<String, bool> {
+    stdout
+        .lines()
+        .filter_map(|l| {
+            let held = l.starts_with('✔');
+            if !held && !l.starts_with('✘') {
+                return None;
+            }
+            let name = l.split_whitespace().nth(1)?.rsplit('.').next()?.to_string();
+            Some((name, held))
+        })
+        .collect()
+}
+
 /// `--spec-check`: every tested target named `ok_*` holds and every `bad_*` is violated, with
 /// a counterexample; a `Math.mulDiv` that rounds up violates the built-in summary, and
 /// OpenZeppelin's satisfies it.
@@ -244,18 +259,7 @@ fn spec_check() {
     let run = run_verifier(&["--spec-check", "tests/cases/speccheck.sol"]);
     let ctx = format!("--- stdout ---\n{}\n--- stderr ---\n{}", run.stdout, run.stderr);
     assert_eq!(run.code, Some(1), "{ctx}");
-    let verdicts: BTreeMap<String, bool> = run
-        .stdout
-        .lines()
-        .filter_map(|l| {
-            let held = l.starts_with('✔');
-            if !held && !l.starts_with('✘') {
-                return None;
-            }
-            let name = l.split_whitespace().nth(1)?.rsplit('.').next()?.to_string();
-            Some((name, held))
-        })
-        .collect();
+    let verdicts = spec_check_verdicts(&run.stdout);
     let want = [
         ("bad_inc", false),
         ("ok_max", true),
@@ -283,6 +287,121 @@ fn spec_check() {
     let run = run_verifier(&["--spec-check", "tests/cases/speccheck_oz.sol"]);
     assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("spec-check results:: 2 held, 0 violated"), "{}", run.stdout);
+}
+
+/// `--spec-check` on a file with imports: relative ones, up and down several directories, one
+/// found through a remapping, an include path or the base path, and one that imports the file
+/// back. They resolve as they do when the file is verified, in the imported files too, so the
+/// trusted code of the file and of what it imports is tested where it stands: every `ok_*` holds
+/// and every `bad_*` is violated. Nothing is written to the temporary directory.
+#[test]
+fn spec_check_imports() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/cases/speccheck_imports.sol";
+    let aux = "tests/cases/auxiliary/speccheck_imports";
+    let remap = format!("units/={aux}/units/");
+    let tmp = scratch("spec-check-imports-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .arg("--spec-check")
+            .args(args)
+            .env("NO_COLOR", "1")
+            .envs(["TMPDIR", "TMP", "TEMP"].map(|var| (var, &tmp)))
+            .output()
+            .expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let ctx = format!("{args:?}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
+        assert!(!stderr.contains("not found"), "{ctx}");
+        assert!(!stderr.contains("does not compile"), "{ctx}");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "wrote to {}", tmp.display());
+        (out.status.code(), stdout, stderr, ctx)
+    };
+
+    let (code, stdout, stderr, ctx) = run(&[&remap, file]);
+    assert_eq!(code, Some(1), "{ctx}");
+    let verdicts = spec_check_verdicts(&stdout);
+    let want = [
+        // The checked file's own.
+        ("ok_deposit", true),
+        ("bad_depositFee", false),
+        // An interface of an imported file, implemented in the checked file.
+        ("ok_quote", true),
+        ("bad_quote", false),
+        // An abstract contract of an imported file, tested in the checked file's contract.
+        ("ok_credit", true),
+        ("bad_debit", false),
+        ("ok_credited", true),
+        ("bad_min", false),
+        // A library of a remapped file, tested in a wrapper contract added to that file.
+        ("ok_percent", true),
+        ("ok_round", true),
+        ("bad_double", false),
+        // State of a type nested in a base in another file, written under the base's name for it.
+        ("ok_left", true),
+    ];
+    for (name, held) in want {
+        assert_eq!(verdicts.get(name), Some(&held), "{name}\n{ctx}");
+    }
+    assert_eq!(verdicts.len(), want.len(), "{ctx}");
+    // A wrapper is not written where a type of its signature is out of scope (`Bank`'s file does
+    // not import `Round`) or is another type (in `Door`, `Side` is the one `Masks` declares).
+    for (function, host, from, ty) in [
+        ("Ledger.skipped_isUp", "Bank", "Ledger", "Round"),
+        ("Gate.skipped_open", "Door", "Gate", "Side"),
+    ] {
+        let skipped = format!(
+            "- {function} (@custom:trusted): not tested: its wrapper goes in `{host}`, in another \
+             file than `{from}`, where `{ty}` is not declared or imported by name, or names \
+             another type"
+        );
+        assert!(stdout.contains(&skipped), "{ctx}");
+    }
+    assert!(stdout.contains("spec-check results:: 7 held, 5 violated, 2 not tested"), "{ctx}");
+    // A violation is reported at the spec, in the file that has it.
+    for cex in [
+        &format!("{aux}/core/vault/Ledger.sol:25:10"),
+        &format!("{aux}/core/Quoter.sol:8:10"),
+        &format!("{aux}/units/math/Units.sol:25:10"),
+        "counterexample: x = 7; returned result = 15",
+        "counterexample: amount = 0; returned result = 1",
+    ] {
+        assert!(stderr.contains(cex), "missing `{cex}`\n{ctx}");
+    }
+
+    // The library's file is found as well through an include path, alone and with a base path.
+    let base = env!("CARGO_MANIFEST_DIR");
+    for paths in [&["-I", aux][..], &["--base-path", base, "--include-path", aux]] {
+        let (code, stdout, _, ctx) = run(&[paths, &[file]].concat());
+        assert_eq!(code, Some(1), "{ctx}");
+        assert_eq!(spec_check_verdicts(&stdout), verdicts, "{ctx}");
+        assert!(stdout.contains("spec-check results:: 7 held, 5 violated, 2 not tested"), "{ctx}");
+    }
+
+    // An imported file checked on its own: its import is relative, two directories up.
+    let (code, stdout, _, ctx) = run(&[&format!("{aux}/units/math/Units.sol")]);
+    assert_eq!(code, Some(1), "{ctx}");
+    assert!(stdout.contains("spec-check results:: 2 held, 1 violated, 0 not tested"), "{ctx}");
+
+    // A mutant kept elsewhere is checked as the file it is a mutant of: its imports resolve from
+    // where the original is, and the code tested is the mutant's.
+    let dir = scratch("spec-check-imports-mutant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mutant = dir.join("mutant.sol");
+    let src = std::fs::read_to_string(file).unwrap();
+    assert!(src.contains("total += amount;"));
+    std::fs::write(&mutant, src.replace("total += amount;", "total += amount + 1;")).unwrap();
+    let mutant = mutant.to_str().unwrap();
+    let (code, stdout, stderr, ctx) =
+        run(&["--only", "Bank.ok_deposit", "--mutant-of", file, &remap, mutant]);
+    assert_eq!(code, Some(1), "{ctx}");
+    assert!(stdout.contains("spec-check results:: 0 held, 1 violated, 0 not tested"), "{ctx}");
+    assert!(stderr.contains(&format!("{file}:22:10")), "{ctx}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir(&tmp);
 }
 
 #[test]

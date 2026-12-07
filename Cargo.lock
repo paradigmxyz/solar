@@ -4730,7 +4730,9 @@ dependencies = [
  "sha2 0.11.1",
  "snapbox",
  "solar-cli",
+ "solar-codegen",
  "solar-parse",
+ "solar-sema",
 ]
 
 [[package]]
