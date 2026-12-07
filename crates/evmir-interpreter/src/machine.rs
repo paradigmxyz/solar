@@ -449,7 +449,9 @@ impl<'m> Machine<'m> {
         let memory = (0..256).map(|i| run.memory.0.get(i).copied().unwrap_or(0)).collect();
         Ok(crate::replay::Execution {
             outcome,
-            stack: run.stack.into_iter().rev().collect(),
+            // An exceptional halt discards the frame, so any residual stack is not observable and
+            // must not make the result depend on the layout-dependent pushed label.
+            stack: if exceptional { Vec::new() } else { run.stack.into_iter().rev().collect() },
             memory,
             memory_size,
             gas: run.gas.map(|gas| if exceptional { U256::ZERO } else { gas }),
