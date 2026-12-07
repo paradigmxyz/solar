@@ -33,20 +33,50 @@
 +     v19 = mload v15
 +     v20 = shr v19, v18
 +     v21 = add v1, arg0
++     v22 = and v21, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v23 = and v21, 31
++     v24 = mload v22
++     v25 = lt v11, v23
++     v26 = sub v11, v23
++     v27 = sub v23, v11
++     v28 = shl v26, 3
++     v29 = shl v27, 3
++     v30 = shl v20, v28
++     v31 = shr v20, v29
++     v32 = select v25, v31, v30
++     v33 = add v23, v10
++     v34 = gt v33, 32
++     v35 = sub 32, v23
++     v36 = select v34, v35, v10
++     v37 = shl v36, 3
++     v38 = sub v35, v36
++     v39 = shl v38, 3
++     v40 = shl 1, v37
++     v41 = sub v40, 1
++     v42 = shl v41, v39
++     v43 = xor v24, v32
++     v44 = and v43, v42
++     v45 = xor v24, v44
++     mstore v22, v45
++     jumpi v34, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v46 = sub v33, 32
++     v47 = add v22, 32
++     v48 = mload v47
++     v49 = sub 32, v46
++     v50 = shl v49, 3
++     v51 = shl v20, v50
++     v52 = shl v46, 3
++     v53 = shl 1, v52
++     v54 = sub v53, 1
++     v55 = shl v54, v50
++     v56 = xor v48, v51
++     v57 = and v56, v55
++     v58 = xor v48, v57
++     mstore v47, v58
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v22 = phi [bb8: 0], [bb10: v27]
-+     v23 = lt v22, v10
-+     jumpi v23, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v24 = add v11, v22
-+     v25 = byte v24, v20
-+     v26 = add v21, v22
-+     mstore8 v26, v25
-+     v27 = add v22, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v5 = add arg1, v3
 +     v6 = mload v5
@@ -55,49 +85,79 @@
 +     v8 = add v3, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v28 = lt v1, arg2
-+     jumpi v28, bb15, bb14
++     v59 = lt v1, arg2
++     jumpi v59, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v29 = and arg2, 31
-+     v30 = sub 32, v29
-+     v31 = add v1, arg1
-+     v32 = lt v31, v30
-+     v33 = sub v31, v30
-+     v34 = select v32, 0, v33
-+     v35 = sub v31, v34
-+     v36 = sub v30, v35
-+     v37 = shl v36, 3
-+     v38 = mload v34
-+     v39 = shr v38, v37
-+     v40 = add v1, arg0
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v41 = phi [bb15: 0], [bb17: v46]
-+     v42 = lt v41, v29
-+     jumpi v42, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v47 = phi [bb14: v1], [bb18: v1], [bb13: v49]
-+     v48 = eq v47, 0
-+     jumpi v48, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v49 = sub v47, 32
-+     v50 = add v49, arg1
-+     v51 = mload v50
-+     v52 = add v49, arg0
-+     mstore v52, v51
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v43 = add v30, v41
-+     v44 = byte v43, v39
-+     v45 = add v40, v41
-+     mstore8 v45, v44
-+     v46 = add v41, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v60 = and arg2, 31
++     v61 = sub 32, v60
++     v62 = add v1, arg1
++     v63 = lt v62, v61
++     v64 = sub v62, v61
++     v65 = select v63, 0, v64
++     v66 = sub v62, v65
++     v67 = sub v61, v66
++     v68 = shl v67, 3
++     v69 = mload v65
++     v70 = shr v69, v68
++     v71 = add v1, arg0
++     v72 = and v71, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v73 = and v71, 31
++     v74 = mload v72
++     v75 = lt v61, v73
++     v76 = sub v61, v73
++     v77 = sub v73, v61
++     v78 = shl v76, 3
++     v79 = shl v77, 3
++     v80 = shl v70, v78
++     v81 = shr v70, v79
++     v82 = select v75, v81, v80
++     v83 = add v73, v60
++     v84 = gt v83, 32
++     v85 = sub 32, v73
++     v86 = select v84, v85, v60
++     v87 = shl v86, 3
++     v88 = sub v85, v86
++     v89 = shl v88, 3
++     v90 = shl 1, v87
++     v91 = sub v90, 1
++     v92 = shl v91, v89
++     v93 = xor v74, v82
++     v94 = and v93, v92
++     v95 = xor v74, v94
++     mstore v72, v95
++     jumpi v84, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v96 = sub v83, 32
++     v97 = add v72, 32
++     v98 = mload v97
++     v99 = sub 32, v96
++     v100 = shl v99, 3
++     v101 = shl v70, v100
++     v102 = shl v96, 3
++     v103 = shl 1, v102
++     v104 = sub v103, 1
++     v105 = shl v104, v100
++     v106 = xor v98, v101
++     v107 = and v106, v105
++     v108 = xor v98, v107
++     mstore v97, v108
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v109 = phi [bb13: v1], [bb15: v1], [bb12: v111]
++     v110 = eq v109, 0
++     jumpi v110, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v111 = sub v109, 32
++     v112 = add v111, arg1
++     v113 = mload v112
++     v114 = add v111, arg0
++     mstore v114, v113
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
@@ -167,20 +227,50 @@
 +     v19 = mload v15
 +     v20 = shr v19, v18
 +     v21 = add v1, 128
++     v22 = and v21, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v23 = and v21, 31
++     v24 = mload v22
++     v25 = lt v11, v23
++     v26 = sub v11, v23
++     v27 = sub v23, v11
++     v28 = shl v26, 3
++     v29 = shl v27, 3
++     v30 = shl v20, v28
++     v31 = shr v20, v29
++     v32 = select v25, v31, v30
++     v33 = add v23, v10
++     v34 = gt v33, 32
++     v35 = sub 32, v23
++     v36 = select v34, v35, v10
++     v37 = shl v36, 3
++     v38 = sub v35, v36
++     v39 = shl v38, 3
++     v40 = shl 1, v37
++     v41 = sub v40, 1
++     v42 = shl v41, v39
++     v43 = xor v24, v32
++     v44 = and v43, v42
++     v45 = xor v24, v44
++     mstore v22, v45
++     jumpi v34, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v46 = sub v33, 32
++     v47 = add v22, 32
++     v48 = mload v47
++     v49 = sub 32, v46
++     v50 = shl v49, 3
++     v51 = shl v20, v50
++     v52 = shl v46, 3
++     v53 = shl 1, v52
++     v54 = sub v53, 1
++     v55 = shl v54, v50
++     v56 = xor v48, v51
++     v57 = and v56, v55
++     v58 = xor v48, v57
++     mstore v47, v58
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v22 = phi [bb8: 0], [bb10: v27]
-+     v23 = lt v22, v10
-+     jumpi v23, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v24 = add v11, v22
-+     v25 = byte v24, v20
-+     v26 = add v21, v22
-+     mstore8 v26, v25
-+     v27 = add v22, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v5 = add arg0, v3
 +     v6 = mload v5
@@ -189,49 +279,79 @@
 +     v8 = add v3, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v28 = lt v1, arg1
-+     jumpi v28, bb15, bb14
++     v59 = lt v1, arg1
++     jumpi v59, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v29 = and arg1, 31
-+     v30 = sub 32, v29
-+     v31 = add v1, arg0
-+     v32 = lt v31, v30
-+     v33 = sub v31, v30
-+     v34 = select v32, 0, v33
-+     v35 = sub v31, v34
-+     v36 = sub v30, v35
-+     v37 = shl v36, 3
-+     v38 = mload v34
-+     v39 = shr v38, v37
-+     v40 = add v1, 128
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v41 = phi [bb15: 0], [bb17: v46]
-+     v42 = lt v41, v29
-+     jumpi v42, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v47 = phi [bb14: v1], [bb18: v1], [bb13: v49]
-+     v48 = eq v47, 0
-+     jumpi v48, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v49 = sub v47, 32
-+     v50 = add v49, arg0
-+     v51 = mload v50
-+     v52 = add v49, 128
-+     mstore v52, v51
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v43 = add v30, v41
-+     v44 = byte v43, v39
-+     v45 = add v40, v41
-+     mstore8 v45, v44
-+     v46 = add v41, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v60 = and arg1, 31
++     v61 = sub 32, v60
++     v62 = add v1, arg0
++     v63 = lt v62, v61
++     v64 = sub v62, v61
++     v65 = select v63, 0, v64
++     v66 = sub v62, v65
++     v67 = sub v61, v66
++     v68 = shl v67, 3
++     v69 = mload v65
++     v70 = shr v69, v68
++     v71 = add v1, 128
++     v72 = and v71, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v73 = and v71, 31
++     v74 = mload v72
++     v75 = lt v61, v73
++     v76 = sub v61, v73
++     v77 = sub v73, v61
++     v78 = shl v76, 3
++     v79 = shl v77, 3
++     v80 = shl v70, v78
++     v81 = shr v70, v79
++     v82 = select v75, v81, v80
++     v83 = add v73, v60
++     v84 = gt v83, 32
++     v85 = sub 32, v73
++     v86 = select v84, v85, v60
++     v87 = shl v86, 3
++     v88 = sub v85, v86
++     v89 = shl v88, 3
++     v90 = shl 1, v87
++     v91 = sub v90, 1
++     v92 = shl v91, v89
++     v93 = xor v74, v82
++     v94 = and v93, v92
++     v95 = xor v74, v94
++     mstore v72, v95
++     jumpi v84, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v96 = sub v83, 32
++     v97 = add v72, 32
++     v98 = mload v97
++     v99 = sub 32, v96
++     v100 = shl v99, 3
++     v101 = shl v70, v100
++     v102 = shl v96, 3
++     v103 = shl 1, v102
++     v104 = sub v103, 1
++     v105 = shl v104, v100
++     v106 = xor v98, v101
++     v107 = and v106, v105
++     v108 = xor v98, v107
++     mstore v97, v108
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v109 = phi [bb13: v1], [bb15: v1], [bb12: v111]
++     v110 = eq v109, 0
++     jumpi v110, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v111 = sub v109, 32
++     v112 = add v111, arg0
++     v113 = mload v112
++     v114 = add v111, 128
++     mstore v114, v113
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
@@ -267,20 +387,50 @@
 +     v20 = mload v16
 +     v21 = shr v20, v19
 +     v22 = add v0, v2
++     v23 = and v22, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v24 = and v22, 31
++     v25 = mload v23
++     v26 = lt v12, v24
++     v27 = sub v12, v24
++     v28 = sub v24, v12
++     v29 = shl v27, 3
++     v30 = shl v28, 3
++     v31 = shl v21, v29
++     v32 = shr v21, v30
++     v33 = select v26, v32, v31
++     v34 = add v24, v11
++     v35 = gt v34, 32
++     v36 = sub 32, v24
++     v37 = select v35, v36, v11
++     v38 = shl v37, 3
++     v39 = sub v36, v37
++     v40 = shl v39, 3
++     v41 = shl 1, v38
++     v42 = sub v41, 1
++     v43 = shl v42, v40
++     v44 = xor v25, v33
++     v45 = and v44, v43
++     v46 = xor v25, v45
++     mstore v23, v46
++     jumpi v35, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v47 = sub v34, 32
++     v48 = add v23, 32
++     v49 = mload v48
++     v50 = sub 32, v47
++     v51 = shl v50, 3
++     v52 = shl v21, v51
++     v53 = shl v47, 3
++     v54 = shl 1, v53
++     v55 = sub v54, 1
++     v56 = shl v55, v51
++     v57 = xor v49, v52
++     v58 = and v57, v56
++     v59 = xor v49, v58
++     mstore v48, v59
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v23 = phi [bb8: 0], [bb10: v28]
-+     v24 = lt v23, v11
-+     jumpi v24, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v25 = add v12, v23
-+     v26 = byte v25, v21
-+     v27 = add v22, v23
-+     mstore8 v27, v26
-+     v28 = add v23, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v6 = add arg0, v4
 +     v7 = mload v6
@@ -289,49 +439,79 @@
 +     v9 = add v4, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v29 = lt v2, arg1
-+     jumpi v29, bb15, bb14
++     v60 = lt v2, arg1
++     jumpi v60, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v30 = and arg1, 31
-+     v31 = sub 32, v30
-+     v32 = add v2, arg0
-+     v33 = lt v32, v31
-+     v34 = sub v32, v31
-+     v35 = select v33, 0, v34
-+     v36 = sub v32, v35
-+     v37 = sub v31, v36
-+     v38 = shl v37, 3
-+     v39 = mload v35
-+     v40 = shr v39, v38
-+     v41 = add v0, v2
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v42 = phi [bb15: 0], [bb17: v47]
-+     v43 = lt v42, v30
-+     jumpi v43, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v48 = phi [bb14: v2], [bb18: v2], [bb13: v50]
-+     v49 = eq v48, 0
-+     jumpi v49, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v50 = sub v48, 32
-+     v51 = add v50, arg0
-+     v52 = mload v51
-+     v53 = add v0, v50
-+     mstore v53, v52
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v44 = add v31, v42
-+     v45 = byte v44, v40
-+     v46 = add v41, v42
-+     mstore8 v46, v45
-+     v47 = add v42, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v61 = and arg1, 31
++     v62 = sub 32, v61
++     v63 = add v2, arg0
++     v64 = lt v63, v62
++     v65 = sub v63, v62
++     v66 = select v64, 0, v65
++     v67 = sub v63, v66
++     v68 = sub v62, v67
++     v69 = shl v68, 3
++     v70 = mload v66
++     v71 = shr v70, v69
++     v72 = add v0, v2
++     v73 = and v72, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v74 = and v72, 31
++     v75 = mload v73
++     v76 = lt v62, v74
++     v77 = sub v62, v74
++     v78 = sub v74, v62
++     v79 = shl v77, 3
++     v80 = shl v78, 3
++     v81 = shl v71, v79
++     v82 = shr v71, v80
++     v83 = select v76, v82, v81
++     v84 = add v74, v61
++     v85 = gt v84, 32
++     v86 = sub 32, v74
++     v87 = select v85, v86, v61
++     v88 = shl v87, 3
++     v89 = sub v86, v87
++     v90 = shl v89, 3
++     v91 = shl 1, v88
++     v92 = sub v91, 1
++     v93 = shl v92, v90
++     v94 = xor v75, v83
++     v95 = and v94, v93
++     v96 = xor v75, v95
++     mstore v73, v96
++     jumpi v85, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v97 = sub v84, 32
++     v98 = add v73, 32
++     v99 = mload v98
++     v100 = sub 32, v97
++     v101 = shl v100, 3
++     v102 = shl v71, v101
++     v103 = shl v97, 3
++     v104 = shl 1, v103
++     v105 = sub v104, 1
++     v106 = shl v105, v101
++     v107 = xor v99, v102
++     v108 = and v107, v106
++     v109 = xor v99, v108
++     mstore v98, v109
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v110 = phi [bb13: v2], [bb15: v2], [bb12: v112]
++     v111 = eq v110, 0
++     jumpi v111, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v112 = sub v110, 32
++     v113 = add v112, arg0
++     v114 = mload v113
++     v115 = add v0, v112
++     mstore v115, v114
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
@@ -368,20 +548,50 @@
 +     v21 = mload v17
 +     v22 = shr v21, v20
 +     v23 = add v1, v3
++     v24 = and v23, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v25 = and v23, 31
++     v26 = mload v24
++     v27 = lt v13, v25
++     v28 = sub v13, v25
++     v29 = sub v25, v13
++     v30 = shl v28, 3
++     v31 = shl v29, 3
++     v32 = shl v22, v30
++     v33 = shr v22, v31
++     v34 = select v27, v33, v32
++     v35 = add v25, v12
++     v36 = gt v35, 32
++     v37 = sub 32, v25
++     v38 = select v36, v37, v12
++     v39 = shl v38, 3
++     v40 = sub v37, v38
++     v41 = shl v40, 3
++     v42 = shl 1, v39
++     v43 = sub v42, 1
++     v44 = shl v43, v41
++     v45 = xor v26, v34
++     v46 = and v45, v44
++     v47 = xor v26, v46
++     mstore v24, v47
++     jumpi v36, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v48 = sub v35, 32
++     v49 = add v24, 32
++     v50 = mload v49
++     v51 = sub 32, v48
++     v52 = shl v51, 3
++     v53 = shl v22, v52
++     v54 = shl v48, 3
++     v55 = shl 1, v54
++     v56 = sub v55, 1
++     v57 = shl v56, v52
++     v58 = xor v50, v53
++     v59 = and v58, v57
++     v60 = xor v50, v59
++     mstore v49, v60
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v24 = phi [bb8: 0], [bb10: v29]
-+     v25 = lt v24, v12
-+     jumpi v25, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v26 = add v13, v24
-+     v27 = byte v26, v22
-+     v28 = add v23, v24
-+     mstore8 v28, v27
-+     v29 = add v24, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v7 = add arg1, v5
 +     v8 = mload v7
@@ -390,49 +600,79 @@
 +     v10 = add v5, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v30 = lt v3, arg2
-+     jumpi v30, bb15, bb14
++     v61 = lt v3, arg2
++     jumpi v61, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v31 = and arg2, 31
-+     v32 = sub 32, v31
-+     v33 = add v3, arg1
-+     v34 = lt v33, v32
-+     v35 = sub v33, v32
-+     v36 = select v34, 0, v35
-+     v37 = sub v33, v36
-+     v38 = sub v32, v37
-+     v39 = shl v38, 3
-+     v40 = mload v36
-+     v41 = shr v40, v39
-+     v42 = add v1, v3
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v43 = phi [bb15: 0], [bb17: v48]
-+     v44 = lt v43, v31
-+     jumpi v44, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v49 = phi [bb14: v3], [bb18: v3], [bb13: v51]
-+     v50 = eq v49, 0
-+     jumpi v50, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v51 = sub v49, 32
-+     v52 = add v51, arg1
-+     v53 = mload v52
-+     v54 = add v1, v51
-+     mstore v54, v53
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v45 = add v32, v43
-+     v46 = byte v45, v41
-+     v47 = add v42, v43
-+     mstore8 v47, v46
-+     v48 = add v43, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v62 = and arg2, 31
++     v63 = sub 32, v62
++     v64 = add v3, arg1
++     v65 = lt v64, v63
++     v66 = sub v64, v63
++     v67 = select v65, 0, v66
++     v68 = sub v64, v67
++     v69 = sub v63, v68
++     v70 = shl v69, 3
++     v71 = mload v67
++     v72 = shr v71, v70
++     v73 = add v1, v3
++     v74 = and v73, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v75 = and v73, 31
++     v76 = mload v74
++     v77 = lt v63, v75
++     v78 = sub v63, v75
++     v79 = sub v75, v63
++     v80 = shl v78, 3
++     v81 = shl v79, 3
++     v82 = shl v72, v80
++     v83 = shr v72, v81
++     v84 = select v77, v83, v82
++     v85 = add v75, v62
++     v86 = gt v85, 32
++     v87 = sub 32, v75
++     v88 = select v86, v87, v62
++     v89 = shl v88, 3
++     v90 = sub v87, v88
++     v91 = shl v90, 3
++     v92 = shl 1, v89
++     v93 = sub v92, 1
++     v94 = shl v93, v91
++     v95 = xor v76, v84
++     v96 = and v95, v94
++     v97 = xor v76, v96
++     mstore v74, v97
++     jumpi v86, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v98 = sub v85, 32
++     v99 = add v74, 32
++     v100 = mload v99
++     v101 = sub 32, v98
++     v102 = shl v101, 3
++     v103 = shl v72, v102
++     v104 = shl v98, 3
++     v105 = shl 1, v104
++     v106 = sub v105, 1
++     v107 = shl v106, v102
++     v108 = xor v100, v103
++     v109 = and v108, v107
++     v110 = xor v100, v109
++     mstore v99, v110
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v111 = phi [bb13: v3], [bb15: v3], [bb12: v113]
++     v112 = eq v111, 0
++     jumpi v112, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v113 = sub v111, 32
++     v114 = add v113, arg1
++     v115 = mload v114
++     v116 = add v1, v113
++     mstore v116, v115
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
@@ -468,20 +708,50 @@
 +     v20 = mload v16
 +     v21 = shr v20, v19
 +     v22 = add v0, v2
++     v23 = and v22, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v24 = and v22, 31
++     v25 = mload v23
++     v26 = lt v12, v24
++     v27 = sub v12, v24
++     v28 = sub v24, v12
++     v29 = shl v27, 3
++     v30 = shl v28, 3
++     v31 = shl v21, v29
++     v32 = shr v21, v30
++     v33 = select v26, v32, v31
++     v34 = add v24, v11
++     v35 = gt v34, 32
++     v36 = sub 32, v24
++     v37 = select v35, v36, v11
++     v38 = shl v37, 3
++     v39 = sub v36, v37
++     v40 = shl v39, 3
++     v41 = shl 1, v38
++     v42 = sub v41, 1
++     v43 = shl v42, v40
++     v44 = xor v25, v33
++     v45 = and v44, v43
++     v46 = xor v25, v45
++     mstore v23, v46
++     jumpi v35, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v47 = sub v34, 32
++     v48 = add v23, 32
++     v49 = mload v48
++     v50 = sub 32, v47
++     v51 = shl v50, 3
++     v52 = shl v21, v51
++     v53 = shl v47, 3
++     v54 = shl 1, v53
++     v55 = sub v54, 1
++     v56 = shl v55, v51
++     v57 = xor v49, v52
++     v58 = and v57, v56
++     v59 = xor v49, v58
++     mstore v48, v59
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v23 = phi [bb8: 0], [bb10: v28]
-+     v24 = lt v23, v11
-+     jumpi v24, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v25 = add v12, v23
-+     v26 = byte v25, v21
-+     v27 = add v22, v23
-+     mstore8 v27, v26
-+     v28 = add v23, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v6 = add arg0, v4
 +     v7 = mload v6
@@ -490,49 +760,79 @@
 +     v9 = add v4, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v29 = lt v2, arg1
-+     jumpi v29, bb15, bb14
++     v60 = lt v2, arg1
++     jumpi v60, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v30 = and arg1, 31
-+     v31 = sub 32, v30
-+     v32 = add v2, arg0
-+     v33 = lt v32, v31
-+     v34 = sub v32, v31
-+     v35 = select v33, 0, v34
-+     v36 = sub v32, v35
-+     v37 = sub v31, v36
-+     v38 = shl v37, 3
-+     v39 = mload v35
-+     v40 = shr v39, v38
-+     v41 = add v0, v2
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v42 = phi [bb15: 0], [bb17: v47]
-+     v43 = lt v42, v30
-+     jumpi v43, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v48 = phi [bb14: v2], [bb18: v2], [bb13: v50]
-+     v49 = eq v48, 0
-+     jumpi v49, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v50 = sub v48, 32
-+     v51 = add v50, arg0
-+     v52 = mload v51
-+     v53 = add v0, v50
-+     mstore v53, v52
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v44 = add v31, v42
-+     v45 = byte v44, v40
-+     v46 = add v41, v42
-+     mstore8 v46, v45
-+     v47 = add v42, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v61 = and arg1, 31
++     v62 = sub 32, v61
++     v63 = add v2, arg0
++     v64 = lt v63, v62
++     v65 = sub v63, v62
++     v66 = select v64, 0, v65
++     v67 = sub v63, v66
++     v68 = sub v62, v67
++     v69 = shl v68, 3
++     v70 = mload v66
++     v71 = shr v70, v69
++     v72 = add v0, v2
++     v73 = and v72, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v74 = and v72, 31
++     v75 = mload v73
++     v76 = lt v62, v74
++     v77 = sub v62, v74
++     v78 = sub v74, v62
++     v79 = shl v77, 3
++     v80 = shl v78, 3
++     v81 = shl v71, v79
++     v82 = shr v71, v80
++     v83 = select v76, v82, v81
++     v84 = add v74, v61
++     v85 = gt v84, 32
++     v86 = sub 32, v74
++     v87 = select v85, v86, v61
++     v88 = shl v87, 3
++     v89 = sub v86, v87
++     v90 = shl v89, 3
++     v91 = shl 1, v88
++     v92 = sub v91, 1
++     v93 = shl v92, v90
++     v94 = xor v75, v83
++     v95 = and v94, v93
++     v96 = xor v75, v95
++     mstore v73, v96
++     jumpi v85, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v97 = sub v84, 32
++     v98 = add v73, 32
++     v99 = mload v98
++     v100 = sub 32, v97
++     v101 = shl v100, 3
++     v102 = shl v71, v101
++     v103 = shl v97, 3
++     v104 = shl 1, v103
++     v105 = sub v104, 1
++     v106 = shl v105, v101
++     v107 = xor v99, v102
++     v108 = and v107, v106
++     v109 = xor v99, v108
++     mstore v98, v109
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v110 = phi [bb13: v2], [bb15: v2], [bb12: v112]
++     v111 = eq v110, 0
++     jumpi v111, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v112 = sub v110, 32
++     v113 = add v112, arg0
++     v114 = mload v113
++     v115 = add v0, v112
++     mstore v115, v114
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
@@ -558,20 +858,34 @@
 +     v12 = shl v11, 3
 +     v13 = mload v9
 +     v14 = shr v13, v12
++     v15 = mload 64 !metadata(memory=scratch)
++     v16 = lt 24, 0
++     v17 = shl v14, 192
++     v18 = shr v14, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff40
++     v19 = select v16, v18, v17
++     v20 = gt 8, 32
++     v21 = select v20, 32, 8
++     v22 = shl v21, 3
++     v23 = sub 32, v21
++     v24 = shl v23, 3
++     v25 = shl 1, v22
++     v26 = sub v25, 1
++     v27 = shl v26, v24
++     v28 = xor v15, v19
++     v29 = and v28, v27
++     v30 = xor v15, v29
++     mstore 64, v30 !metadata(memory=scratch)
++     jumpi v20, bb8, bb7
++   bb8:                                            ; preds = bb6
++     v31 = mload 96 !metadata(memory=scratch)
++     v32 = shl v14, 448
++     v33 = xor v31, v32
++     v34 = and v33, 0
++     v35 = xor v31, v34
++     mstore 96, v35 !metadata(memory=scratch)
 +     jump bb7
 +   bb7:                                            ; preds = bb6, bb8
-+     v15 = phi [bb6: 0], [bb8: v20]
-+     v16 = lt v15, 8
-+     jumpi v16, bb8, bb9
-+   bb9:                                            ; preds = bb7
 +     jump bb1
-+   bb8:                                            ; preds = bb7
-+     v17 = add v15, 24
-+     v18 = byte v17, v14
-+     v19 = add v15, 64
-+     mstore8 v19, v18
-+     v20 = add v15, 1
-+     jump bb7
 +   bb4:                                            ; preds = bb3
 +     v3 = add v1, 64
 +     v4 = mload v3
@@ -579,7 +893,7 @@
 +     mstore v5, v4
 +     v6 = add v1, 32
 +     jump bb3
-+   bb1:                                            ; preds = bb0, bb5, bb9
++   bb1:                                            ; preds = bb0, bb5, bb7
 +     ret
 + }
 + 
@@ -613,20 +927,50 @@
 +     v19 = mload v15
 +     v20 = shr v19, v18
 +     v21 = add v1, arg0
++     v22 = and v21, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v23 = and v21, 31
++     v24 = mload v22
++     v25 = lt v11, v23
++     v26 = sub v11, v23
++     v27 = sub v23, v11
++     v28 = shl v26, 3
++     v29 = shl v27, 3
++     v30 = shl v20, v28
++     v31 = shr v20, v29
++     v32 = select v25, v31, v30
++     v33 = add v23, v10
++     v34 = gt v33, 32
++     v35 = sub 32, v23
++     v36 = select v34, v35, v10
++     v37 = shl v36, 3
++     v38 = sub v35, v36
++     v39 = shl v38, 3
++     v40 = shl 1, v37
++     v41 = sub v40, 1
++     v42 = shl v41, v39
++     v43 = xor v24, v32
++     v44 = and v43, v42
++     v45 = xor v24, v44
++     mstore v22, v45
++     jumpi v34, bb10, bb9
++   bb10:                                           ; preds = bb8
++     v46 = sub v33, 32
++     v47 = add v22, 32
++     v48 = mload v47
++     v49 = sub 32, v46
++     v50 = shl v49, 3
++     v51 = shl v20, v50
++     v52 = shl v46, 3
++     v53 = shl 1, v52
++     v54 = sub v53, 1
++     v55 = shl v54, v50
++     v56 = xor v48, v51
++     v57 = and v56, v55
++     v58 = xor v48, v57
++     mstore v47, v58
 +     jump bb9
 +   bb9:                                            ; preds = bb8, bb10
-+     v22 = phi [bb8: 0], [bb10: v27]
-+     v23 = lt v22, v10
-+     jumpi v23, bb10, bb11
-+   bb11:                                           ; preds = bb9
 +     jump bb1
-+   bb10:                                           ; preds = bb9
-+     v24 = add v11, v22
-+     v25 = byte v24, v20
-+     v26 = add v21, v22
-+     mstore8 v26, v25
-+     v27 = add v22, 1
-+     jump bb9
 +   bb6:                                            ; preds = bb5
 +     v5 = add arg1, v3
 +     v6 = mload v5
@@ -635,49 +979,79 @@
 +     v8 = add v3, 32
 +     jump bb5
 +   bb4:                                            ; preds = bb2
-+     v28 = lt v1, arg2
-+     jumpi v28, bb15, bb14
++     v59 = lt v1, arg2
++     jumpi v59, bb14, bb13
++   bb13:                                           ; preds = bb4
++     jump bb11
 +   bb14:                                           ; preds = bb4
-+     jump bb12
-+   bb15:                                           ; preds = bb4
-+     v29 = and arg2, 31
-+     v30 = sub 32, v29
-+     v31 = add v1, arg1
-+     v32 = lt v31, v30
-+     v33 = sub v31, v30
-+     v34 = select v32, 0, v33
-+     v35 = sub v31, v34
-+     v36 = sub v30, v35
-+     v37 = shl v36, 3
-+     v38 = mload v34
-+     v39 = shr v38, v37
-+     v40 = add v1, arg0
-+     jump bb16
-+   bb16:                                           ; preds = bb15, bb17
-+     v41 = phi [bb15: 0], [bb17: v46]
-+     v42 = lt v41, v29
-+     jumpi v42, bb17, bb18
-+   bb18:                                           ; preds = bb16
-+     jump bb12
-+   bb12:                                           ; preds = bb14, bb18, bb13
-+     v47 = phi [bb14: v1], [bb18: v1], [bb13: v49]
-+     v48 = eq v47, 0
-+     jumpi v48, bb1, bb13
-+   bb13:                                           ; preds = bb12
-+     v49 = sub v47, 32
-+     v50 = add v49, arg1
-+     v51 = mload v50
-+     v52 = add v49, arg0
-+     mstore v52, v51
-+     jump bb12
-+   bb17:                                           ; preds = bb16
-+     v43 = add v30, v41
-+     v44 = byte v43, v39
-+     v45 = add v40, v41
-+     mstore8 v45, v44
-+     v46 = add v41, 1
-+     jump bb16
-+   bb1:                                            ; preds = bb0, bb7, bb11, bb12
++     v60 = and arg2, 31
++     v61 = sub 32, v60
++     v62 = add v1, arg1
++     v63 = lt v62, v61
++     v64 = sub v62, v61
++     v65 = select v63, 0, v64
++     v66 = sub v62, v65
++     v67 = sub v61, v66
++     v68 = shl v67, 3
++     v69 = mload v65
++     v70 = shr v69, v68
++     v71 = add v1, arg0
++     v72 = and v71, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v73 = and v71, 31
++     v74 = mload v72
++     v75 = lt v61, v73
++     v76 = sub v61, v73
++     v77 = sub v73, v61
++     v78 = shl v76, 3
++     v79 = shl v77, 3
++     v80 = shl v70, v78
++     v81 = shr v70, v79
++     v82 = select v75, v81, v80
++     v83 = add v73, v60
++     v84 = gt v83, 32
++     v85 = sub 32, v73
++     v86 = select v84, v85, v60
++     v87 = shl v86, 3
++     v88 = sub v85, v86
++     v89 = shl v88, 3
++     v90 = shl 1, v87
++     v91 = sub v90, 1
++     v92 = shl v91, v89
++     v93 = xor v74, v82
++     v94 = and v93, v92
++     v95 = xor v74, v94
++     mstore v72, v95
++     jumpi v84, bb16, bb15
++   bb16:                                           ; preds = bb14
++     v96 = sub v83, 32
++     v97 = add v72, 32
++     v98 = mload v97
++     v99 = sub 32, v96
++     v100 = shl v99, 3
++     v101 = shl v70, v100
++     v102 = shl v96, 3
++     v103 = shl 1, v102
++     v104 = sub v103, 1
++     v105 = shl v104, v100
++     v106 = xor v98, v101
++     v107 = and v106, v105
++     v108 = xor v98, v107
++     mstore v97, v108
++     jump bb15
++   bb15:                                           ; preds = bb14, bb16
++     jump bb11
++   bb11:                                           ; preds = bb13, bb15, bb12
++     v109 = phi [bb13: v1], [bb15: v1], [bb12: v111]
++     v110 = eq v109, 0
++     jumpi v110, bb1, bb12
++   bb12:                                           ; preds = bb11
++     v111 = sub v109, 32
++     v112 = add v111, arg1
++     v113 = mload v112
++     v114 = add v111, arg0
++     mstore v114, v113
++     jump bb11
++   bb1:                                            ; preds = bb0, bb7, bb9, bb11
       ret
   }
   
