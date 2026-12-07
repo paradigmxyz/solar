@@ -14,17 +14,17 @@ open EvmRules SolarTV.Execution
 
 abbrev MessageStep := Except String (Outcome (Option Word × Frame) × Nat)
 
-/-- Child bytecode uses the parent's fork, block and root guard. Only its EVM
-opcode table comes from the scenario. -/
+/-- Child bytecode must use the parent's fork, block and running code address. -/
 def childConfig (cfg : Config) : Except String EVM.State.Config := do
   let external ← required cfg.externalConfig "missing MIR external execution configuration"
+  let code := cfg.environment.codeAddress
+  if external.fork != cfg.fork then .error "MIR external fork mismatch" else
+  if external.block != cfg.context then .error "MIR external block context mismatch" else
+  if external.root != code then .error "MIR external root mismatch" else
+  if external.unknownCode != some code then .error "MIR external root guard mismatch" else
   if cfg.available.any (fun opcode => !(EVM.State.available external opcode).available) then
     .error "MIR external opcode table misses an available MIR opcode" else
-  return {external with
-    fork := cfg.fork
-    root := cfg.environment.address
-    block := cfg.context
-    unknownCode := some cfg.environment.address}
+  return external
 
 def external (fuel : Nat) (cfg : Config) (frame : Frame) (opcode : Nat)
     (args : List Word) : MessageStep := do

@@ -92,7 +92,7 @@ def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List 
   match opcode,args with
   | 0x31,[argument] | 0x3b,[argument] | 0x3f,[argument] =>
     let target := argument.setWidth 160
-    if opcode != 0x31 && target == cfg.environment.address then
+    if opcode != 0x31 && target == cfg.environment.codeAddress then
       .error "MIR root runtime code is unknown" else
     let result := if opcode = 0x31 then (account frame.world target).balance
       else if opcode = 0x3b then BitVec.ofNat 256 (account frame.world target).code.length
@@ -100,7 +100,7 @@ def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List 
     value {frame with world := warmAddress frame.world target} result
   | 0x3c,[argument,destination,offset,count] => do
     let target := argument.setWidth 160
-    if target == cfg.environment.address then .error "MIR root runtime code is unknown" else
+    if target == cfg.environment.codeAddress then .error "MIR root runtime code is unknown" else
     let memory ← expand frame.memory destination.toNat count.toNat
     let bytes := readBytes (account frame.world target).code offset.toNat count.toNat
     effect {frame with memory := writeBytes memory destination.toNat bytes,world := warmAddress frame.world target}
