@@ -118,6 +118,7 @@ structure Config where
   available : List Nat
   entry : Bool
   callDepth : Nat := 128
+  /-- Child EVM opcode table; the chain context and root guard are derived. -/
   externalConfig : Option EVM.State.Config := none
   creationGas : List Nat := []
 
