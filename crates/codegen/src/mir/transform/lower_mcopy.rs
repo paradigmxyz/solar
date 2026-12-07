@@ -32,12 +32,12 @@
 //! disjoint allocations.
 //! Allocation origins alone do not prove disjointness. Unknown relationships keep a
 //! runtime direction check. A partial tail snapshots its bytes before any tail
-//! write, then stores them with `MSTORE8`. The snapshot ends at the source range,
-//! clamped at memory's first word, so neither reads nor writes expand memory past
-//! the copy's rounded endpoints. An unaligned word read or masked destination
-//! store can otherwise change `MSIZE`. A length provably divisible by 32, such
-//! as a word array's `len << 5`, needs no tail. Constant one-byte tails use one
-//! aligned source load and one `MSTORE8`.
+//! write, then masks them into at most two aligned destination words. The
+//! snapshot ends at the source range, clamped at memory's first word, and the
+//! aligned destination words lie within the copy's rounded destination endpoint,
+//! so neither reads nor writes expand memory past the copy's rounded endpoints.
+//! A length provably divisible by 32, such as a word array's `len << 5`, needs no
+//! tail. Constant one-byte tails use one aligned source load and one `MSTORE8`.
 //!
 //! At `-O none` the pass skips the memory-summary and alias analyses and takes the
 //! conservative answers: a runtime direction check for every copy that is not
@@ -649,9 +649,10 @@ fn emit_dynamic_copy(builder: &mut FunctionBuilder<'_>, copy: WordCopy, continua
     emit_reverse_copy(builder, copy, continuation);
 }
 
-/// Snapshots the final partial word, then writes only its live bytes. Source
-/// reads end at the copied range (or the first memory word), so neither source
-/// nor destination grows memory beyond the copy's rounded endpoints.
+/// Snapshots the final partial word, then masks it into at most two aligned
+/// destination words. Source reads end at the copied range (or the first memory
+/// word), and both destination words lie within the copy's rounded destination
+/// endpoint, so neither grows memory beyond the copy's rounded endpoints.
 fn emit_partial_copy(
     builder: &mut FunctionBuilder<'_>,
     dest: ValueId,
@@ -705,21 +706,80 @@ fn emit_partial_copy(
     let shift = builder.shl(missing, three);
     let word = builder.load(base, PtrLocation::Memory);
     let snapshot = builder.shr(word, shift);
-    let destination = builder.add(dest, partial_offset);
 
-    // for index in 0..partial {
-    //     value = byte(gap + index, snapshot)
-    //     mstore8(destination + index, value)
-    // }
-    // jump continuation
-    let loop_ = builder.begin_counted_loop(partial);
-    let index = loop_.index();
-    let byte_index = builder.add(gap, index);
-    let byte = builder.byte(byte_index, snapshot);
-    let address = builder.add(destination, index);
-    builder.store8(address, byte);
-    builder.finish_counted_loop(loop_);
-    let end = builder.current_block();
+    // destination = dest + partial_offset
+    // dest_base = destination & ~31
+    // dest_offset = destination & 31
+    // first_source = gap < dest_offset ? snapshot >> (dest_offset - gap)
+    //   : snapshot << (gap - dest_offset)
+    // dest_word = mload(dest_base)
+    let destination = builder.add(dest, partial_offset);
+    let aligned_mask = builder.imm(!U256::from(31));
+    let dest_base = builder.and(destination, aligned_mask);
+    let dest_offset = builder.and(destination, thirty_one);
+    let dest_word = builder.load(dest_base, PtrLocation::Memory);
+    let gap_before_dest = builder.lt(gap, dest_offset);
+    let left_bytes = builder.sub(gap, dest_offset);
+    let right_bytes = builder.sub(dest_offset, gap);
+    let left_shift = builder.shl(left_bytes, three);
+    let right_shift = builder.shl(right_bytes, three);
+    let shifted_left = builder.shl(snapshot, left_shift);
+    let shifted_right = builder.shr(snapshot, right_shift);
+    let first_source = builder.select(gap_before_dest, shifted_right, shifted_left);
+
+    // crossing = dest_offset + partial > 32
+    // first_len = crossing ? 32 - dest_offset : partial
+    // first_mask = ((1 << (first_len << 3)) - 1) << ((32 - dest_offset - first_len) << 3)
+    // first_changed = (dest_word ^ first_source) & first_mask
+    // mstore(dest_base, dest_word ^ first_changed)
+    let end_offset = builder.add(dest_offset, partial);
+    let crossing = builder.gt(end_offset, word_size);
+    let to_word_end = builder.sub(word_size, dest_offset);
+    let first_len = builder.select(crossing, to_word_end, partial);
+    let one = builder.imm(1);
+    let first_bits = builder.shl(first_len, three);
+    let first_pad = builder.sub(to_word_end, first_len);
+    let first_pad_shift = builder.shl(first_pad, three);
+    let first_bit_width = builder.shl(one, first_bits);
+    let first_width = builder.sub(first_bit_width, one);
+    let first_mask = builder.shl(first_width, first_pad_shift);
+    let first_delta = builder.xor(dest_word, first_source);
+    let first_changed = builder.and(first_delta, first_mask);
+    let first_merged = builder.xor(dest_word, first_changed);
+    builder.store(dest_base, first_merged);
+
+    // The tail spans at most two destination words.
+    // end: jump continuation
+    let end = builder.create_block();
+    let second = builder.create_block();
+    builder.branch(crossing, second, end);
+
+    // second_len = dest_offset + partial - 32
+    // second_base = dest_base + 32
+    // second_source = snapshot << ((32 - second_len) << 3)
+    // second_mask = ((1 << (second_len << 3)) - 1) << ((32 - second_len) << 3)
+    // second_word = mload(second_base)
+    // second_changed = (second_word ^ second_source) & second_mask
+    // mstore(second_base, second_word ^ second_changed)
+    // jump end
+    builder.switch_to_block(second);
+    let second_len = builder.sub(end_offset, word_size);
+    let second_base = builder.add(dest_base, word_size);
+    let second_word = builder.load(second_base, PtrLocation::Memory);
+    let second_shift_bytes = builder.sub(word_size, second_len);
+    let second_source_shift = builder.shl(second_shift_bytes, three);
+    let second_source = builder.shl(snapshot, second_source_shift);
+    let second_bits = builder.shl(second_len, three);
+    let second_bit_width = builder.shl(one, second_bits);
+    let second_width = builder.sub(second_bit_width, one);
+    let second_mask = builder.shl(second_width, second_source_shift);
+    let second_delta = builder.xor(second_word, second_source);
+    let second_changed = builder.and(second_delta, second_mask);
+    let second_merged = builder.xor(second_word, second_changed);
+    builder.store(second_base, second_merged);
+    builder.jump(end);
+
+    builder.switch_to_block(end);
     builder.jump(continuation);
     end
 }

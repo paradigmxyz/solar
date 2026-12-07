@@ -25,7 +25,9 @@ fn @copy_word_and_byte(arg0: i256, arg1: i256) {
 }
 
 // CHECK-LABEL: {{^[ +].*}}fn @copy_word_and_two_bytes{{[( ]}}
-// CHECK: mstore8
+// CHECK: mstore
+// CHECK: jumpi
+// CHECK: mstore
 // CHECK: {{^[ +].*}}ret
 fn @copy_word_and_two_bytes(arg0: i256, arg1: i256) {
   bb0:
