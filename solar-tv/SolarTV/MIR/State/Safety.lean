@@ -46,8 +46,8 @@ theorem terminal_boundary_budgets_are_dead :
 
 theorem creation_cursor_is_observable :
     ¬ equivalent
-      (.ok ⟨.returned [],⟨[],[],[],[],[],0⟩,[],[],0⟩)
-      (.ok ⟨.returned [],⟨[],[],[],[],[],0⟩,[],[],1⟩) := by decide +kernel
+      (.ok ⟨.returned [],⟨[],[],[],[],[],0⟩,[],[],0,0,[]⟩)
+      (.ok ⟨.returned [],⟨[],[],[],[],[],0⟩,[],[],1,0,[]⟩) := by decide +kernel
 
 private def accountWorld : Journal :=
   {accounts := [{address := 1}], original := [], warmAddresses := [], warmSlots := []}
