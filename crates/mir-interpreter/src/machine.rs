@@ -505,6 +505,11 @@ impl Memory {
     }
 }
 
+/// Returns whether `size` exceeds the fork's EIP-3860 initcode limit.
+fn initcode_limit_exceeded(version: EvmVersion, size: U256) -> bool {
+    version.initcode_size_limit().is_some_and(|limit| size > U256::from(limit))
+}
+
 /// Runs functions of one lowered module.
 pub(crate) struct Machine<'a> {
     module: &'a Module,
@@ -1637,8 +1642,7 @@ impl<'a> Run<'_, 'a, '_> {
         };
         let (offset, size) = (args[start], args[start + 1]);
         if creation
-            && self.semantic.is_some_and(|version| version >= EvmVersion::Shanghai)
-            && size > U256::from(49152)
+            && self.semantic.is_some_and(|version| initcode_limit_exceeded(version, size))
         {
             return ControlFlow::Break(Outcome::OutOfGas);
         }
@@ -2457,6 +2461,15 @@ fn @world(arg0: i256) -> i256 {
             let outcome = machine.run(id, &args, Memory::zeroed(), None, LIMITS).outcome;
             assert_eq!(outcome, Outcome::Unsupported("sload"));
         });
+    }
+
+    #[test]
+    fn initcode_limits_follow_the_fork() {
+        assert!(!initcode_limit_exceeded(EvmVersion::Paris, U256::MAX));
+        assert!(!initcode_limit_exceeded(EvmVersion::Shanghai, U256::from(49_152)));
+        assert!(initcode_limit_exceeded(EvmVersion::Shanghai, U256::from(49_153)));
+        assert!(!initcode_limit_exceeded(EvmVersion::Amsterdam, U256::from(131_072)));
+        assert!(initcode_limit_exceeded(EvmVersion::Amsterdam, U256::from(131_073)));
     }
 
     #[test]

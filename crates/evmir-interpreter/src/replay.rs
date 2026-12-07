@@ -6,7 +6,7 @@
 
 use crate::{
     Host, Options,
-    machine::{Layout, Machine, Outcome as RunOutcome},
+    machine::{Machine, Outcome as RunOutcome},
 };
 use alloy_primitives::U256;
 use solar_evmir::ir::Module;
@@ -30,7 +30,7 @@ pub struct Input {
 }
 
 /// Boundary reached by a window.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// A block index, or the symbolic fallthrough edge.
     Edge(Option<usize>),
@@ -45,7 +45,7 @@ pub enum Outcome {
 }
 
 /// Observations at the window boundary.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Execution {
     /// Boundary reached.
     pub outcome: Outcome,
@@ -132,7 +132,6 @@ fn replay(
         Machine::new(&module, options.evm_version).replay(
             input,
             options.fuel,
-            Layout::COMPACT,
             selected,
             region,
         )
@@ -158,5 +157,68 @@ pub(crate) fn outcome(result: Result<Option<usize>, RunOutcome>) -> Outcome {
         Err(RunOutcome::Halt(halt)) => Outcome::Halt(halt),
         Err(RunOutcome::Limit(limit)) => Outcome::Unsupported(format!("window limit: {limit:?}")),
         Err(RunOutcome::Unsupported(reason)) => Outcome::Unsupported(reason.into_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Halt;
+    use solar_config::EvmVersion;
+
+    fn options() -> Options {
+        Options { evm_version: EvmVersion::Cancun, fuel: 10_000 }
+    }
+
+    #[test]
+    fn codecopy_charges_its_length() {
+        let text = "@module test
+bb0:
+  push 32
+  push 2000000
+  push 0
+  codecopy
+  stop
+";
+        let input = Input { gas: Some(U256::from(16)), ..Input::default() };
+        let execution = run_window(text, None, input, options()).unwrap();
+        assert_eq!(execution.outcome, Outcome::Halt(Halt::OutOfGas));
+    }
+
+    #[test]
+    fn codecopy_from_absolute_code_offsets_checks_layouts() {
+        let text = "@module test
+bb0:
+  push 1
+  push 4
+  push 0
+  codecopy
+  push 32
+  push 0
+  return
+";
+        let execution = run_window(text, None, Input::default(), options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "a result that depends on the code layout"
+            ),
+            "{execution:?}"
+        );
+    }
+
+    #[test]
+    fn region_charges_reached_jumpdests() {
+        let text = "@module test
+bb0:
+  push bb1
+  jump
+bb1:
+  stop
+";
+        let input = Input { gas: Some(U256::from(11)), ..Input::default() };
+        let execution = run_region(text, "bb0", input, options()).unwrap();
+        assert_eq!(execution.outcome, Outcome::Halt(Halt::OutOfGas));
     }
 }
