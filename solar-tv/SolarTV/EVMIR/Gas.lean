@@ -82,17 +82,22 @@ def cost (op : Memory.Op) (stack : Stack) (memory : SolarTV.Memory.State)
     | _, _ => 0
   baseCost op fork + dynamic + expansionCost memory (touched op stack memory)
 
+/-- The assembler encodes a zero label offset as `PUSH0` on Shanghai and later. -/
+def labelPushCost (fork : Fork) (labelOffset : Nat) : Nat :=
+  if labelOffset == 0 && fork.atLeast .shanghai then pureCost (.push 0) fork
+  else pureCost (.push 1) fork
+
 def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory.State)
-    (gas : Nat) : Result :=
+    (gas labelOffset : Nat) (fork : Fork := .cancun) : Result :=
   match terminal with
   | .control (.jump _) | .control (.branch _ _) | .control (.branchStop _) =>
-    -- The label PUSH costs 3 and can fail before the transfer executes.
-    if gas < 3 then exhausted
-    else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - 3)
+    let push := labelPushCost fork labelOffset
+    if gas < push then exhausted
+    else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
     else
       let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
-      if gas - 3 < transfer then exhausted
-      else halted (Memory.finish terminal stack memory) (gas - 3 - transfer)
+      if gas - push < transfer then exhausted
+      else halted (Memory.finish terminal stack memory) (gas - push - transfer)
   | .output _ =>
     let expanded := match stack with
       | offset :: size :: _ => SolarTV.Memory.expand memory offset.toNat size.toNat
@@ -103,20 +108,22 @@ def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory
   | .control .stop | .control .invalid | .control .returnEmpty | .control .revertEmpty =>
     halted (Memory.finish terminal stack memory) gas
 
+/-- `labelOffset` is the assembled byte offset pushed by a static transfer. -/
 def execute (ctx : Context) (ops : List Op) (terminal : Memory.Terminal) (stack : Stack)
-    (memory : SolarTV.Memory.State) (gas : Nat) (fork : Fork := .cancun) : Result :=
+    (memory : SolarTV.Memory.State) (gas labelOffset : Nat) (fork : Fork := .cancun) : Result :=
   match ops with
-  | [] => finish terminal stack memory gas
+  | [] => finish terminal stack memory gas labelOffset fork
   | .gas :: ops =>
     if gas < 2 then exhausted
     else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - 2)
-    else execute ctx ops terminal (BitVec.ofNat 256 (gas - 2) :: stack) memory (gas - 2) fork
+    else execute ctx ops terminal (BitVec.ofNat 256 (gas - 2) :: stack) memory (gas - 2)
+      labelOffset fork
   | .instruction op :: ops =>
     let charge := cost op stack memory fork
     if gas < charge then exhausted
     else match Memory.step ctx op stack memory with
       | .error reason => halted (.failed reason) (gas - charge)
-      | .ok (stack, memory) => execute ctx ops terminal stack memory (gas - charge) fork
+      | .ok (stack, memory) => execute ctx ops terminal stack memory (gas - charge) labelOffset fork
 termination_by structural ops
 
 /-- This resource policy is deliberately weaker than exact EVM equivalence.
