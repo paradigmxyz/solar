@@ -26,6 +26,16 @@ example : execute ⟨0, 0⟩ [.gas] (.control (.jump 1)) [] (SolarTV.Memory.init
 example : finish (.control (.jump 1)) [] (SolarTV.Memory.initial [] 0) 0 none .shanghai =
     ⟨.execution (.edge 1 [] (SolarTV.Memory.initial [] 0)), 0⟩ := by decide
 
+example : finish (.control (.jump 1)) (List.replicate 1024 0) (SolarTV.Memory.initial [] 0)
+    5 none = ⟨.execution (.edge 1 (List.replicate 1024 0)
+      (SolarTV.Memory.initial [] 0)), 5⟩ := by decide
+
+example : finish (.control (.branch 1 2)) [1] (SolarTV.Memory.initial [] 0) 100 none =
+    unsupported := by decide
+
+example : ¬ refines ⟨.unsupported, 0⟩ ⟨.execution (.success []), 10⟩ := by decide
+example : ¬ refines ⟨.execution (.success []), 10⟩ ⟨.unsupported, 0⟩ := by decide
+
 example : execute ⟨0, 0⟩ [.gas] (.control .stop) [] (SolarTV.Memory.initial [] 0) 1 none =
     exhausted := by decide
 
