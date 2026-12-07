@@ -1,6 +1,7 @@
 import SolarTV.MIR.State.StorageArrays
 import SolarTV.MIR.State.Aggregates
 import SolarTV.MIR.State.Frames
+import SolarTV.EVMIR.State.Decode
 import SolarTV.Keccak
 
 /-! Direct MIR scalar and state-operation semantics. Typed arithmetic reuses MIR's
@@ -83,6 +84,10 @@ def storageOperation (cfg : Config) (frame : Frame) (transient write : Bool) (ar
     effect {frame with world}
   | _,_ => .error "MIR storage operand count"
 
+/-- EIP-1052 hashes an account's code only when the account is not empty. -/
+def extCodeHash (world : Journal) (address : Address) : Word :=
+  if EVM.State.dead world address then 0 else Keccak.hash (account world address).code
+
 def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List Word) : Step :=
   match opcode,args with
   | 0x31,[argument] | 0x3b,[argument] | 0x3f,[argument] =>
@@ -91,7 +96,7 @@ def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List 
       .error "MIR root runtime code is unknown" else
     let result := if opcode = 0x31 then (account frame.world target).balance
       else if opcode = 0x3b then BitVec.ofNat 256 (account frame.world target).code.length
-      else if frame.world.accounts.any (fun a => a.address == target) then Keccak.hash (account frame.world target).code else 0
+      else extCodeHash frame.world target
     value {frame with world := warmAddress frame.world target} result
   | 0x3c,[argument,destination,offset,count] => do
     let target := argument.setWidth 160
