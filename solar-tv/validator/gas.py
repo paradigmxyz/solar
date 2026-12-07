@@ -25,7 +25,8 @@ VERSIONS = {
     "amsterdam",
 }
 UNFOLD = (
-    "EVM.Gas.execute, EVM.Gas.finish, EVM.Gas.cost, EVM.Gas.baseCost, "
+    "EVM.Gas.execute, EVM.Gas.finish, EVM.Gas.finishTransfer, EVM.Gas.cost, "
+    "EVM.Gas.baseCost, "
     "EVM.Gas.pureCost, EVM.Gas.touched, EVM.Gas.expansionCost, EVM.Gas.halted, "
     "EVM.Gas.exhausted, EVM.Gas.refines, Fork.atLeast, Fork.ordinal"
 )

@@ -247,7 +247,9 @@ def translate(
         + ", ".join(stack)
         + "]"
         + (f" ({mem.INITIAL})" if memory else "")
-        + (f" gas.toNat .{evm_version}" if gas is not None else ""),
+        # The window models an encoded transfer, whose nonzero label offset
+        # makes the assembler emit PUSH1 rather than the fork-dependent PUSH0.
+        + (f" gas.toNat (some 1) .{evm_version}" if gas is not None else ""),
         (*((256,) * (2 + height)), *mem.WIDTHS, *((256,) if gas is not None else ()))
         if memory
         else (),
