@@ -24,6 +24,7 @@ inductive Op where
 inductive Observation where
   | execution (result : Memory.Execution)
   | outOfGas
+  | unsupported
   deriving DecidableEq
 
 structure Result where
@@ -37,6 +38,8 @@ def halted (result : Memory.Execution) (remaining : Nat) : Result :=
   | _ => ⟨.execution result, remaining⟩
 
 def exhausted : Result := ⟨.outOfGas, 0⟩
+
+def unsupported : Result := ⟨.unsupported, 0⟩
 
 def memoryCost (words : Nat) : Nat := 3 * words + words * words / 512
 
@@ -87,22 +90,30 @@ def labelPushCost (fork : Fork) (labelOffset : Nat) : Nat :=
   if labelOffset == 0 && fork.atLeast .shanghai then pureCost (.push 0) fork
   else pureCost (.push 1) fork
 
+def finishTransfer (terminal : Memory.Terminal) (stack : Stack)
+    (memory : SolarTV.Memory.State) (gas : Nat) (labelOffset : Nat)
+    (fork : Fork := .cancun) : Result :=
+  let push := labelPushCost fork labelOffset
+  if gas < push then exhausted
+  else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
+  else
+    let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
+    if gas - push < transfer then exhausted
+    else halted (Memory.finish terminal stack memory) (gas - push - transfer)
+
 def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory.State)
     (gas : Nat) (labelOffset : Option Nat) (fork : Fork := .cancun) : Result :=
   match terminal with
-  | .control (.jump _) | .control (.branch _ _) | .control (.branchStop _) =>
+  | .control (.jump destination) =>
     match labelOffset with
     | none =>
-      -- Assembly omits the label push and transfer when the target is the layout fallthrough.
-      halted (Memory.finish terminal stack memory) gas
-    | some labelOffset =>
-      let push := labelPushCost fork labelOffset
-      if gas < push then exhausted
-      else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
-      else
-        let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
-        if gas - push < transfer then exhausted
-        else halted (Memory.finish terminal stack memory) (gas - push - transfer)
+      -- Assembly omits the push and jump when the target is the layout fallthrough.
+      halted (.edge destination stack memory) gas
+    | some labelOffset => finishTransfer terminal stack memory gas labelOffset fork
+  | .control (.branch _ _) | .control (.branchStop _) =>
+    match labelOffset with
+    | none => unsupported
+    | some labelOffset => finishTransfer terminal stack memory gas labelOffset fork
   | .output _ =>
     let expanded := match stack with
       | offset :: size :: _ => SolarTV.Memory.expand memory offset.toNat size.toNat
@@ -137,20 +148,23 @@ termination_by structural ops
 Only original out-of-gas is unconstrained; reverts and other failures stay defined.
 An outgoing continuation must not distinguish extra remaining gas. -/
 def refines (original candidate : Result) : Prop :=
-  original.observation = .outOfGas ∨
-    (original.observation = candidate.observation ∧ original.remaining ≤ candidate.remaining)
+  original.observation ≠ .unsupported ∧ candidate.observation ≠ .unsupported ∧
+    (original.observation = .outOfGas ∨
+      (original.observation = candidate.observation ∧ original.remaining ≤ candidate.remaining))
 
 instance (original candidate : Result) : Decidable (refines original candidate) :=
-  inferInstanceAs (Decidable (_ ∨ (_ ∧ _)))
+  inferInstanceAs (Decidable (_ ∧ _ ∧ (_ ∨ (_ ∧ _))))
 
 def code (result : Result) : List Word :=
   BitVec.ofNat 256 result.remaining :: (match result.observation with
     | .outOfGas => [6]
+    | .unsupported => [7]
     | .execution result => Memory.code result)
 
 def describe (result : Result) : String :=
   let outcome := match result.observation with
     | .outOfGas => "out-of-gas"
+    | .unsupported => "unsupported"
     | .execution result => Memory.describe result
   s!"{outcome}, gas={result.remaining}"
 
