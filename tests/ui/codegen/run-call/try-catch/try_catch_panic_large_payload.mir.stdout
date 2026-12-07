@@ -12,14 +12,14 @@ fn @bomb() [selector=0xb1b0c49e, pure, abi_params=[], abi_returns=[], abi_return
 fn @panicCode() -> i256 [selector=0x81b1da97, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -50,14 +50,14 @@ fn @panicCode() -> i256 [selector=0x81b1da97, view, abi_params=[], abi_returns=[
 fn @panicOrAnything() -> i256 [selector=0x2a58bbc2, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -92,14 +92,14 @@ fn @panicOrAnything() -> i256 [selector=0x2a58bbc2, view, abi_params=[], abi_ret
 fn @bare() -> i256 [selector=0x8095dd0b, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -118,14 +118,14 @@ fn @bare() -> i256 [selector=0x8095dd0b, view, abi_params=[], abi_returns=[word]
 fn @panicBeforeError() -> i256 [selector=0xa0a4a4ef, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -175,14 +175,14 @@ fn @panicBeforeError() -> i256 [selector=0xa0a4a4ef, view, abi_params=[], abi_re
 fn @panicBeforeBytes() -> i256 [selector=0xdf497ee3, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -218,14 +218,14 @@ fn @panicBeforeBytes() -> i256 [selector=0xdf497ee3, view, abi_params=[], abi_re
 fn @panicWithError() -> i256 [selector=0x3b8fab8b, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xb1b0c49e !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -291,14 +291,14 @@ fn @badError() [selector=0x962be8ad, pure, abi_params=[], abi_returns=[], abi_re
 fn @malformedError() -> i256 [selector=0xdfdb83c3, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x962be8ad !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = staticcall v1, v5, 28, 4, 0, 0
+    v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v7 = returndatasize
@@ -355,14 +355,14 @@ fn @pointerDelta() -> i256 [selector=0xf5e98587, view, abi_params=[], abi_return
   bb0:
     v0 = mload 64 !metadata(memory=scratch)
     v1 = address
-    v2 = gas
     mstore 0, 0x6cf3c25e !metadata(memory=scratch)
-    v3 = zext i160 v1 to i256
-    v4 = extcodesize v3
-    v5 = eq v4, 0
-    icall revert_if<target_contract_has_no_code>, v5
+    v2 = zext i160 v1 to i256
+    v3 = extcodesize v2
+    v4 = eq v3, 0
+    icall revert_if<target_contract_has_no_code>, v4
+    v5 = gas
     v6 = zext i160 v1 to i256
-    v7 = staticcall v2, v6, 28, 4, 0, 0
+    v7 = staticcall v5, v6, 28, 4, 0, 0
     jumpi v7, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v8 = returndatasize

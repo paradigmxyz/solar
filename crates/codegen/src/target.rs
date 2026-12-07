@@ -434,6 +434,25 @@ impl Target {
         (u64::from(copy.bytes.saturating_sub(removed.bytes)), saved)
     }
 
+    /// Whether a pointer that takes over the word of a counter it replaces pays when it saves
+    /// `saved` on each iteration and adds `setup` once per entry to the loop: its end and the
+    /// counter's rebuild after the loop. The [`Self::UNCOUNTED_LOOP_ITERATIONS`] iterations of an
+    /// execution must save more gas than the setup costs. From [`Self::LOOP_COPY_MIN_RUNS`] on,
+    /// the deposit of the bytes the setup adds beyond those the loop sheds must not repay that
+    /// saving; below them, as at the default 200, a build still values its code size and takes
+    /// the pointer only when it adds no bytes, as size builds do.
+    pub(crate) fn carries_counter_word(&self, saved: Cost, setup: Cost) -> bool {
+        let saved_gas = u64::from(self.runtime_gas(saved)) * Self::UNCOUNTED_LOOP_ITERATIONS;
+        let Some(gas) = saved_gas.checked_sub(u64::from(self.runtime_gas(setup))) else {
+            return false;
+        };
+        let bytes = u64::from(setup.bytes.saturating_sub(saved.bytes));
+        if self.optimization.is_size() || !self.copies_loops() {
+            return gas > 0 && bytes == 0;
+        }
+        gas > 0 && !self.deposit_repays_gas(bytes, gas)
+    }
+
     /// The most bytes the copies of loop blocks may add to a module of `code_bytes` bytes. From
     /// [`Self::LOOP_COPY_MIN_RUNS`] on, and in a module of at least [`Self::SMALL_CODE_BYTES`],
     /// every copy that pays goes. Below those runs, as at the default 200, a build still values
@@ -1355,7 +1374,7 @@ impl Target {
     /// Cost of a zero read from `RETURNDATASIZE`, which holds zero until the frame runs a call or
     /// create, or `None` when it does not dominate the literal zero push: Shanghai and later push
     /// zero at the same price, and earlier targets before Byzantium lack the opcode. Pricing that
-    /// ignores the frame's calls, as the selector's and every pass before the late
+    /// ignores the frame's calls, as the selector's and most passes before the late
     /// `returndata-zero` pass do, keeps the literal price, which bounds the final cost from above.
     pub(crate) fn returndata_zero(&self) -> Option<Cost> {
         let cost = self.opcode(op::RETURNDATASIZE);
@@ -1371,6 +1390,16 @@ impl Target {
             self.opcode(op::PUSH0)
         } else {
             self.opcode(op::push(value.byte_len().max(1) as u8))
+        }
+    }
+
+    /// Cost of an encoded push where the frame has not yet run a call or create, so the late
+    /// `returndata-zero` pass will read a zero from `RETURNDATASIZE` when that is cheaper. Before
+    /// Shanghai a zero costs one byte there, not the two of `PUSH1 0`.
+    pub(crate) fn encoded_push_before_call(&self, value: U256) -> Cost {
+        match self.returndata_zero() {
+            Some(zero) if value.is_zero() => zero,
+            _ => self.encoded_push(value),
         }
     }
 
@@ -2656,6 +2685,31 @@ mod tests {
     }
 
     #[test]
+    fn counter_words_are_carried_by_lifetime_gas() {
+        let op = Cost::new(3, 1);
+        // Two operations saved on each of ten iterations, 60 gas, against a two-operation setup
+        // that adds no byte: it pays at any runs and in size builds.
+        for target in [
+            Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 200),
+            Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 10_000),
+            Target::with(EvmVersion::Cancun, OptimizationMode::Size, 200),
+        ] {
+            assert!(target.carries_counter_word(op.times(2), op.times(2)));
+            // A setup that costs more gas than the iterations save never pays.
+            assert!(!target.carries_counter_word(op.times(2), op.times(20)));
+            assert!(!target.carries_counter_word(Cost::ZERO, op));
+        }
+        // A six-operation setup adds four bytes. At 200 runs the build keeps its size.
+        let gas = Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 200);
+        assert!(!gas.carries_counter_word(op.times(2), op.times(6)));
+        // At 10,000 runs the 42 gas saved on each execution outweigh 800 gas of deposit.
+        let hot = Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 10_000);
+        assert!(hot.carries_counter_word(op.times(2), op.times(6)));
+        // Unless the setup adds more bytes than that saving repays.
+        assert!(!hot.carries_counter_word(Cost::new(3, 0), Cost::new(3, 20_000)));
+    }
+
+    #[test]
     fn loop_join_copies_keep_to_a_share_of_the_code() {
         let gas = Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 200);
         // A 12-byte latch adds 8 bytes beyond the label push and jump it replaces, and saves the
@@ -2770,6 +2824,25 @@ mod tests {
         assert!(price(EvmVersion::Homestead).is_none());
         assert!(price(EvmVersion::Shanghai).is_none());
         assert!(price(EvmVersion::Osaka).is_none());
+    }
+
+    #[test]
+    fn pushes_before_a_call_read_zero_from_returndata() {
+        let paris = Target::with(EvmVersion::Paris, OptimizationMode::Size, 1);
+        let zero = paris.encoded_push_before_call(U256::ZERO);
+        assert_eq!((zero.bytes, zero.gas), (1, 2));
+        // Pushing zero again is no larger than a `DUP` of it and spends less gas, so a schedule
+        // that keeps a zero on the stack to copy it later does not save a byte.
+        assert!(paris.dominates(zero, paris.dup()));
+        assert!(zero.bytes < paris.encoded_push(U256::ZERO).bytes);
+        assert_eq!(paris.encoded_push_before_call(U256::ONE), paris.encoded_push(U256::ONE));
+        for version in [EvmVersion::Homestead, EvmVersion::Shanghai] {
+            let target = Target::with(version, OptimizationMode::Size, 1);
+            assert_eq!(
+                target.encoded_push_before_call(U256::ZERO),
+                target.encoded_push(U256::ZERO)
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# Clippy reads only the nearest `clippy.toml`, so this repeats the workspace one.
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "use `SourceMap::file_loader` instead" },
+    { path = "std::fs::read_to_string", reason = "use `SourceMap::file_loader` instead" },
+    { path = "std::fs::canonicalize", reason = "use `SourceMap::file_loader` instead" },
+    { path = "std::path::Path::canonicalize", reason = "use `SourceMap::file_loader` instead" },
+    { path = "solar_interface::canonicalize", reason = "use `SourceMap::file_loader` instead" },
+    { path = "std::process::Command::status", reason = "blocks without a timeout; use `tokio::process` or a deadline" },
+    { path = "std::process::Command::output", reason = "blocks without a timeout; use `tokio::process` or a deadline" },
+]

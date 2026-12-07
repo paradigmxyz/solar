@@ -6,10 +6,10 @@ fn @constructor(arg0: i256) [constructor, abi_params=[function]] {
     v0 = and arg0, 0xffffffff
     v1 = shl v0, 224
     v2 = shr arg0, 32
-    v3 = gas
-    v4 = shr v1, 224
-    mstore 0, v4 !metadata(memory=scratch)
-    v5 = staticcall v3, v2, 28, 4, 0, 32
+    v3 = shr v1, 224
+    mstore 0, v3 !metadata(memory=scratch)
+    v4 = gas
+    v5 = staticcall v4, v2, 28, 4, 0, 32
     jumpi v5, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -72,8 +72,8 @@ fn @f() -> i256 [selector=0x26121ff0, abi_params=[], abi_returns=[word], abi_ret
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v11 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v11 = gas
     v12 = zext i160 v9 to i256
     v13 = staticcall v11, v12, 28, 4, 0, 32
     jumpi v13, bb4, bb3
@@ -117,8 +117,8 @@ fn @fArray() -> i1 [selector=0x33554e3e, abi_params=[], abi_returns=[word<bool>]
     v16 = zext i160 v15 to i256
     v17 = shl v16, 96
     v18 = or v17, 0x990227f10000000000000000
-    v19 = gas
     mstore 0, 0xc096a632 !metadata(memory=scratch)
+    v19 = gas
     v20 = zext i160 v13 to i256
     v21 = staticcall v19, v20, 28, 4, 0, 32
     jumpi v21, bb4, bb3

@@ -125,9 +125,9 @@ fn @cases(arg0: i256) -> i256 [selector=0xf09790dd, pure, abi_params=[uint256], 
 fn @clauses(arg0: i160) -> i1 [selector=0xc6e9de8c, pure, abi_params=[address], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
     coverage 25
-    v0 = gas
     mstore 0, 0xf09790dd !metadata(memory=scratch)
     mstore 32, 1 !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = staticcall v0, v1, 28, 36, 0, 32
     coverage 26

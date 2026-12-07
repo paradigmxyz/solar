@@ -5,10 +5,7 @@ use crate::mir::Immediate;
 
 impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     pub(super) fn lower_string_literal_word(&mut self, bytes: &[u8]) -> ValueId {
-        let len = bytes.len().min(32);
-        let mut padded = [0_u8; 32];
-        padded[..len].copy_from_slice(&bytes[..len]);
-        self.builder.imm(U256::from_be_bytes(padded))
+        self.builder.imm(string_literal_word(bytes))
     }
 
     /// Returns the bytes of a `string` or `bytes` value that the constant evaluator folds, such as
@@ -20,11 +17,13 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         }
     }
 
-    pub(super) fn lower_fixed_bytes_literal(
-        &mut self,
+    /// Returns the word of `expr` as a literal of the fixed-bytes type `ty`, such as `"abc"` for
+    /// `bytes3`, or `None` when it is no such literal.
+    pub(super) fn fixed_bytes_literal(
+        &self,
         ty: Ty<'gcx>,
         expr: &'gcx hir::Expr<'gcx>,
-    ) -> Option<ValueId> {
+    ) -> Option<U256> {
         let TyKind::Elementary(ElementaryType::FixedBytes(size)) = ty.peel_refs().kind else {
             return None;
         };
@@ -32,13 +31,20 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             return None;
         };
         match &lit.kind {
-            LitKind::Str(_, bytes, _) => Some(self.lower_string_literal_word(bytes.as_byte_str())),
+            LitKind::Str(_, bytes, _) => Some(string_literal_word(bytes.as_byte_str())),
             // value << (32 - N) * 8
-            LitKind::Number(value) => {
-                Some(self.builder.imm(*value << (usize::from(32 - size.bytes()) * 8)))
-            }
+            LitKind::Number(value) => Some(*value << (usize::from(32 - size.bytes()) * 8)),
             _ => None,
         }
+    }
+
+    /// Lowers `expr`, the literal whose fixed-bytes `word` [`Self::fixed_bytes_literal`] returned.
+    pub(super) fn lower_fixed_bytes_literal(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+        word: U256,
+    ) -> Word {
+        self.enter_expr(expr, |this| Word::from_clean(this.builder.imm(word)))
     }
 
     pub(super) fn lower_literal(&mut self, kind: LitKind<'_>, span: Span) -> Option<ValueId> {
@@ -63,9 +69,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             // value = lower_builtin(member)
             return self.lower_builtin_value(expr, builtin);
         }
-        if let Some(value) = self.lower_internal_function_value(expr) {
+        if let Some(function_id) = self.internal_function_reference(expr) {
             // value = internal_function_pointer(member)
-            return Some(value);
+            return Some(self.lower_internal_function_value(function_id));
         }
         if let Some(TyKind::Fn(function)) = self.cx.gcx.type_of_expr(expr.id).map(|ty| ty.kind)
             && function.is_external()
@@ -79,8 +85,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let selector = self.builder.imm(U256::from_be_slice(&selector));
             return Some(self.builder.or(address, selector));
         }
-        if let Some(access) = self.storage_access(expr) {
+        if let Some(place) = self.storage_place(expr) {
             // value = load_storage(member_slot)
+            let access = self.lower_storage_place(expr, place)?;
             return self.load_storage_access(expr, access);
         }
         // A declaration named `length` wins over the builtin member, the way
@@ -170,7 +177,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             return Some(self.builder.imm(len));
         }
         if receiver_ty.is_ref_at(DataLocation::Storage) {
-            if let Some(access) = self.storage_access(receiver) {
+            if let Some(place) = self.storage_place(receiver) {
+                let access = self.lower_storage_place(receiver, place)?;
                 return match receiver_ty.peel_refs().kind {
                     TyKind::DynArray(_) => {
                         // length = sload(slot)
@@ -334,6 +342,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             value => Some(self.builder.imm(value.as_word()?)),
         }
     }
+}
+
+/// The first 32 bytes of `bytes`, left-aligned and zero-padded.
+fn string_literal_word(bytes: &[u8]) -> U256 {
+    let len = bytes.len().min(32);
+    let mut padded = [0_u8; 32];
+    padded[..len].copy_from_slice(&bytes[..len]);
+    U256::from_be_bytes(padded)
 }
 
 /// Returns whether calling `callee` converts its argument to another type.

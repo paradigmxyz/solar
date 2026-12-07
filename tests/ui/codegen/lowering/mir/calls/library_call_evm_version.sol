@@ -66,9 +66,9 @@ contract C {
     // and the code check stay.
     // TANGERINE-LABEL: fn @one
     // TANGERINE: [[IN:v[0-9]+]] = extract_value slice<memory>, {{[^,]+}}, 0
+    // TANGERINE: extcodesize
     // TANGERINE: [[GAS:v[0-9]+]] = gas
     // TANGERINE-NOT: sub [[GAS]]
-    // TANGERINE: extcodesize
     // TANGERINE: delegatecall [[GAS]], {{.*}}, [[IN]], {{.*}}, [[IN]], 32
     // TANGERINE: {{(^|[^a-z_])}}mload
     // BYZANTIUM-LABEL: fn @one

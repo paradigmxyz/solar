@@ -344,7 +344,7 @@ fn compile(
     opts.libraries = Vec::with_capacity(libraries.len());
     for (source, libraries) in &libraries.0 {
         opts.libraries.extend(libraries.iter().map(|(name, &address)| LibraryAddress {
-            source: (!source.is_empty()).then(|| source.to_string()),
+            source: Some(source.to_string()),
             name: name.to_string(),
             address,
         }));

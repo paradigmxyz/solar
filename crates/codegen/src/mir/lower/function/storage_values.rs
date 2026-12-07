@@ -2,6 +2,63 @@
 
 use super::*;
 
+/// The storage an expression names, as [`FunctionLowerer::storage_place`] reads it before any of
+/// the expression is lowered.
+#[derive(Clone, Copy)]
+pub(super) enum StoragePlace<'gcx> {
+    /// A state variable or a bound storage reference.
+    Variable(VariableId),
+    Field {
+        receiver: &'gcx hir::Expr<'gcx>,
+        struct_id: hir::StructId,
+        field: usize,
+    },
+    MappingEntry {
+        receiver: &'gcx hir::Expr<'gcx>,
+        index: &'gcx hir::Expr<'gcx>,
+        key: Ty<'gcx>,
+        value: Ty<'gcx>,
+    },
+    ArrayElement {
+        receiver: &'gcx hir::Expr<'gcx>,
+        index: &'gcx hir::Expr<'gcx>,
+        element: Ty<'gcx>,
+        /// The length of a fixed-size array.
+        len: Option<U256>,
+    },
+    /// A byte of a storage `bytes` or `string`.
+    Byte {
+        receiver: &'gcx hir::Expr<'gcx>,
+        index: &'gcx hir::Expr<'gcx>,
+    },
+    /// The element `push()` appends to a storage array.
+    Push {
+        receiver: &'gcx hir::Expr<'gcx>,
+        element: Ty<'gcx>,
+    },
+    /// The byte `push()` appends to a storage `bytes`.
+    BytePush {
+        receiver: &'gcx hir::Expr<'gcx>,
+    },
+    /// An assignment that points the storage reference `id` at `rhs`.
+    Binding {
+        id: VariableId,
+        rhs: &'gcx hir::Expr<'gcx>,
+    },
+    /// An assignment that copies `rhs` to the storage aggregate `lhs`.
+    Assign {
+        lhs: &'gcx hir::Expr<'gcx>,
+        rhs: &'gcx hir::Expr<'gcx>,
+    },
+    Ternary {
+        condition: &'gcx hir::Expr<'gcx>,
+        then_expr: &'gcx hir::Expr<'gcx>,
+        else_expr: &'gcx hir::Expr<'gcx>,
+    },
+    /// A call that returns a storage reference.
+    Call,
+}
+
 fn build_storage_array_helper(
     function: &mut Function,
     element: crate::mir::ValueLayout,
@@ -237,70 +294,167 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         }
     }
 
-    /// Like [`Self::storage_access`], but reports an unsupported error when it fails.
+    /// Lowers `expr` as a storage reference, reporting an error when it names no storage.
     pub(super) fn require_storage_access(
         &mut self,
         expr: &'gcx hir::Expr<'gcx>,
     ) -> Option<StorageAccess> {
-        self.storage_access(expr)
-            .or_else(|| self.cx.report_unsupported(expr.span, "storage access"))
+        match self.storage_place(expr) {
+            Some(place) => self.lower_storage_place(expr, place),
+            None => self.cx.report_unsupported(expr.span, "storage access"),
+        }
     }
 
-    pub(super) fn storage_access(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<StorageAccess> {
+    /// Returns the storage `expr` names, or `None` when it names none. This reads only HIR,
+    /// types, and bindings, so a caller picks how to lower `expr` before it lowers any of it.
+    pub(super) fn storage_place(&self, expr: &'gcx hir::Expr<'gcx>) -> Option<StoragePlace<'gcx>> {
+        let gcx = self.cx.gcx;
+        let is_storage_ref = |expr: &hir::Expr<'_>| {
+            gcx.type_of_expr(expr.id).is_some_and(|ty| ty.is_ref_at(DataLocation::Storage))
+        };
         let expr = self.peel_storage_conversions(expr);
+        let variable = |id: VariableId| {
+            let stored = if gcx.hir.variable(id).is_state_variable() {
+                self.cx.storage.get(id).is_some()
+            } else {
+                self.storage_refs.contains_key(&id)
+            };
+            stored.then_some(StoragePlace::Variable(id))
+        };
         if matches!(expr.kind, ExprKind::Member(..))
-            && let Some(id) = self.cx.gcx.resolved_variable(expr)
-            && self.cx.gcx.hir.variable(id).is_state_variable()
+            && let Some(id) = gcx.resolved_variable(expr)
+            && gcx.hir.variable(id).is_state_variable()
         {
-            return self.variable_storage_access(id);
+            return variable(id);
         }
         match &expr.kind {
-            ExprKind::Ident(_) => {
-                let id = self.cx.gcx.resolved_variable(expr)?;
-                self.variable_storage_access(id)
-            }
+            ExprKind::Ident(_) => variable(gcx.resolved_variable(expr)?),
             ExprKind::Member(receiver, _) => {
-                let id = self.cx.gcx.resolved_variable(expr)?;
-                let variable = self.cx.gcx.hir.variable(id);
-                let hir::ItemId::Struct(struct_id) = variable.parent? else { return None };
-                let field = self
-                    .cx
-                    .gcx
-                    .hir
-                    .strukt(struct_id)
-                    .fields
-                    .iter()
-                    .position(|&field| field == id)?;
-                let base = self.storage_access(receiver)?;
+                let id = gcx.resolved_variable(expr)?;
+                let hir::ItemId::Struct(struct_id) = gcx.hir.variable(id).parent? else {
+                    return None;
+                };
+                let field =
+                    gcx.hir.strukt(struct_id).fields.iter().position(|&field| field == id)?;
+                self.storage_place(receiver)?;
+                Some(StoragePlace::Field { receiver, struct_id, field })
+            }
+            ExprKind::Index(receiver, Some(index)) => {
+                let ty = gcx.type_of_expr(receiver.id)?;
+                match ty.peel_refs().kind {
+                    TyKind::Elementary(ElementaryType::Bytes | ElementaryType::String)
+                        if ty.is_ref_at(DataLocation::Storage) =>
+                    {
+                        Some(StoragePlace::Byte { receiver, index })
+                    }
+                    TyKind::Mapping(key, value) => {
+                        self.storage_place(receiver)?;
+                        Some(StoragePlace::MappingEntry { receiver, index, key, value })
+                    }
+                    TyKind::Array(element, len) => {
+                        self.storage_place(receiver)?;
+                        Some(StoragePlace::ArrayElement {
+                            receiver,
+                            index,
+                            element,
+                            len: Some(len),
+                        })
+                    }
+                    TyKind::DynArray(element) => {
+                        self.storage_place(receiver)?;
+                        Some(StoragePlace::ArrayElement { receiver, index, element, len: None })
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Assign(lhs, None, rhs) if self.is_storage_reference_binding(lhs) => {
+                let id = gcx.resolved_variable(lhs)?;
+                self.storage_place(rhs)?;
+                Some(StoragePlace::Binding { id, rhs })
+            }
+            ExprKind::Assign(lhs, None, rhs) if is_storage_ref(expr) => {
+                if is_storage_ref(rhs) {
+                    self.storage_place(rhs)?;
+                }
+                self.storage_place(lhs)?;
+                Some(StoragePlace::Assign { lhs, rhs })
+            }
+            ExprKind::Ternary(condition, then_expr, else_expr) if is_storage_ref(expr) => {
+                self.storage_place(then_expr)?;
+                self.storage_place(else_expr)?;
+                Some(StoragePlace::Ternary { condition, then_expr, else_expr })
+            }
+            ExprKind::Call(callee, arguments)
+                if arguments.is_empty()
+                    && gcx.resolved_builtin(callee) == Some(Builtin::ArrayPush0) =>
+            {
+                let ExprKind::Member(receiver, _) = &callee.kind else { return None };
+                let ty = gcx.type_of_expr(receiver.id)?;
+                if !ty.is_ref_at(DataLocation::Storage) {
+                    return None;
+                }
+                match ty.peel_refs().kind {
+                    TyKind::DynArray(element) => Some(StoragePlace::Push { receiver, element }),
+                    TyKind::Elementary(ElementaryType::Bytes) => {
+                        Some(StoragePlace::BytePush { receiver })
+                    }
+                    _ => None,
+                }
+            }
+            // A call that returns a storage reference, directly or through a function pointer,
+            // yields its slot.
+            ExprKind::Call(callee, ..) if self.call_returns_storage_ref(callee) => {
+                Some(StoragePlace::Call)
+            }
+            _ => None,
+        }
+    }
+
+    /// Lowers `expr`, which names the storage `place` that [`Self::storage_place`] returned.
+    pub(super) fn lower_storage_place(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+        place: StoragePlace<'gcx>,
+    ) -> Option<StorageAccess> {
+        self.enter_expr(expr, |this| this.lower_storage_place_inner(expr, place))
+    }
+
+    fn lower_storage_place_inner(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+        place: StoragePlace<'gcx>,
+    ) -> Option<StorageAccess> {
+        let expr = self.peel_storage_conversions(expr);
+        match place {
+            StoragePlace::Variable(id) => self.variable_storage_access(id),
+            StoragePlace::Field { receiver, struct_id, field } => {
+                let base = self.require_storage_access(receiver)?;
                 let location = self.cx.storage.field_location(struct_id, field)?;
                 let slot = self.builder.add_offset(base.slot, location.slot);
                 Some(StorageAccess { slot, location, offset: None })
             }
-            ExprKind::Index(receiver, Some(index)) => {
-                let base = self.storage_access(receiver)?;
-                let ty = self.cx.gcx.type_of_expr(receiver.id)?.peel_refs();
-                if let TyKind::Mapping(key, value) = ty.kind {
-                    let index = self
-                        .lower_fixed_bytes_literal(key, index)
-                        .or_else(|| Some(self.lower_typed_expr(index, key)?.clean(self, key)))?;
-                    let slot = self.mapping_slot(index, key, base.slot);
-                    if let Some((size, encoding)) = self.cx.storage.packed_encoding(value) {
-                        let location = StorageLocation::exclusive_word(size, encoding);
-                        return Some(StorageAccess { slot, location, offset: None });
-                    }
-                    return Some(StorageAccess {
-                        slot,
-                        location: StorageLocation::word(U256::ZERO),
-                        offset: None,
-                    });
+            StoragePlace::MappingEntry { receiver, index, key, value } => {
+                let base = self.require_storage_access(receiver)?;
+                let index = self.lower_typed_expr(index, key)?.clean(self, key);
+                let slot = self.mapping_slot(index, key, base.slot);
+                if let Some((size, encoding)) = self.cx.storage.packed_encoding(value) {
+                    let location = StorageLocation::exclusive_word(size, encoding);
+                    return Some(StorageAccess { slot, location, offset: None });
                 }
+                Some(StorageAccess {
+                    slot,
+                    location: StorageLocation::word(U256::ZERO),
+                    offset: None,
+                })
+            }
+            StoragePlace::ArrayElement { receiver, index, element, len } => {
+                let base = self.require_storage_access(receiver)?;
                 // The index is checked as a raw word, like via-IR.
                 // bounds_check(index, length)
                 let index = self.lower_expr(index)?.raw_operand();
-                let (element, array_len, length) = match ty.kind {
-                    TyKind::Array(element, len) => (element, Some(len), self.builder.imm(len)),
-                    TyKind::DynArray(element) => (element, None, self.builder.sload(base.slot)),
-                    _ => return None,
+                let length = match len {
+                    Some(len) => self.builder.imm(len),
+                    None => self.builder.sload(base.slot),
                 };
                 if self.is_getter {
                     // if index >= length { revert(0, 0) }
@@ -310,54 +464,54 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                     // bounds_check(index, length)
                     self.builder.bounds_check(index, length);
                 }
-                self.storage_array_element_access(base.slot, index, element, array_len, expr.span)
+                self.storage_array_element_access(base.slot, index, element, len, expr.span)
             }
-            ExprKind::Assign(lhs, None, rhs) if self.is_storage_reference_binding(lhs) => {
-                let access = self.storage_access(rhs)?;
-                let id = self.cx.gcx.resolved_variable(lhs)?;
+            StoragePlace::Byte { receiver, index } => {
+                let base = self.require_storage_access(receiver)?;
+                // The index is the raw word, as in via-IR.
+                let index = self.lower_expr(index)?.raw_operand();
+                let index = self.builder.cast(index, MirType::I256);
+                Some(self.storage_bytes_byte_access(base.slot, index))
+            }
+            StoragePlace::Push { receiver, element } => {
+                let base = self.require_storage_access(receiver)?;
+                let (access, new_length) =
+                    self.storage_array_push_access(base, element, receiver.span)?;
+                self.builder.sstore(base.slot, new_length);
+                Some(access)
+            }
+            StoragePlace::BytePush { receiver } => {
+                let base = self.require_storage_access(receiver)?;
+                Some(self.grow_storage_bytes(base.slot))
+            }
+            StoragePlace::Binding { id, rhs } => {
+                let access = self.require_storage_access(rhs)?;
                 self.storage_refs.insert(id, access);
                 Some(access)
             }
-            ExprKind::Assign(lhs, None, rhs)
-                if self.cx.gcx.type_of_expr(expr.id)?.is_ref_at(DataLocation::Storage) =>
-            {
+            StoragePlace::Assign { lhs, rhs } => {
                 let lhs_ty = self.type_of_expr_or_variable(lhs)?;
                 let rhs_ty = self.cx.gcx.type_of_expr(rhs.id)?;
                 let memory_ty = rhs_ty.with_loc_if_ref(self.cx.gcx, DataLocation::Memory);
                 let (access, value) = if rhs_ty.is_ref_at(DataLocation::Storage) {
-                    let source = self.storage_access(rhs)?;
-                    let access = self.storage_access(lhs)?;
+                    let source = self.require_storage_access(rhs)?;
+                    let access = self.require_storage_access(lhs)?;
                     // The destination expression may mutate the source's storage.
                     let value = self.load_storage_object(memory_ty, source.slot, rhs.span)?;
                     (access, value)
                 } else {
                     let value = self.lower_typed_expr(rhs, memory_ty)?.clean(self, memory_ty);
-                    (self.storage_access(lhs)?, value)
+                    (self.require_storage_access(lhs)?, value)
                 };
                 let value = self.materialize_memory_argument(memory_ty, value, rhs.span)?;
                 let value = self.coerce_value(value, rhs_ty, lhs_ty);
                 self.store_storage_value_with_source(lhs_ty, rhs_ty, access, value, expr.span)?;
                 Some(access)
             }
-            ExprKind::Ternary(condition, then_expr, else_expr)
-                if self.cx.gcx.type_of_expr(expr.id)?.is_ref_at(DataLocation::Storage) =>
-            {
+            StoragePlace::Ternary { condition, then_expr, else_expr } => {
                 self.storage_access_ternary(condition, then_expr, else_expr)
             }
-            ExprKind::Call(callee, arguments)
-                if arguments.is_empty()
-                    && self.cx.gcx.resolved_builtin(callee) == Some(Builtin::ArrayPush0) =>
-            {
-                let ExprKind::Member(receiver, _) = &callee.kind else { return None };
-                let (base, element) = self.storage_array_base(receiver)?;
-                let (access, new_length) =
-                    self.storage_array_push_access(base, element, receiver.span)?;
-                self.builder.sstore(base.slot, new_length);
-                Some(access)
-            }
-            // A call that returns a storage reference, directly or through a function pointer,
-            // yields its slot.
-            ExprKind::Call(callee, ..) if self.call_returns_storage_ref(callee) => {
+            StoragePlace::Call => {
                 let slot = self.operand(expr)?.id();
                 Some(StorageAccess {
                     slot,
@@ -365,7 +519,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                     offset: None,
                 })
             }
-            _ => None,
         }
     }
 
@@ -396,11 +549,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             true,
             |this| {
                 this.coverage(Site::Arm(Site::expr(then_expr)));
-                this.storage_access(then_expr)
+                this.require_storage_access(then_expr)
             },
             |this| {
                 this.coverage(Site::Arm(Site::expr(else_expr)));
-                this.storage_access(else_expr)
+                this.require_storage_access(else_expr)
             },
         )?;
         let mut incoming = Vec::with_capacity(2);

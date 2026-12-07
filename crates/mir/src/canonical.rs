@@ -72,9 +72,10 @@ impl Function {
     /// Replaces an instruction with an equivalent one, in canonical operand order, preserving its
     /// result and provenance.
     ///
-    /// Memory regions, storage aliases, and effect overrides describe the old operation and are
-    /// dropped. ABI validation dependencies and allocation obligations survive an equivalent
-    /// rewrite. The caller must prove equivalence and preserve the result representation.
+    /// Memory regions, storage aliases, effect overrides, and the other facts proved from the
+    /// operands describe the old operation and are dropped. ABI validation dependencies and
+    /// allocation obligations survive an equivalent rewrite. The caller must prove equivalence and
+    /// preserve the result representation.
     pub fn replace_inst_kind(&mut self, inst: InstId, kind: InstKind) {
         let kind = self.canonical_kind(kind);
         self.inst_mut(inst).replace_kind(kind);

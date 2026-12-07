@@ -135,9 +135,7 @@ fn metadata_json(metadata: &Metadata<'_, '_, '_>, contract_id: ContractId) -> St
     let mut libraries = Map::new();
     for (source, source_libraries) in &metadata.settings.libraries.0 {
         for (name, address) in source_libraries {
-            let name =
-                if source.is_empty() { name.to_string() } else { format!("{source}:{name}") };
-            libraries.insert(name, json!(format!("{address:#x}")));
+            libraries.insert(format!("{source}:{name}"), json!(format!("{address:#x}")));
         }
     }
     let mut remappings = opts.import_remappings.iter().map(ToString::to_string).collect::<Vec<_>>();

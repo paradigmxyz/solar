@@ -193,8 +193,7 @@ Add a project (git submodules only for dependencies) when bugs show only at
 whole-project scale: dispatch and ABI breadth, deep inheritance,
 assembly-heavy libraries, EIP-170 pressure. Reduce what you can to minimal
 in-repo `tests/foundry/` projects or `run-call` UI tests, and land a reduced
-regression test with every fix this suite surfaces. Skip entries need a reason;
-sustained divergences move to [SOLC_DIVERGENCE.md](../../docs/SOLC_DIVERGENCE.md).
+regression test with every fix this suite surfaces. Skip entries need a reason.
 
 Solmate needs Forge v0.3.0 on `PATH`: newer versions reject its `testFail*`
 cases before running them. The other projects use a current Forge; OpenZeppelin

@@ -74,7 +74,6 @@ fn @viaCall() {
     v34 = calldataload 36
     v33 = calldataload 4
     v14 = calldataload 68
-    v0 = gas
     v28 = heap_floor !metadata(alloc_ptr)
     v25 = add v28, 32
     mstore v25, 0xa9059cbb00000000000000000000000000000000000000000000000000000000
@@ -82,7 +81,8 @@ fn @viaCall() {
     mstore v27, v34
     v23 = add v27, 32
     mstore v23, v14
-    v7 = call v0, v33, 0, v25, 68, 0, 0
+    v5 = gas
+    v7 = call v5, v33, 0, v25, 68, 0, 0
     v18 = zext i1 v7 to i256
     mstore 0, v18 !metadata(memory=scratch)
     returndata 0, 32

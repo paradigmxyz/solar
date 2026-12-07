@@ -33,7 +33,7 @@ env:
   # Slang prerelease (NomicFoundation/solx release d95c1150).
   SLANG_RELEASE: d95c1150
   SLANG_ASSET: slang-linux-amd64-gnu-2026-10-29
-  OKSOLC_REVISION: 4c94a99257342477ef58cc6fd418cc964c70d3c5
+  OKSOLC_REVISION: 0aa53b84a707ae95946d84b5a3a2f469b1ef8f11
 
 jobs:
   codegen-runtime:
@@ -111,7 +111,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/oksolc/zig-out/bin/oksolc
-          key: oksolc-cli-v2-${{ runner.os }}-${{ runner.arch }}-zig-0.17.0-ReleaseFast-baseline-${{ env.OKSOLC_REVISION }}
+          key: oksolc-cli-v2-${{ runner.os }}-${{ runner.arch }}-zig-0.17.1-ReleaseFast-baseline-${{ env.OKSOLC_REVISION }}
 
       - name: Checkout oksolc (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.oksolc-cache.outputs.cache-hit != 'true'
@@ -127,7 +127,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.oksolc-cache.outputs.cache-hit != 'true'
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Build oksolc (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.oksolc-cache.outputs.cache-hit != 'true'

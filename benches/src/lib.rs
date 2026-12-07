@@ -575,7 +575,7 @@ impl Compiler for Slang {
         let version = semver::Version::new(0, 8, 22);
         let parser = slang_solidity::parser::Parser::create(version).unwrap();
         let rule = slang_solidity::cst::NonterminalKind::SourceUnit;
-        let output = parser.parse(rule, content);
+        let output = parser.parse_nonterminal(rule, content);
 
         let errors = output.errors();
         if !errors.is_empty() {
