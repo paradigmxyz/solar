@@ -308,6 +308,29 @@ impl<'m> Machine<'m> {
         &self,
         input: crate::replay::Input,
         fuel: u64,
+        selected: Option<BlockId>,
+        region: bool,
+    ) -> Result<crate::replay::Execution, String> {
+        let compact = self.replay_on(&input, fuel, Layout::COMPACT, selected, region)?;
+        let moved = self.replay_on(&input, fuel, Layout::MOVED, selected, region)?;
+        if compact != moved {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(
+                    "a result that depends on the code layout".into(),
+                ),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
+        Ok(compact)
+    }
+
+    fn replay_on(
+        &self,
+        input: &crate::replay::Input,
+        fuel: u64,
         layout: Layout,
         selected: Option<BlockId>,
         region: bool,
@@ -324,7 +347,7 @@ impl<'m> Machine<'m> {
             image: CodeImage::new(self.module, layout),
             host: &mut host,
             calldata: &[],
-            stack: input.stack.into_iter().rev().collect(),
+            stack: input.stack.iter().copied().rev().collect(),
             code_sizes: DenseBitSet::new_empty(MAX_STACK_DEPTH),
             memory: Memory(memory),
             effects: Effects::default(),
@@ -337,6 +360,8 @@ impl<'m> Machine<'m> {
                 let mut block = entry;
                 loop {
                     block = run.block(block)?;
+                    // The input starts after the entry JUMPDEST; every later block pays one.
+                    run.charge(U256::ONE)?;
                 }
             }
             for inst in &body.instructions {
@@ -753,7 +778,7 @@ impl<'m> Run<'_, 'm> {
                 op::RETURN | op::REVERT | op::KECCAK256 => {
                     self.stack.get(self.stack.len().saturating_sub(2)).copied().unwrap_or_default()
                 }
-                op::MCOPY => {
+                op::MCOPY | op::CODECOPY | op::CALLDATACOPY | op::RETURNDATACOPY => {
                     self.stack.get(self.stack.len().saturating_sub(3)).copied().unwrap_or_default()
                 }
                 _ => U256::ZERO,
