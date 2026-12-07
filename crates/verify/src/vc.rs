@@ -4721,8 +4721,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => self.member(e, base, m.as_str()),
             ExprKind::Index(base, IndexKind::Range(lo, hi)) => {
-                // A calldata/bytes slice: its contents are not tracked; it reverts unless
-                // start <= end <= length.
+                // A calldata/bytes slice reverts unless start <= end <= length. A spec only names
+                // the value: it assumes nothing about the bounds, and the slice is unspecified
+                // where they do not hold.
                 let b = self.eval(base)?;
                 let len = match (&b.len, &b.ty) {
                     (Some(l), _) => l.clone(),
@@ -4738,9 +4739,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     None => len.clone(),
                 };
                 let ok = format!("(and (<= 0 {lo}) (<= {lo} {hi}) (<= {hi} {len}))");
-                self.reverts_if(&format!("(not {ok})"));
-                self.assume(&ok);
-                let t = self.decl("slice", &Ty::Opaque);
+                if !self.spec {
+                    self.reverts_if(&format!("(not {ok})"));
+                    self.assume(&ok);
+                }
+                let t = if b.ty == Ty::Opaque {
+                    self.bytes_slice(&b.t, &lo, &hi, &ok)
+                } else {
+                    // a slice of an array of another element type: its contents are not tracked
+                    self.decl("slice", &Ty::Opaque)
+                };
                 Ok(Self::val(Ty::Opaque, t))
             }
             ExprKind::Call(callee, args) => {
@@ -6548,6 +6556,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             (Ty::Bytes(n), Ty::Bytes(m) | Ty::Uint(m)) if n < m => {
                 Self::val(ty.clone(), format!("(div {} {})", v.t, num(&pow2((m - n) as u32))))
+            }
+            // `bytesN(b)` of dynamic bytes keeps their first N bytes, and pads bytes shorter than
+            // that with zeros on the right: the leading N bytes of their first word. It is not
+            // the bytes themselves, which two values that agree on a prefix would then share.
+            // (A literal keeps the constant that stands for it at every type.)
+            (Ty::Bytes(n), Ty::Opaque) if !v.t.starts_with("|str.0x") => {
+                let w = self.bytes_word(&v.t, "0");
+                let t = match 256 - *n as u32 {
+                    0 => w,
+                    pad => format!("(div {w} {})", num(&pow2(pad))),
+                };
+                Self::val(ty, t)
             }
             (Ty::Bytes(_), _) | (_, Ty::Bytes(_)) => Self::val(ty, v.t),
             (Ty::Uint(n), Ty::Uint(m)) if n >= m => Self::val(ty, v.t),
@@ -8504,6 +8524,74 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&l).unwrap()));
         }
         l
+    }
+
+    /// The 32 bytes of untracked bytes `b` from byte `off` on, as a `bytes32`, the bytes past
+    /// the end of `b` read as zero: what `calldataload` reads of calldata, and what a conversion
+    /// to `bytesN` keeps the leading bytes of. A function of the bytes and the offset, so two
+    /// evaluations (in code and in a spec) agree, and nothing else is known of it.
+    fn bytes_word(&mut self, b: &str, off: &str) -> String {
+        self.declare_fun("sv_bword", 2, "Int");
+        self.ret_bound("sv_bword", &Ty::Bytes(256));
+        let w = format!("(sv_bword {b} {off})");
+        if self.bound.is_empty() && self.declared_funs.insert(format!("{w}/range")) {
+            self.smt.send(&format!("(assert {})\n", Ty::Bytes(256).range(&w).unwrap()));
+        }
+        self.link_msg_sig();
+        w
+    }
+
+    /// `msg.sig` is the first four bytes of the calldata: the EVM has no selector of its own,
+    /// and Solidity reads `msg.sig` as `calldataload(0) >> 224`, which pads calldata shorter than
+    /// four bytes with zeros on the right exactly as `bytes4(msg.data)` does. So the equation
+    /// holds in every call, whatever its entry point (a function, `fallback`, `receive`) and
+    /// however short its calldata. Stated once per function, when a word of some bytes is first
+    /// read, about the calldata of the call being verified: the specs of an interface function
+    /// are evaluated without one, since the callee's calldata is another.
+    fn link_msg_sig(&mut self) {
+        let (Some(sig), Some(data)) = (self.env.get("msg.sig"), self.env.get("msg.data")) else {
+            return;
+        };
+        let fact =
+            format!("(assert (= {} (div (sv_bword {} 0) {})))\n", sig.t, data.t, num(&pow2(224)));
+        if self.declared_funs.insert("msg.sig/calldata".into()) {
+            self.smt.send(&fact);
+        }
+    }
+
+    /// The slice `b[lo:hi]` of untracked bytes: a function of the bytes and the bounds, so the
+    /// same slice is the same value wherever it is evaluated, in code and in specs. `ok` says
+    /// that the bounds are those of a slice (`0 <= lo <= hi <= b.length`), and what is known of
+    /// the slice is known only there, since a spec may name a slice whose bounds do not hold:
+    ///
+    /// - it has `hi - lo` bytes;
+    /// - its first word is that of `b` at `lo` (its byte `i` is byte `lo + i` of `b`): all of it
+    ///   when the slice has 32 bytes or more, and its leading `hi - lo` bytes followed by zeros
+    ///   (the padding past the slice's end) when the slice is shorter. The shorter case is stated
+    ///   for a length that is a numeral only, which keeps the divisor a constant;
+    /// - the slice of all of `b` is `b`.
+    fn bytes_slice(&mut self, b: &str, lo: &str, hi: &str, ok: &str) -> String {
+        self.declare_fun("sv_bslice", 3, "Int");
+        let s = format!("(sv_bslice {b} {lo} {hi})");
+        // inside a quantifier the bounds may name its variables: the slice is only a function
+        if !self.bound.is_empty() || !self.declared_funs.insert(format!("{s}/facts")) {
+            return s;
+        }
+        let (len, blen) = (self.opaque_len(&s), self.opaque_len(b));
+        let (w, wb) = (self.bytes_word(&s, "0"), self.bytes_word(b, lo));
+        let mut facts = format!(
+            "(assert (=> {ok} (= {len} (- {hi} {lo}))))\n\
+             (assert (=> (and {ok} (<= 32 (- {hi} {lo}))) (= {w} {wb})))\n\
+             (assert (=> (and (= {lo} 0) (= {hi} {blen})) (= {s} {b})))\n"
+        );
+        if let (Ok(lo), Ok(hi)) = (lo.parse::<u64>(), hi.parse::<u64>())
+            && let Some(k) = hi.checked_sub(lo).filter(|k| *k < 32)
+        {
+            let pad = num(&pow2(8 * (32 - k as u32)));
+            facts.push_str(&format!("(assert (=> {ok} (= {w} (* (div {wb} {pad}) {pad}))))\n"));
+        }
+        self.smt.send(&facts);
+        s
     }
 
     /// A memory allocation of n items of size bytes panics when the free memory pointer would

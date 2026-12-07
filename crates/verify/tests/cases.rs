@@ -1058,6 +1058,11 @@ fn call_stable() {
 }
 
 #[test]
+fn calldata_slices() {
+    check("tests/cases/calldata_slices.sol")
+}
+
+#[test]
 fn ground() {
     check("tests/cases/ground.sol")
 }

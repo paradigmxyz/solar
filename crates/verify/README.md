@@ -113,7 +113,17 @@ is an error.
 
 A `bytesN` value is the number its bytes spell, first byte most significant (`bytes2(0x1234)` is
 0x1234). Converting between widths keeps the bytes in place, as Solidity does: `bytes32(b1)` pads
-with zero bytes on the right and `bytes1(b32)` keeps the first byte.
+with zero bytes on the right and `bytes1(b32)` keeps the first byte. `bytesN(b)` of `bytes` keeps
+the first N bytes of `b`, padded with zero bytes on the right when `b` is shorter.
+
+A slice `b[i:j]` of `bytes` is a function of `b` and its bounds, so the same slice is the same
+value in code and in specs. It has `j - i` bytes, `b[0:b.length]` is `b`, and of its contents only
+its first 32 bytes are known, those of `b` from `i` on (for a slice shorter than 32 bytes, when
+`i` and `j` are constants). `msg.sig` is `bytes4(msg.data)`: the selector an access manager reads
+as `bytes4(data[0:4])` of `_msgData()` is `msg.sig` in a spec, as in
+`@custom:ensures old(authority.canCall(msg.sender, address(this), msg.sig))`. In code a slice out
+of bounds reverts; a spec that names one assumes nothing about its bounds, and nothing is known
+of such a slice.
 
 Spec expressions are Solidity expressions over **mathematical integers** (no overflow in specs),
 plus:
@@ -351,7 +361,8 @@ on the Lean side yet.
   from code that runs it).
 - Calldata is fixed for the whole call: assembly's `calldataload` at one offset reads the same word
   everywhere in the function being verified and the functions it inlines. Solidity's calldata
-  parameters are modelled as values and are not tied to these words.
+  parameters and `msg.data` are modelled as values and are not tied to these words; `msg.sig` is
+  tied to `msg.data`, as its first four bytes.
 - `keccak256` is injective and its results lie in `[2^128, 2^256)`, so they never collide with
   small constant slots.
 - Raw storage slots that assembly reaches never equal the hashed slots of a declared mapping or
