@@ -221,4 +221,24 @@ bb1:
         let execution = run_region(text, "bb0", input, options()).unwrap();
         assert_eq!(execution.outcome, Outcome::Halt(Halt::OutOfGas));
     }
+
+    #[test]
+    fn encoded_push_uses_its_layout_value() {
+        let text = "@module test
+bb0:
+  push bb0
+  pop
+  stop
+";
+        let input = Input { gas: Some(U256::from(4)), ..Input::default() };
+        let execution = run_window(text, None, input, options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "a result that depends on the code layout"
+            ),
+            "{execution:?}"
+        );
+    }
 }

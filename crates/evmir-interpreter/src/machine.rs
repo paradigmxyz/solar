@@ -260,18 +260,29 @@ pub(crate) struct Machine<'m> {
     /// The blocks whose addresses the program pushes, which are the only ones a dynamic jump can
     /// reach.
     pushed: DenseBitSet<BlockId>,
+    /// The blocks that assembly gives a label and therefore a `JUMPDEST`.
+    labeled: DenseBitSet<BlockId>,
 }
 
 impl<'m> Machine<'m> {
     /// Creates a machine for `module` targeting `evm_version`.
     pub(crate) fn new(module: &'m Module, evm_version: EvmVersion) -> Self {
         let mut pushed = DenseBitSet::new_empty(module.blocks.len());
-        for inst in module.blocks.iter().flat_map(|block| &block.instructions) {
-            if let Some(block) = inst.pushed_block() {
-                pushed.insert(block);
+        let mut labeled = DenseBitSet::new_empty(module.blocks.len());
+        for (block_id, block) in module.blocks.iter_enumerated() {
+            for inst in &block.instructions {
+                if let Some(target) = inst.pushed_block() {
+                    pushed.insert(target);
+                    labeled.insert(target);
+                }
+            }
+            if let Some(terminator) = &block.terminator {
+                terminator.kind.visit_label_targets(module.next_block(block_id), |target| {
+                    labeled.insert(target);
+                });
             }
         }
-        Self { module, evm_version, pushed }
+        Self { module, evm_version, pushed, labeled }
     }
 
     /// Runs a transaction with `calldata` on `layout`, asking `host` for its context, within
@@ -360,8 +371,11 @@ impl<'m> Machine<'m> {
                 let mut block = entry;
                 loop {
                     block = run.block(block)?;
-                    // The input starts after the entry JUMPDEST; every later block pays one.
-                    run.charge(U256::ONE)?;
+                    // The input starts after the entry JUMPDEST. Later blocks pay one only when
+                    // assembly gives them a label instead of falling into them.
+                    if self.labeled.contains(block) {
+                        run.charge(U256::ONE)?;
+                    }
                 }
             }
             for inst in &body.instructions {
@@ -623,10 +637,9 @@ impl<'m> Run<'_, 'm> {
             return Ok(None);
         }
         if inst.is_encoded_push() {
+            let value = self.pushed(inst)?;
             if self.gas.is_some() {
-                let opcode = if inst.concrete_immediate() == Some(U256::ZERO)
-                    && self.machine.evm_version.has_push0()
-                {
+                let opcode = if value.is_zero() && self.machine.evm_version.has_push0() {
                     op::PUSH0
                 } else {
                     op::PUSH1
@@ -635,8 +648,7 @@ impl<'m> Run<'_, 'm> {
                     op::definition(opcode).unwrap().gas.gas(self.machine.evm_version),
                 ))?;
             }
-            let value = self.pushed(inst);
-            self.push(value?)?;
+            self.push(value)?;
             return Ok(None);
         }
         self.opcode(inst.opcode)
