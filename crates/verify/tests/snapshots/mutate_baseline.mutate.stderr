@@ -1,0 +1,82 @@
+error: baseline does not verify: 3 mutants of MutateBaseline.bad_counterexample skipped
+   ╭▸ tests/cases/mutate_baseline.sol:17:14
+   │
+17 │     function bad_counterexample(uint256 a) public pure returns (uint256) {
+   │              ━━━━━━━━━━━━━━━━━━
+   │
+   ├ note: postcondition not satisfied: result == a + 2
+   ╰ help: a mutant counts only against a baseline that verifies: `solar-verify --only MutateBaseline.bad_counterexample` shows why this one does not
+
+error: baseline does not verify: 3 mutants of MutateBaseline.bad_unsupported skipped
+   ╭▸ tests/cases/mutate_baseline.sol:25:14
+   │
+25 │     function bad_unsupported(uint256 a) public pure returns (uint256) {
+   │              ━━━━━━━━━━━━━━━
+   │
+   ├ note: unsupported: unknown function `_derivedStorage`
+   ╰ help: a mutant counts only against a baseline that verifies: `solar-verify --only MutateBaseline.bad_unsupported` shows why this one does not
+
+error: baseline does not verify: 3 mutants of MutateBaseline._scaled skipped
+   ╭▸ tests/cases/mutate_baseline.sol:30:14
+   │
+30 │     function _scaled(uint256 a) internal pure returns (uint256) {
+   │              ━━━━━━━
+   │
+   ├ note: in MutateBaseline.bad_scales: postcondition not satisfied: result == a * 3
+   ╰ help: a mutant counts only against a baseline that verifies: `solar-verify --only MutateBaseline.bad_scales` shows why this one does not
+
+warning: mutant survives: `3` -> `2`
+   ╭▸ tests/cases/mutate_baseline.sol:43:20
+   │
+43 │         return a + 3;
+   │                    ━
+   │
+   ├ note: in MutateBaseline._shifted; verified by MutateBaseline.ok_shifts
+   ├ note: not checked in MutateBaseline.bad_shifts: baseline does not verify
+   ╰ help: strengthen a spec so that it tells the mutant apart
+
+warning: mutant survives: `3` -> `4`
+   ╭▸ tests/cases/mutate_baseline.sol:43:20
+   │
+43 │         return a + 3;
+   │                    ━
+   │
+   ├ note: in MutateBaseline._shifted; verified by MutateBaseline.ok_shifts
+   ├ note: not checked in MutateBaseline.bad_shifts: baseline does not verify
+   ╰ help: strengthen a spec so that it tells the mutant apart
+
+warning: mutant survives: `assert(a <= 100);` -> ``
+   ╭▸ tests/cases/mutate_baseline.sol:60:9
+   │
+60 │         assert(a <= 100);
+   │         ━━━━━━━━━━━━━━━━━
+   │
+   ├ note: in MutateBaseline._bounded; verified by MutateBaseline.ok_inlines
+   ╰ help: strengthen a spec so that it tells the mutant apart
+
+warning: mutant survives: `100` -> `101`
+   ╭▸ tests/cases/mutate_baseline.sol:60:21
+   │
+60 │         assert(a <= 100);
+   │                     ━━━
+   │
+   ├ note: in MutateBaseline._bounded; verified by MutateBaseline.ok_inlines
+   ╰ help: strengthen a spec so that it tells the mutant apart
+
+error: baseline does not verify: 3 mutants of MutateBaseline.bad_overloaded skipped
+   ╭▸ tests/cases/mutate_baseline.sol:71:14
+   │
+71 │     function bad_overloaded(uint256 a) public pure returns (uint256) {
+   │              ━━━━━━━━━━━━━━
+   │
+   ├ note: postcondition not satisfied: result == a + b + 1 (in one of its 2 overloads, verified together)
+   ╰ help: a mutant counts only against a baseline that verifies: `solar-verify --only MutateBaseline.bad_overloaded` shows why this one does not
+
+error: baseline does not verify: 1 mutant of MutateBaseline.bad_overloaded skipped
+   ╭▸ tests/cases/mutate_baseline.sol:77:14
+   │
+77 │     function bad_overloaded(uint256 a, uint256 b) public pure returns (uint256) {
+   │              ━━━━━━━━━━━━━━
+   │
+   ├ note: postcondition not satisfied: result == a + b + 1 (in one of its 2 overloads, verified together)
+   ╰ help: a mutant counts only against a baseline that verifies: `solar-verify --only MutateBaseline.bad_overloaded` shows why this one does not

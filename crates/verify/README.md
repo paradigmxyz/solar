@@ -434,9 +434,9 @@ holds may fail on inputs no sample drew.
 ## Spec mutation testing
 
 `solar-verify mutate FILE.sol` measures how much a file's specs pin down. It mutates the bodies of
-functions that verify and that some spec reaches, re-verifies each mutant in the mutated function
-and every function that can reach it, and reports each surviving mutant as a warning at the
-mutated code. Only a failure with a counterexample kills a mutant.
+functions that some spec reaches, re-verifies each mutant in the mutated function and every
+function that can reach it, and reports each surviving mutant as a warning at the mutated code.
+Only a failure with a counterexample kills a mutant.
 
 The operators replace relational (ROR), arithmetic (AOR) and logical (LCR) operators, booleans
 (BOOL) and decimal constants (CRP), and delete expression statements (SDL) and `if` guards that
@@ -451,10 +451,31 @@ survived   Counter.max ROR line 34: `>=` -> `>`
 mutation results:: 7 killed, 1 survived, 0 equivalent, 0 undecided, 0 stillborn; score 7/8 = 88%
 ```
 
+A mutant counts only against a baseline that verifies: the unmodified file is verified first, and
+a mutant is re-verified in the functions that verify there. A function whose own baseline does not
+verify (a counterexample, an unsupported construct, a solver unknown), or which has no spec of its
+own and no function reaching it that verifies, has its mutants skipped: one `skipped` line and one
+error at the function give the verifier's reason, the summary counts them apart from the score,
+and the exit status is 1. The other functions of the file are mutated as usual.
+
+```text
+$ solar-verify mutate --no-tce tests/cases/mutate_baseline.sol
+killed     MutateBaseline.ok_verifies AOR line 10: `+` -> `-` (by MutateBaseline.ok_verifies)
+...
+skipped    MutateBaseline.bad_unsupported: 3 mutants, baseline does not verify: unsupported: unknown function `_derivedStorage`
+...
+mutation results:: 6 killed, 4 survived, 0 equivalent, 0 undecided, 0 stillborn; score 6/10 = 60%; 13 mutants in 5 functions skipped: baseline does not verify
+```
+
+A spec that names what only a derived contract declares does not verify on its abstract base, so
+the base's functions are skipped when its file is mutated on its own. Overloads are verified under
+one name, so one that does not verify leaves the others without a baseline too.
+
 Flags:
 
 - `--list`: print the mutants of every function a spec reaches, without running the verifier.
-- `--json`: also print one JSON row per mutant.
+  A run draws the same mutants, and runs or skips each.
+- `--json`: also print one JSON row per mutant; a skipped one has a `reason`.
 - `--ops ROR,AOR,...`: the operators to use (default all).
 - `--per-fn N`: at most N mutants per function (default 12), drawn round-robin over its operators
   in a `--seed`ed order.

@@ -7,6 +7,12 @@
 //! and reports the mutants that survive. Only a failure with a counterexample kills a mutant; a
 //! solver unknown leaves it undecided.
 //!
+//! The mutants are drawn from the source alone, so `--list` and a run draw the same ones. A run
+//! then verifies the unmodified file, and a mutant counts only against a baseline that verifies:
+//! a function whose own baseline does not (or, for one verified only inside its callers, none of
+//! theirs) keeps its mutants out of every count and is reported as skipped, with the verifier's
+//! reason, and the run then exits with status 1.
+//!
 //! Mutation sites come from the AST, and a mutant replaces the source text of one span:
 //! relational (ROR), arithmetic (AOR) and logical (LCR) operator replacement, boolean (BOOL) and
 //! decimal constant (CRP) replacement, deletion of expression statements (SDL), and deletion of
@@ -178,12 +184,17 @@ fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
 struct Func {
     /// `Contract.name`, as the verifier names it.
     name: String,
+    /// Its name, or its header when it has none.
+    span: Span,
     /// Internal, private or a modifier: callers may pin what its spec leaves open.
     internal: bool,
     /// Byte offset just after the `{` that opens the body.
     body_start: usize,
     /// Some spec speaks about it directly.
     has_spec: bool,
+    /// Internal and without a contract of its own: when it is called, the verifier checks it
+    /// only inlined into its callers, and has no verdict on it alone.
+    inlinable: bool,
     /// Names it calls or uses as modifiers.
     callees: FxHashSet<String>,
     is_modifier: bool,
@@ -210,8 +221,12 @@ struct Mutant {
     line: usize,
     orig: String,
     rep: String,
-    /// Functions to verify, the mutated one first when it is a target itself.
+    /// Functions to verify, the mutated one first when it is a target itself: as drawn, every
+    /// function with a spec that can reach the mutated one; in a run, those whose baseline
+    /// verifies (see `Baseline::scope`).
     affected: Vec<String>,
+    /// Every function that can reach the mutated one, with a spec or not.
+    reach: Vec<String>,
 }
 
 /// What became of one mutant.
@@ -219,6 +234,138 @@ struct Outcome {
     result: &'static str,
     by: Option<String>,
     tce: Option<&'static str>,
+}
+
+/// One function's row of a `--json` run.
+struct Row {
+    name: String,
+    status: String,
+    /// Why it does not verify, `LINE:text` each.
+    msgs: Vec<String>,
+}
+
+/// The verifier's verdicts on the unmodified file.
+struct Baseline {
+    /// The rows of each name. Overloads share one, as they share `--only`.
+    rows: FxHashMap<String, Vec<Row>>,
+    /// What the verifier said instead, when it has no rows.
+    error: Option<String>,
+}
+
+/// Why the mutants of a function are not run: no baseline to measure them against.
+#[derive(Debug)]
+struct Skip {
+    /// The function whose baseline does not verify: the mutated one or one that reaches it.
+    /// `None` when the verifier has no verdict on any of them.
+    at: Option<String>,
+    why: String,
+}
+
+/// What a run does with the mutants of one function.
+struct Scope {
+    /// The functions to verify each mutant in, or why there are none.
+    targets: Result<Vec<String>, Skip>,
+    /// Functions that reach it and have a spec, but whose baseline does not verify.
+    unverified: Vec<String>,
+}
+
+impl Baseline {
+    /// Verifies the unmodified file.
+    fn run(o: &Opts, exe: &Path) -> Self {
+        let mut cmd = Command::new(exe);
+        cmd.args(["--json", "--jobs", &o.jobs.to_string(), "--timeout", &o.timeout.to_string()]);
+        if o.strict {
+            cmd.arg("--strict");
+        }
+        cmd.args(o.imports.args());
+        let out = cmd.arg(&o.file).output().expect("run solar-verify");
+        let mut baseline = Self::of(json_rows(&out.stdout));
+        // No verdict at all: the file has errors that keep every function from being verified
+        // (ghost code that is not erasable), or the verifier died. `--jobs` prints the
+        // diagnostics of its children on stdout.
+        if baseline.rows.is_empty() {
+            let (stderr, stdout) =
+                (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+            baseline.error = Some(
+                match stderr.lines().chain(stdout.lines()).find_map(|l| l.strip_prefix("error: ")) {
+                    Some(e) => e.to_string(),
+                    None => format!("the verifier gave no result ({})", out.status),
+                },
+            );
+        }
+        baseline
+    }
+
+    fn of(verdicts: Vec<Row>) -> Self {
+        let mut rows: FxHashMap<String, Vec<Row>> = FxHashMap::default();
+        for row in verdicts {
+            rows.entry(row.name.clone()).or_default().push(row);
+        }
+        Self { rows, error: None }
+    }
+
+    /// Whether every function called `name` verifies. One overload that does not would fail in
+    /// every mutant too, since `--only` selects by name, and so "kill" them all.
+    fn verified(&self, name: &str) -> bool {
+        self.rows.get(name).is_some_and(|rows| rows.iter().all(|r| r.status == "verified"))
+    }
+
+    /// Why `name` does not verify; `None` when it does, or when the verifier has no verdict on
+    /// it (it is verified only inlined into its callers).
+    fn failure(&self, name: &str) -> Option<String> {
+        let rows = self.rows.get(name)?;
+        let row = rows.iter().find(|r| r.status != "verified")?;
+        // The line is dropped: it may be a line of the spec's text rather than of the file.
+        let text = |m: &String| m.split_once(':').map_or(m.as_str(), |(_, t)| t).to_string();
+        // A counterexample speaks for itself; anything else is named: unsupported, unknown.
+        let mut why = match row.msgs.first().map(text) {
+            Some(m) if row.status == "failed" => m,
+            Some(m) => format!("{}: {m}", row.status),
+            None => row.status.clone(),
+        };
+        if row.msgs.len() > 1 {
+            let _ = write!(why, " (and {} more)", row.msgs.len() - 1);
+        }
+        if rows.len() > 1 {
+            let _ = write!(why, " (in one of its {} overloads, verified together)", rows.len());
+        }
+        Some(why)
+    }
+
+    /// Which functions a run verifies the mutants of `f` in, `m` being one of them as drawn.
+    ///
+    /// A mutant is measured against specs that hold of the unmodified code, so only functions
+    /// whose baseline verifies qualify. When `f` is one of the drawn ones and its own baseline
+    /// does not verify, its mutants are skipped even if a caller's does: what speaks about its
+    /// body is its own spec, and a mutant that survives the callers alone would be reported as a
+    /// spec to strengthen when it is a spec that was never checked.
+    fn scope(&self, f: &Func, m: &Mutant, max: usize) -> Scope {
+        // A function with asserts that is verified only inlined: they are checked in whichever
+        // function reaches it, with a spec of its own or not.
+        let inlined =
+            f.inlinable && m.affected.contains(&f.name) && !self.rows.contains_key(&f.name);
+        let drawn = if inlined { &m.reach } else { &m.affected };
+        let unverified: Vec<String> =
+            drawn.iter().filter(|n| self.failure(n).is_some()).cloned().collect();
+        let skip = |at: &String| Skip { at: Some(at.clone()), why: self.failure(at).unwrap() };
+        let targets = if unverified.contains(&f.name) {
+            Err(skip(&f.name))
+        } else {
+            let good: Vec<String> =
+                drawn.iter().filter(|n| self.verified(n)).take(max).cloned().collect();
+            match unverified.first() {
+                _ if !good.is_empty() => Ok(good),
+                Some(at) => Err(skip(at)),
+                None => Err(Skip {
+                    at: None,
+                    why: self.error.clone().unwrap_or_else(|| {
+                        "the verifier has no result for it or for a function that reaches it".into()
+                    }),
+                }),
+            }
+        };
+        Scope { targets, unverified }
+    }
 }
 
 /// Runs `solar-verify mutate` with the arguments after `mutate`.
@@ -243,26 +390,8 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
     }
     let exe = std::env::current_exe().expect("current exe");
 
-    // Which functions verify on the unmodified file.
-    let verified = if o.list {
-        None
-    } else {
-        let mut cmd = Command::new(&exe);
-        cmd.args(["--json", "--jobs", &o.jobs.to_string(), "--timeout", &o.timeout.to_string()]);
-        if o.strict {
-            cmd.arg("--strict");
-        }
-        cmd.args(o.imports.args());
-        let rows = json_rows(&cmd.arg(&o.file).output().expect("run solar-verify").stdout);
-        Some(
-            rows.into_iter()
-                .filter(|(_, st)| st == "verified")
-                .map(|(f, _)| f)
-                .collect::<FxHashSet<_>>(),
-        )
-    };
-
-    let (plan, uncovered) = draw(&o, &funcs, verified.as_ref(), &sess);
+    // The mutants in scope come from the source alone: `--list` and a run draw the same ones.
+    let (mut plan, uncovered) = draw(&o, &funcs, &sess);
     if o.list {
         let mut rows = vec![];
         for m in &plan {
@@ -274,7 +403,7 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
                 "line": m.line,
                 "orig": m.orig,
                 "rep": m.rep,
-                "affected": m.affected,
+                "affected": m.affected.iter().take(o.max_affected).collect::<Vec<_>>(),
             }));
         }
         if o.json {
@@ -288,10 +417,20 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
         std::process::exit(0);
     }
 
+    // Which of them a run can measure: those the unmodified file verifies.
+    let baseline = Baseline::run(&o, &exe);
+    let mut scopes: FxHashMap<usize, Scope> = FxHashMap::default();
+    for m in &mut plan {
+        let scope = scopes
+            .entry(m.func)
+            .or_insert_with(|| baseline.scope(&funcs[m.func], m, o.max_affected));
+        m.affected = scope.targets.as_ref().cloned().unwrap_or_default();
+    }
+
     let dir = std::env::temp_dir().join(format!("solar-verify-mutate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create a temporary directory");
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
-    let mut outcomes = run(&o, &exe, &dir, &base, &src, &plan);
+    let mut outcomes = run(&o, &exe, &dir, &base, &src, &plan, &scopes);
 
     let solc = if o.no_tce {
         None
@@ -312,7 +451,7 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
     };
     let _ = std::fs::remove_dir_all(&dir);
 
-    report(&o, &sess, &funcs, &plan, &outcomes, tce_note);
+    report(&o, &sess, &funcs, &plan, &outcomes, &scopes, tce_note);
 }
 
 /// Collects the functions of `unit` and their mutation sites.
@@ -356,15 +495,16 @@ fn collect<'a>(sess: &Session, unit: &'a ast::SourceUnit<'a>, ops: u8, funcs: &m
             let tags = custom_tags(&sub.docs);
             let own_specs = tags.iter().any(|(t, ..)| t == "requires" || t == "ensures");
             let trusted = tags.iter().any(|(t, ..)| t == "trusted" || t == "external_body");
+            let live = tags.iter().any(|(t, ..)| t == "succeeds_if" || t == "succeeds-if");
+            let internal =
+                matches!(f.header.visibility(), Some(Visibility::Internal | Visibility::Private));
             funcs.push(Func {
                 name: format!("{}.{name}", c.name.as_str()),
-                internal: is_modifier
-                    || matches!(
-                        f.header.visibility(),
-                        Some(Visibility::Internal | Visibility::Private)
-                    ),
+                span: f.header.name.map_or(f.header.span, |n| n.span),
+                internal: is_modifier || internal,
                 body_start: off(body.span.lo()) + 1,
                 has_spec: own_specs || asserts || (contract_invs && !is_modifier),
+                inlinable: internal && !is_modifier && !(own_specs || live || trusted),
                 callees,
                 is_modifier,
                 trusted,
@@ -539,14 +679,10 @@ impl Rng {
     }
 }
 
-/// Chooses the mutants to run, and counts the sites it skips: in trusted functions and in those
-/// no spec reaches.
-fn draw(
-    o: &Opts,
-    funcs: &[Func],
-    verified: Option<&FxHashSet<String>>,
-    sess: &Session,
-) -> (Vec<Mutant>, usize) {
+/// Chooses the mutants in scope, and counts the sites it leaves out: in trusted functions and in
+/// those no spec reaches. Only the source decides, so that `--list` shows what a run draws; a
+/// run then drops what the baseline does not verify (see `Baseline::scope`).
+fn draw(o: &Opts, funcs: &[Func], sess: &Session) -> (Vec<Mutant>, usize) {
     // callers of each name (overloads and contracts alike, as a textual call graph would)
     let mut callers: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (i, f) in funcs.iter().enumerate() {
@@ -555,7 +691,8 @@ fn draw(
         }
     }
     let short = |f: &Func| f.name.rsplit('.').next().unwrap().to_string();
-    let affected = |start: usize| -> Vec<String> {
+    // the functions that reach `start`, itself first: those with a spec, and all of them
+    let affected = |start: usize| -> (Vec<String>, Vec<String>) {
         let mut seen = FxHashSet::default();
         seen.insert(start);
         let mut order = vec![start];
@@ -568,20 +705,18 @@ fn draw(
                 }
             }
         }
-        let mut names: Vec<String> = vec![];
+        let (mut names, mut reach): (Vec<String>, Vec<String>) = (vec![], vec![]);
         for g in order {
             let f = &funcs[g];
-            if f.is_modifier
-                || !f.has_spec
-                || verified.is_some_and(|v| !v.contains(&f.name))
-                || names.contains(&f.name)
-            {
+            if f.is_modifier || reach.contains(&f.name) {
                 continue;
             }
-            names.push(f.name.clone());
+            reach.push(f.name.clone());
+            if f.has_spec {
+                names.push(f.name.clone());
+            }
         }
-        names.truncate(o.max_affected);
-        names
+        (names, reach)
     };
     let off = |pos| sess.source_map().lookup_byte_offset(pos).pos.0 as usize;
     let mut rng = Rng(o.seed);
@@ -595,7 +730,7 @@ fn draw(
         {
             continue;
         }
-        let aff = affected(fi);
+        let (aff, reach) = affected(fi);
         if aff.is_empty() || f.trusted {
             uncovered += f.sites.len();
             continue;
@@ -633,24 +768,44 @@ fn draw(
                 orig: s.orig.clone(),
                 rep: s.rep.clone(),
                 affected: aff.clone(),
+                reach: reach.clone(),
             });
         }
     }
     (plan, uncovered)
 }
 
-/// `(fn, status)` of each row of a `--json` run.
-fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
+/// The rows of a `--json` run.
+fn json_rows(stdout: &[u8]) -> Vec<Row> {
     let out = String::from_utf8_lossy(stdout);
     let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return vec![] };
     let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
     rows.iter()
-        .filter_map(|r| Some((r["fn"].as_str()?.to_string(), r["status"].as_str()?.to_string())))
+        .filter_map(|r| {
+            Some(Row {
+                name: r["fn"].as_str()?.to_string(),
+                status: r["status"].as_str()?.to_string(),
+                msgs: r["msgs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| Some(m.as_str()?.to_string()))
+                    .collect(),
+            })
+        })
         .collect()
 }
 
-/// Verifies every mutant, `--jobs` at a time.
-fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant]) -> Vec<Outcome> {
+/// Verifies every mutant of a function with a baseline, `--jobs` at a time.
+fn run(
+    o: &Opts,
+    exe: &Path,
+    dir: &Path,
+    base: &str,
+    src: &str,
+    plan: &[Mutant],
+    scopes: &FxHashMap<usize, Scope>,
+) -> Vec<Outcome> {
     let next = AtomicUsize::new(0);
     let outs: Vec<Mutex<Option<Outcome>>> = plan.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|sc| {
@@ -659,6 +814,11 @@ fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant])
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(m) = plan.get(i) else { break };
+                    if scopes[&m.func].targets.is_err() {
+                        let out = Outcome { result: "skipped", by: None, tce: None };
+                        *outs[i].lock().unwrap() = Some(out);
+                        continue;
+                    }
                     let file = dir.join(format!("{i}-{base}"));
                     let msrc = format!("{}{}{}", &src[..m.lo], m.rep, &src[m.hi..]);
                     std::fs::write(&file, msrc).expect("write a mutant");
@@ -678,12 +838,12 @@ fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant])
                             break;
                         }
                         let rows = json_rows(&res.stdout);
-                        if rows.iter().any(|(_, st)| st == "failed") {
+                        if rows.iter().any(|r| r.status == "failed") {
                             out.result = "killed";
                             out.by = Some(f.clone());
                             break;
                         }
-                        if rows.is_empty() || rows.iter().any(|(_, st)| st != "verified") {
+                        if rows.is_empty() || rows.iter().any(|r| r.status != "verified") {
                             // keep looking for a kill
                             out.result = "undecided";
                             out.by = Some(f.clone());
@@ -825,12 +985,50 @@ fn report(
     funcs: &[Func],
     plan: &[Mutant],
     outcomes: &[Outcome],
+    scopes: &FxHashMap<usize, Scope>,
     tce_note: Option<String>,
 ) -> ! {
     let count = |r: &str| outcomes.iter().filter(|x| x.result == r).count();
     let mut rows = vec![];
+    let mut skipped_fns = FxHashSet::default();
     for (m, out) in plan.iter().zip(outcomes) {
         let f = &funcs[m.func].name;
+        let scope = &scopes[&m.func];
+        if let Err(skip) = &scope.targets {
+            let why = match &skip.at {
+                Some(at) if at != f => format!("in {at}: {}", skip.why),
+                _ => skip.why.clone(),
+            };
+            // One line per function, where its mutants would be: they share the reason.
+            if skipped_fns.insert(m.func) {
+                let n = plan.iter().filter(|x| x.func == m.func).count();
+                let n = plural(n, "mutant");
+                println!("{:<10} {f}: {n}, baseline does not verify: {why}", out.result);
+                let mut d = sess
+                    .dcx
+                    .err(format!("baseline does not verify: {n} of {f} skipped"))
+                    .span(funcs[m.func].span)
+                    .note(why.clone());
+                if let Some(at) = &skip.at {
+                    d = d.help(format!(
+                        "a mutant counts only against a baseline that verifies: `solar-verify --only {at}` shows why this one does not"
+                    ));
+                }
+                d.emit();
+            }
+            rows.push(serde_json::json!({
+                "fn": f,
+                "op": m.op.name(),
+                "line": m.line,
+                "orig": m.orig,
+                "rep": m.rep,
+                "result": out.result,
+                "by": out.by,
+                "tce": out.tce,
+                "reason": format!("baseline does not verify: {why}"),
+            }));
+            continue;
+        }
         let mut line = format!(
             "{:<10} {f} {} line {}: `{}` -> `{}`",
             out.result,
@@ -852,6 +1050,12 @@ fn report(
                 .warn(format!("mutant survives: `{}` -> `{}`", m.orig, m.rep))
                 .span(m.span)
                 .note(format!("in {f}; verified by {}", m.affected.join(", ")));
+            if !scope.unverified.is_empty() {
+                d = d.note(format!(
+                    "not checked in {}: baseline does not verify",
+                    scope.unverified.join(", ")
+                ));
+            }
             d = match out.tce {
                 Some("dead") => d.note("the function is in no deployed bytecode"),
                 Some("equivalent-in-context") => {
@@ -884,11 +1088,137 @@ fn report(
     } else {
         "-".into()
     };
-    println!(
+    let mut summary = format!(
         "mutation results:: {k} killed, {s} survived, {} equivalent, {} undecided, {} stillborn; score {score}",
         count("equivalent"),
         count("undecided"),
         count("stillborn")
     );
-    std::process::exit(0);
+    // Skipped mutants are in no count above and leave the score alone, so the summary and the
+    // exit status say that the score is not about every mutant in scope.
+    let skipped = count("skipped");
+    if skipped > 0 {
+        let _ = write!(
+            summary,
+            "; {} in {} skipped: baseline does not verify",
+            plural(skipped, "mutant"),
+            plural(skipped_fns.len(), "function")
+        );
+    }
+    println!("{summary}");
+    std::process::exit(if skipped > 0 { 1 } else { 0 });
+}
+
+/// `n` of `what`: `1 mutant`, `2 mutants`.
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn baseline() -> Baseline {
+        let rows = [
+            r#"{"fn":"C.ok","status":"verified","msgs":[]}"#,
+            r#"{"fn":"C.caller","status":"verified","msgs":[]}"#,
+            r#"{"fn":"C.cex","status":"failed","msgs":["4:postcondition not satisfied: x == 1","9:assertion might not hold"]}"#,
+            r#"{"fn":"C.unsup","status":"unsupported","msgs":["1:unknown function `g`"]}"#,
+            r#"{"fn":"C.slow","status":"unknown","msgs":["7:postcondition not satisfied: x == 1 (solver returned unknown)"]}"#,
+            r#"{"fn":"C.over","status":"verified","msgs":[]}"#,
+            r#"{"fn":"C.over","status":"failed","msgs":["12:postcondition not satisfied: y == 2"]}"#,
+        ];
+        Baseline::of(json_rows(format!("JSON [{}]", rows.join(",")).as_bytes()))
+    }
+
+    /// The scope of the mutants of `name`, which the functions of `affected` would verify and
+    /// those of `reach` can reach.
+    fn scope(name: &str, inlinable: bool, affected: &[&str], reach: &[&str], max: usize) -> Scope {
+        let f = Func {
+            name: name.into(),
+            span: Span::DUMMY,
+            internal: inlinable,
+            body_start: 0,
+            has_spec: affected.contains(&name),
+            inlinable,
+            callees: FxHashSet::default(),
+            is_modifier: false,
+            trusted: false,
+            sites: vec![],
+        };
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = Mutant {
+            func: 0,
+            op: Op::Ror,
+            span: Span::DUMMY,
+            lo: 0,
+            hi: 0,
+            line: 1,
+            orig: "<".into(),
+            rep: "<=".into(),
+            affected: names(affected),
+            reach: names(reach),
+        };
+        baseline().scope(&f, &m, max)
+    }
+
+    /// Only a row that verified is a baseline; any other says what it is.
+    #[test]
+    fn baseline_verdicts() {
+        let b = baseline();
+        assert!(b.verified("C.ok") && b.failure("C.ok").is_none());
+        // no verdict: neither verified nor failing
+        assert!(!b.verified("C.inlined") && b.failure("C.inlined").is_none());
+        let why = |n: &str| {
+            assert!(!b.verified(n), "{n}");
+            b.failure(n).unwrap()
+        };
+        assert_eq!(why("C.cex"), "postcondition not satisfied: x == 1 (and 1 more)");
+        assert_eq!(why("C.unsup"), "unsupported: unknown function `g`");
+        assert_eq!(
+            why("C.slow"),
+            "unknown: postcondition not satisfied: x == 1 (solver returned unknown)"
+        );
+        // one overload fails: the name has no baseline
+        assert_eq!(
+            why("C.over"),
+            "postcondition not satisfied: y == 2 (in one of its 2 overloads, verified together)"
+        );
+    }
+
+    /// Mutants run where the baseline verifies, and are skipped with the reason where the
+    /// mutated function's does not, or none of those that reach it does.
+    #[test]
+    fn baseline_scope() {
+        let at = |s: &Scope| {
+            let skip = s.targets.as_ref().unwrap_err();
+            (skip.at.clone().unwrap_or_default(), skip.why.clone())
+        };
+        // its own baseline verifies; a caller's does not, and is only noted
+        let s = scope("C.ok", false, &["C.ok", "C.caller", "C.cex"], &[], 8);
+        assert_eq!(s.targets.as_ref().unwrap(), &["C.ok", "C.caller"]);
+        assert_eq!(s.unverified, ["C.cex"]);
+        // --max-affected counts the functions that verify
+        let s = scope("C.helper", true, &["C.cex", "C.ok", "C.caller"], &[], 1);
+        assert_eq!(s.targets.as_ref().unwrap(), &["C.ok"]);
+        // its own baseline does not verify, whatever the solver's answer: skipped, even with
+        // a caller that verifies
+        for (f, why) in [
+            ("C.cex", "postcondition not satisfied: x == 1 (and 1 more)"),
+            ("C.unsup", "unsupported: unknown function `g`"),
+            ("C.slow", "unknown: postcondition not satisfied: x == 1 (solver returned unknown)"),
+        ] {
+            let s = scope(f, false, &[f, "C.ok"], &[], 8);
+            assert_eq!(at(&s), (f.to_string(), why.to_string()));
+        }
+        // no spec of its own, and every function that reaches it fails
+        let s = scope("C.helper", true, &["C.slow", "C.unsup"], &[], 8);
+        assert_eq!(at(&s).0, "C.slow");
+        // asserts of its own, verified only inlined: checked in whichever function reaches it
+        let s = scope("C.helper", true, &["C.helper"], &["C.helper", "C.caller"], 8);
+        assert_eq!(s.targets.as_ref().unwrap(), &["C.caller"]);
+        // the verifier owes a verdict on a function that is not inlined, and gave none
+        let s = scope("C.missing", false, &["C.missing"], &["C.missing", "C.caller"], 8);
+        assert_eq!(at(&s).0, "");
+    }
 }

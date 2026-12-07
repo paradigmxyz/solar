@@ -231,6 +231,43 @@ fn mutate_counter() {
     }
     let run = run_verifier(&["mutate", "--per-fn", "3", "--no-tce", "examples/Counter.sol"]);
     assert_data_eq!(tidy(&run.stdout), file!["snapshots/counter.mutate.stdout"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+/// A baseline that verifies only in part: the mutants of the functions that verify are run and
+/// those of the others are skipped, with the verifier's reason, in the summary and in the exit
+/// status. Every mutant `--list` draws is one or the other.
+#[test]
+fn mutate_skips_unverified() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/cases/mutate_baseline.sol";
+    let run = run_verifier(&["mutate", "--no-tce", file]);
+    assert_data_eq!(tidy(&run.stdout), file!["snapshots/mutate_baseline.mutate.stdout"]);
+    assert_data_eq!(tidy(&run.stderr), file!["snapshots/mutate_baseline.mutate.stderr"]);
+    assert_eq!(run.code, Some(1));
+
+    let rows = |args: &[&str]| -> Vec<serde_json::Value> {
+        let run = run_verifier(args);
+        let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).unwrap();
+        serde_json::from_str(json).unwrap()
+    };
+    let mutant = |r: &serde_json::Value| {
+        format!("{} {} {} {} {}", r["fn"], r["op"], r["line"], r["orig"], r["rep"])
+    };
+    let listed = rows(&["mutate", "--list", "--json", file]);
+    let ran = rows(&["mutate", "--no-tce", "--json", file]);
+    assert_eq!(
+        listed.iter().map(mutant).collect::<Vec<_>>(),
+        ran.iter().map(mutant).collect::<Vec<_>>()
+    );
+    let skipped: Vec<_> = ran.iter().filter(|r| r["result"] == "skipped").collect();
+    assert_eq!(skipped.len(), 13);
+    for r in skipped {
+        let reason = r["reason"].as_str().unwrap();
+        assert!(reason.starts_with("baseline does not verify: "), "{reason}");
+    }
 }
 
 /// Whether each target `--spec-check` tested held, by the name of its function.
@@ -473,6 +510,11 @@ fn imports_scope() {
 #[test]
 fn arith() {
     check("tests/cases/arith.sol")
+}
+
+#[test]
+fn mutate_baseline() {
+    check("tests/cases/mutate_baseline.sol")
 }
 
 #[test]
