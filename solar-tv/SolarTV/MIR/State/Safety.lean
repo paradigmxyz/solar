@@ -7,6 +7,7 @@ These checks do not invoke the backend or its physical frame conventions. -/
 
 namespace SolarTV.MIR.State
 open EvmRules SolarTV.Execution
+set_option maxRecDepth 4096
 
 theorem work_limit_is_not_equivalence (reason : String) (other : Run) :
     ¬ equivalent (.error reason) other := by
@@ -55,7 +56,7 @@ private def externalConfig : Config :=
    context := {chainId := 5},
    available := [], entry := true,
    externalConfig := some
-    {fork := .paris, opcodes := [], root := 9, block := {chainId := 7}, unknownCode := none}}
+    {fork := .cancun, opcodes := [], root := 1, block := {chainId := 5}, unknownCode := some 1}}
 
 example : (match childConfig externalConfig with
     | .ok config => (config.fork, config.root, config.block, config.unknownCode)
@@ -63,6 +64,34 @@ example : (match childConfig externalConfig with
     (.cancun, 1, {chainId := 5}, some 1) := rfl
 
 example : (match childConfig {externalConfig with available := [0]} with
+    | .error _ => true
+    | .ok _ => false) = true := rfl
+
+example : (match childConfig {externalConfig with
+    externalConfig := some
+      {fork := .paris, opcodes := [], root := 1, block := {chainId := 5},
+       unknownCode := some 1}} with
+    | .error _ => true
+    | .ok _ => false) = true := rfl
+
+example : (match childConfig {externalConfig with
+    externalConfig := some
+      {fork := .cancun, opcodes := [], root := 1, block := {chainId := 7},
+       unknownCode := some 1}} with
+    | .error _ => true
+    | .ok _ => false) = true := rfl
+
+example : (match childConfig {externalConfig with
+    externalConfig := some
+      {fork := .cancun, opcodes := [], root := 9, block := {chainId := 5},
+       unknownCode := some 1}} with
+    | .error _ => true
+    | .ok _ => false) = true := rfl
+
+example : (match childConfig {externalConfig with
+    externalConfig := some
+      {fork := .cancun, opcodes := [], root := 1, block := {chainId := 5},
+       unknownCode := none}} with
     | .error _ => true
     | .ok _ => false) = true := rfl
 
