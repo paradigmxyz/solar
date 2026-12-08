@@ -319,7 +319,7 @@ private def createStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : 
   let arg := fun i => frame.stack[i]?.getD 0
   let value := arg 0
   let length := (arg 2).toNat
-  if length > maxInitcodeSize then return ← fail world meter .exception
+  if length > maxInitcodeSize then return ← fail world meter .outOfGas
   let offset := (arg 1).toNat
   let some (paid,memory) ← resize meter frame.memory offset length | return ← fail world meter .outOfGas
   let isCreate2 := opcode == 0xf5

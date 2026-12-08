@@ -669,6 +669,7 @@ fn transact_amsterdam(
             HandlerError::InvalidNonce { .. }
             | HandlerError::InvalidChainId { .. }
             | HandlerError::IntrinsicGasTooLow { .. }
+            | HandlerError::GasLimitBelowFloor { .. }
             | HandlerError::InsufficientFunds { .. }
             | HandlerError::RejectCallerWithCode
             | HandlerError::NonceOverflow

@@ -87,7 +87,7 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
       !tx.validBlobs cfg.block.blobBaseFee ||
       (if tx.kind = .setCode then tx.target.isNone || tx.authorizations.isEmpty
        else !tx.authorizations.isEmpty) ||
-      tx.priorityFee.toNat > tx.maxFee.toNat ||
+      ((tx.kind ≠ .legacy && tx.kind ≠ .accessList) && tx.priorityFee.toNat > tx.maxFee.toNat) ||
       tx.maxFee.toNat < cfg.block.baseFee.toNat || tx.gasLimit > cfg.block.gasLimit.toNat ||
       tx.gasLimit < floorGas tx || floorGas tx > 2^24 ||
       (tx.target.isNone && tx.input.length > Amsterdam.maxInitcodeSize) ||
@@ -96,7 +96,9 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
       sender.balance.toNat <
         tx.gasLimit * tx.maxFee.toNat + tx.blobGas * tx.maxBlobFee.toNat + tx.value.toNat then none else
   let meter ← begin tx.gasLimit (intrinsic tx)
-  let price := min tx.maxFee.toNat (cfg.block.baseFee.toNat + tx.priorityFee.toNat)
+  let fixed := tx.kind = .legacy || tx.kind = .accessList
+  let price := if fixed then tx.maxFee.toNat
+    else min tx.maxFee.toNat (cfg.block.baseFee.toNat + tx.priorityFee.toNat)
   let updated := putAccount world {sender with
     nonce := sender.nonce+1
     balance := sender.balance - BitVec.ofNat 256
@@ -165,7 +167,7 @@ private def runRoot (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (e
     return Amsterdam.finishCreation outcome address
   let some entered := Amsterdam.transferValue entry.world tx.signer address tx.value
     | .error "validated transaction cannot fund its value transfer"
-  if !entry.code.delegated && precompile cfg.fork address then
+  if precompile cfg.fork address then
     -- The pinned Amsterdam registry uses Osaka's precompile activation and tariffs.
     let (stop,data,remaining) ← Precompiles.execute .osaka address tx.input meter.execution
     return ⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining},[]⟩
@@ -194,7 +196,8 @@ def executePrepared (fuel : Nat) (cfg : Config) (tx : Envelope) (prepared : Prep
   let gas := Settlement.finish tx.gasLimit (floorGas tx) root.meter root.refund 0 0
   let world := Settlement.fees result.world tx.signer cfg.block.beneficiary gas
     tx.gasLimit (BitVec.ofNat 256 prepared.price) cfg.block.baseFee
-  return ({result with world},gas,⟨tx.signer,none⟩ :: accesses)
+  return ({result with world},gas,
+    ⟨tx.signer,none⟩ :: ⟨cfg.block.beneficiary,none⟩ :: accesses)
 
 def executeWithAccess (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope) :
     Except String (Option (Result × Settlement.Gas × List BlockAccess.Access)) := do

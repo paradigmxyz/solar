@@ -31,7 +31,7 @@ private def call (cfg : Config) (fuel : Nat) (accounts : List Account) (target :
   let execution := executionGas - cost
   let meter : Reservoir.Meter := ⟨execution,16 * Amsterdam.slotStateGas,0,0⟩
   let environment : World.Environment :=
-    ⟨target,code.address,sender,sender,0,cfg.block.baseFee,input,false,0⟩
+    ⟨target,code.address,sender,sender,0,0,input,false,0⟩
   let result ← Amsterdam.execute cfg fuel world ⟨environment,code.bytes,0,[],[],[],execution⟩ meter
   let accesses : List BlockAccess.Access := ⟨target,none⟩ :: result.accesses
   let accesses := if code.delegated then ⟨code.address,none⟩ :: accesses else accesses
