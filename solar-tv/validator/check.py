@@ -104,6 +104,7 @@ def load(
     evm_version: str | None = None,
     function: str | None = None,
     window: str | None = None,
+    region: str | None = None,
     stack_height: int | None = None,
     world_path: Path | None = None,
     replay_executable: str | None = None,
@@ -111,7 +112,11 @@ def load(
     if gas_mode is not None and kind != "evmir" and world_path is None:
         raise Unsupported("gas auditing requires scheduled EVM IR, not MIR")
     suffix = ".mir" if kind == "mir" else ".evmir"
-    limit = 1024 * 1024 if function is not None or window is not None else 128 * 1024
+    limit = (
+        1024 * 1024
+        if function is not None or window is not None or region is not None
+        else 128 * 1024
+    )
     if path.suffix != suffix or path.stat().st_size > limit:
         raise Unsupported(f"expected a {suffix} file of at most {limit // 1024} KiB")
     pipeline = "mir" if kind == "mir" else "evm-ir"
@@ -129,7 +134,7 @@ def load(
     if parsed.returncode:
         raise Unsupported(parsed.stderr.strip() or "compiler rejected input")
     if world_path is not None:
-        if window is not None or stack_height is not None:
+        if window is not None or region is not None or stack_height is not None:
             raise Unsupported(
                 "world mode requires a complete entry, not a block projection"
             )
@@ -145,6 +150,63 @@ def load(
             replay_executable,
         )
     projection = parsed.stdout
+    if region is not None:
+        if kind != "evmir":
+            raise Unsupported("--region requires EVM IR")
+        if gas_mode is not None:
+            raise Unsupported(
+                "gas-priced EVM regions require physical transfer pricing"
+            )
+        from . import evm_region
+
+        try:
+            program = evm_region.translate(projection, region, stack_height)
+        except Unsupported as error:
+            if str(error).startswith("unmodeled EVM IR instruction: "):
+                raise evm_region.UnmodeledInstruction(str(error)) from None
+            if stack_height is None and str(error) in {
+                "region entry stack cannot execute its instructions",
+                "region branch lacks its condition",
+                "region CALLDATALOAD lacks its offset",
+                "region output lacks offset and size",
+            }:
+                try:
+                    executable = replay_executable or native.default(solar)
+                    model = correspondence.export(
+                        projection, region, evm_version or "cancun", executable, timeout
+                    )
+                    catalog = {
+                        row["name"]: row
+                        for row in native.catalog(executable, timeout)["evmir"]
+                    }
+                    demand, peak = correspondence.stack_bounds(
+                        model["nodes"], model["entry"], catalog
+                    )
+                    if demand + peak > evm_region.PROOF_STACK_LIMIT:
+                        raise
+                    program = evm_region.translate(
+                        projection, region, None, demand=demand
+                    )
+                except Unsupported:
+                    raise error from None
+            elif (
+                stack_height is not None
+                and str(error) == "cyclic EVM regions require loop invariants"
+            ):
+                program = evm_region.cyclic(projection, region, stack_height)
+            else:
+                raise
+        program.evm_version = evm_version or "cancun"
+        program.replay_ir = parsed.stdout
+        program.selector = region
+        correspondence.certify(
+            program,
+            replay_executable or native.default(solar),
+            timeout,
+            entry_label=region,
+            stack_height=stack_height,
+        )
+        return program
     following = None
     if function is not None:
         if kind != "mir":

@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
-from validator.check import main
+import sys
+
+from validator.check import main as check_main
+
+DISPATCH = {"encoded-table", "indexed-tables"}
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in DISPATCH:
+        from validator import encoded_table, indexed_tables
+
+        handler = encoded_table if sys.argv[1] == "encoded-table" else indexed_tables
+        return handler.main(sys.argv[2:])
+    return check_main()
+
 
 raise SystemExit(main())
