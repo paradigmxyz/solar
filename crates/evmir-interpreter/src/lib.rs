@@ -279,7 +279,7 @@ bb1:
 ",
             &[],
         );
-        let reason = "a result that depends on the code layout".to_owned();
+        let reason = "observes a code label, which only assembly places".to_owned();
         assert_eq!(execution.outcome, Outcome::Unsupported(reason));
 
         // Comparing two addresses depends only on their order, which every layout keeps.
