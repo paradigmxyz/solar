@@ -11,7 +11,7 @@ from .common import Inconclusive, Program, Unsupported
 
 UNFOLD = (
     "before, after, EVM.State.equivalent, EVM.State.observe, "
-    "EVM.State.execute, EVM.State.reduceRun, EVM.State.instruction, EVM.State.available, "
+    "EVM.State.execute, EVM.State.reduceRun, EVM.State.instruction, EVM.State.instructionWithImage, EVM.State.available, "
     "EVM.State.next, EVM.State.stepFailed, EVM.State.stepExhausted, EVM.State.withMemory, EVM.State.account, "
     "EVM.State.putAccount, EVM.State.slotsRead, EVM.State.slotsWrite, EVM.State.warmSlot, "
     "EVM.State.warmAddress, EVM.State.memoryCharge, EVM.State.requiredWords, "
@@ -42,6 +42,16 @@ MIR_UNFOLD = (
     "Execution.slotsRead, Execution.slotsWrite, Execution.normalizedSlots, "
     "Execution.ordered, Execution.orderedInsert, Except.bind, Except.map, Except.pure, "
     "Bind.bind, Pure.pure, Functor.map, List.mapM.loop, List.mapM, List.foldl, List.getElem?_cons, List.find?_cons"
+)
+MIR_GAS_TRACE_UNFOLD = (
+    "MIR.State.executeGasTrace, MIR.State.runGasTrace, MIR.State.gasTraceStep, "
+    "MIR.State.gasSite, MIR.State.layoutOperation, Except.toOption"
+)
+AMSTERDAM_UNFOLD = (
+    UNFOLD + ", EVM.State.Amsterdam.equivalent, EVM.State.Amsterdam.execute, "
+    "EVM.State.Amsterdam.run, EVM.State.Amsterdam.instruction, EVM.State.Amsterdam.exitKind, "
+    "EVM.State.Amsterdam.finalize, EVM.State.isExtendedStack, "
+    "EVM.Transaction.Reservoir.FrameMeter.settle"
 )
 
 
@@ -77,6 +87,7 @@ def check(
         raise Unsupported(build.stderr or build.stdout)
     policy = "effects" if a.gas is None else a.gas
     direct_mir = a.world.get("direct_mir", False)
+    split_gas = "amsterdam_reservoir" in a.world
     declarations = (
         PRELUDE
         + "set_option maxRecDepth 16384\nset_option maxHeartbeats 2000000\n"
@@ -97,28 +108,34 @@ def check(
                 f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
                 f"(MIR.State.withinReplayMemory ({right}))"
             )
+        if split_gas:
+            return f"EVM.State.Amsterdam.equivalent tvWorldConfig .{policy} ({left}) ({right})"
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
-        return (
-            f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
-            if direct_mir
-            else f"EVM.State.describe tvWorldConfig .{policy} ({term})"
-        )
+        if direct_mir:
+            return f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
+        if split_gas:
+            return f"EVM.State.Amsterdam.describe tvWorldConfig ({term})"
+        return f"EVM.State.describe tvWorldConfig .{policy} ({term})"
 
     statement = f"theorem pair_correct {binders} : {relation('before ' + arguments, 'after ' + arguments)} := by\n"
     # Closed executions use kernel evaluation directly. Trying definitional
     # equality first duplicates hash evaluation and is much slower for creation.
-    unfold = MIR_UNFOLD if direct_mir else UNFOLD
+    unfold = MIR_UNFOLD if direct_mir else AMSTERDAM_UNFOLD if split_gas else UNFOLD
+    if "mir_gas_samples" in a.world:
+        unfold += ", " + MIR_GAS_TRACE_UNFOLD
     if not a.inputs:
         proof = "  decide +kernel\n"
-    elif direct_mir and len(widths) <= 4 and all(width == 1 for width in widths):
-        # Exhaust the complete Boolean domain in the kernel.
-        proof = "  have bits : ∀ x : BitVec 1, x = 0 ∨ x = 1 := by decide +kernel\n"
-        for name in a.inputs:
+    elif direct_mir and len(a.inputs) <= 4 and all(width == 1 for width in widths):
+        # A tiny Boolean domain has a complete kernel certificate without
+        # normalizing a machine under unknown control flow. Exhaust every value;
+        # this is not a set of testing assumptions or sampled executions.
+        proof = "  have boolCases : \u2200 value : BitVec 1, value = 0 \u2228 value = 1 := by decide +kernel\n"
+        for index, name in enumerate(a.inputs):
             proof += (
-                f"  all_goals have cases := bits {name}\n"
-                f"  all_goals rcases cases with zero | one\n"
+                f"  all_goals have cases{index} := boolCases {name}\n"
+                f"  all_goals rcases cases{index} with h | h\n"
                 f"  all_goals subst {name}\n"
             )
         proof += "  all_goals decide +kernel\n"
@@ -161,7 +178,7 @@ def check(
         file = Path(tmp) / "WorldPair.lean"
 
         def lean(text):
-            file.write_text(declarations + text, encoding="utf-8")
+            file.write_text(declarations + text)
             return run(
                 ["lake", "env", "lean", file],
                 Path(__file__).resolve().parents[1],
@@ -173,10 +190,22 @@ def check(
         # budget attempting a false universal theorem. A matching sample still
         # requires the quantified proof below. Mismatches need kernel and native replay.
         concrete_zero = " ".join(f"0#{width}" for width in widths)
-        probe = lean(
-            f'#eval IO.println (if decide ({relation("before " + concrete_zero, "after " + concrete_zero)}) then "equivalent" else "different")\n'
-        )
+        if direct_mir:
+            probe_source = f"""#eval IO.println (
+  match MIR.State.withinReplayMemory (before {concrete_zero}),
+        MIR.State.withinReplayMemory (after {concrete_zero}) with
+  | .error reason,_ | _,.error reason => "unsupported: " ++ reason
+  | old,new => if decide (MIR.State.equivalent old new) then "equivalent" else "different")
+"""
+        else:
+            probe_source = (
+                f"#eval IO.println (if decide ({relation('before ' + concrete_zero, 'after ' + concrete_zero)}) "
+                'then "equivalent" else "different")\n'
+            )
+        probe = lean(probe_source)
         lines = probe.stdout.strip().splitlines()
+        if not probe.returncode and lines and lines[-1].startswith("unsupported: "):
+            raise Unsupported(lines[-1])
         if (
             probe.returncode
             or not lines
@@ -243,13 +272,41 @@ def check(
                 raise Inconclusive(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
-            independent = native.replay(
-                a, b, values, executable=replay_executable, timeout=timeout
-            )
             try:
-                native_outputs = [
-                    json.loads(line) for line in independent["observations"]
-                ]
+                if split_gas:
+                    from .amsterdam_storage import replay_frame
+
+                    native_outputs = [
+                        replay_frame(
+                            program,
+                            program.world["image"],
+                            program.world["amsterdam_reservoir"],
+                            values,
+                            replay_executable,
+                            timeout,
+                        )
+                        for program in (a, b)
+                    ]
+                elif "mir_gas_samples" in a.world:
+                    native_outputs = [
+                        json.loads(
+                            native.replay(
+                                program,
+                                program,
+                                values,
+                                executable=replay_executable,
+                                timeout=timeout,
+                            )["observations"][0]
+                        )
+                        for program in (a, b)
+                    ]
+                else:
+                    independent = native.replay(
+                        a, b, values, executable=replay_executable, timeout=timeout
+                    )
+                    native_outputs = [
+                        json.loads(line) for line in independent["observations"]
+                    ]
             except ValueError:
                 raise Inconclusive("invalid native world observations") from None
             if outputs != native_outputs:
@@ -258,11 +315,7 @@ def check(
                 )
             if verified:
                 return audit.Result(
-                    "verified",
-                    "verified\n",
-                    program=a,
-                    pair=(a, b),
-                    native_samples=1,
+                    "verified", "verified\n", program=a, pair=(a, b), native_samples=1
                 )
             descriptions = [
                 json.dumps(value, separators=(",", ":")) for value in outputs
