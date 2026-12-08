@@ -85,7 +85,7 @@
       "version": "0.8.35"
     },
     "solidity_lean": {
-      "commit": "46492dc3e4eb4f99f45b7f8e33af72d56d01bd49",
+      "commit": "898c36d28be45fdc4b3e009f904af6f8a4d0cf1c",
       "repository": "https://github.com/paradigmxyz/solidity-lean.git"
     },
     "toolchain": {
