@@ -147,7 +147,7 @@ fn apply(stack: &mut Vec<Word>, effect: StackEffect) -> Result<(), String> {
     Ok(())
 }
 
-fn check_return(entry: BlockId, stack: &[Word], outputs: u8) -> Result<(), String> {
+fn check_return(entry: BlockId, stack: &[Word], outputs: u16) -> Result<(), String> {
     if stack.len() != usize::from(outputs) || stack.contains(&Word::Return) {
         return Err(format!(
             "helper bb{} return does not match its declared call effect",

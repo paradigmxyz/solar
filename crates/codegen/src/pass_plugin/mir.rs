@@ -281,6 +281,7 @@ mod tests {
                 metadata.set_storage_alias(Some(mir::StorageAlias::Symbolic(base)));
                 metadata.drop_debug_loc(DebugLocKind::Dropped);
             }
+            assert!(function.inst(add).metadata.checked_object_offset());
             let debug = function.inst(add).metadata.debug_context();
             let mut module = Module::new(Ident::from_str("M"));
             let id = module.add_function(function);
@@ -295,8 +296,10 @@ mod tests {
                 &mut FxHashMap::default(),
             )
             .unwrap();
-            // The equivalent-rewrite API retains the original proof until the plugin boundary.
-            assert!(module.functions[id].inst(add).metadata.checked_object_offset());
+            // Rewriting clears the edited add's proof. The plugin boundary also clears users'
+            // proofs that depended on it.
+            assert!(!module.functions[id].inst(add).metadata.checked_object_offset());
+            assert!(module.functions[id].inst(user).metadata.checked_object_offset());
             clear_unverified_memory_proofs(&mut module);
             for instruction in [add, user] {
                 let metadata = &module.functions[id].inst(instruction).metadata;

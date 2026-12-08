@@ -142,8 +142,8 @@ fn apply_edit(module: &mut Module, edit: Edit) -> Result<(), String> {
                     return Err("call effect does not consume its return address".into());
                 }
                 block.metadata.call_effect = Some(CallEffect {
-                    ret: effect.ret,
-                    effect: StackEffect::new(effect.inputs, effect.outputs),
+                    ret: effect.ret.into(),
+                    effect: StackEffect::new(effect.inputs.into(), effect.outputs.into()),
                 });
             }
             // bbN:

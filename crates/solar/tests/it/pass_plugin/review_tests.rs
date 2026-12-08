@@ -172,8 +172,8 @@ fn plugin_binary_identity_reaches_metadata_and_ethdebug() {
         loaded["contracts"]["C.sol"]["C"]["metadata"]
     );
     assert_ne!(
-        plain["ethdebug"]["resources"]["compilation"]["id"],
-        loaded["ethdebug"]["resources"]["compilation"]["id"]
+        plain["ethdebug"]["compilation"]["id"].as_str().unwrap(),
+        loaded["ethdebug"]["compilation"]["id"].as_str().unwrap(),
     );
     let copy = directory.path().join(format!("relocated{}", std::env::consts::DLL_SUFFIX));
     fs::copy(&plugin, &copy).unwrap();
