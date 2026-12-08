@@ -280,4 +280,27 @@ bb0:
             "{execution:?}"
         );
     }
+
+    #[test]
+    fn deferred_data_address_is_not_a_live_out_word() {
+        let text = "@module test
+@data
+  Child_0: creation_code \"a.sol:Child\"
+bb0:
+  push_data 0
+  push bb1
+  jump
+bb1:
+  stop
+";
+        let execution = run_window(text, None, Input::default(), options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "a layout-dependent word reaches an outgoing stack"
+            ),
+            "{execution:?}"
+        );
+    }
 }

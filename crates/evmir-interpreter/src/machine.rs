@@ -44,7 +44,8 @@
 //! layout. Pushed block and data addresses are therefore not ordinary words: the run tracks them
 //! through stack operations. A block address may feed a jump target or an order comparison against
 //! another block address, whose order every layout keeps. A data address may only be `CODECOPY`'s
-//! source. Every other consumer is unsupported.
+//! source. Every other consumer is unsupported, and an outgoing window edge may not carry one of
+//! these words: the run rejects it instead of exposing a synthetic address.
 //!
 //! `CODESIZE` stays unknown: equality with the assembled size could be false on both layouts.
 //! The run tracks its unmodified value through stack operations. It may be discarded, or used
@@ -425,6 +426,23 @@ impl<'m> Machine<'m> {
             }
         };
         let result = execute(&mut run);
+        // An outgoing edge exposes its stack. A word whose value only assembly fixes cannot be
+        // compared across layouts, even when both synthetic images happen to agree.
+        if result.is_ok()
+            && (run.code_sizes.contains_any(0..run.stack.len())
+                || run.block_addresses.contains_any(0..run.stack.len())
+                || run.data_addresses.contains_any(0..run.stack.len()))
+        {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(
+                    "a layout-dependent word reaches an outgoing stack".into(),
+                ),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
         let exceptional = matches!(result, Err(Outcome::Halt(_)));
         let outcome = crate::replay::outcome(result);
         let memory_size = run.memory.0.len();
