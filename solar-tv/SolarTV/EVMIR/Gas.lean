@@ -24,7 +24,6 @@ inductive Op where
 inductive Observation where
   | execution (result : Memory.Execution)
   | outOfGas
-  | unsupported
   deriving DecidableEq
 
 structure Result where
@@ -38,8 +37,6 @@ def halted (result : Memory.Execution) (remaining : Nat) : Result :=
   | _ => ⟨.execution result, remaining⟩
 
 def exhausted : Result := ⟨.outOfGas, 0⟩
-
-def unsupported : Result := ⟨.unsupported, 0⟩
 
 def memoryCost (words : Nat) : Nat := 3 * words + words * words / 512
 
@@ -85,35 +82,17 @@ def cost (op : Memory.Op) (stack : Stack) (memory : SolarTV.Memory.State)
     | _, _ => 0
   baseCost op fork + dynamic + expansionCost memory (touched op stack memory)
 
-/-- The assembler encodes a zero label offset as `PUSH0` on Shanghai and later. -/
-def labelPushCost (fork : Fork) (labelOffset : Nat) : Nat :=
-  if labelOffset == 0 && fork.atLeast .shanghai then pureCost (.push 0) fork
-  else pureCost (.push 1) fork
-
-def finishTransfer (terminal : Memory.Terminal) (stack : Stack)
-    (memory : SolarTV.Memory.State) (gas : Nat) (labelOffset : Nat)
-    (fork : Fork := .cancun) : Result :=
-  let push := labelPushCost fork labelOffset
-  if gas < push then exhausted
-  else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - push)
-  else
-    let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
-    if gas - push < transfer then exhausted
-    else halted (Memory.finish terminal stack memory) (gas - push - transfer)
-
 def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory.State)
-    (gas : Nat) (labelOffset : Option Nat) (fork : Fork := .cancun) : Result :=
+    (gas : Nat) : Result :=
   match terminal with
-  | .control (.jump destination) =>
-    match labelOffset with
-    | none =>
-      -- Assembly omits the push and jump when the target is the layout fallthrough.
-      halted (.edge destination stack memory) gas
-    | some labelOffset => finishTransfer terminal stack memory gas labelOffset fork
-  | .control (.branch _ _) | .control (.branchStop _) =>
-    match labelOffset with
-    | none => unsupported
-    | some labelOffset => finishTransfer terminal stack memory gas labelOffset fork
+  | .control (.jump _) | .control (.branch _ _) | .control (.branchStop _) =>
+    -- The label PUSH costs 3 and can fail before the transfer executes.
+    if gas < 3 then exhausted
+    else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - 3)
+    else
+      let transfer := match terminal with | .control (.jump _) => 8 | _ => 10
+      if gas - 3 < transfer then exhausted
+      else halted (Memory.finish terminal stack memory) (gas - 3 - transfer)
   | .output _ =>
     let expanded := match stack with
       | offset :: size :: _ => SolarTV.Memory.expand memory offset.toNat size.toNat
@@ -124,47 +103,40 @@ def finish (terminal : Memory.Terminal) (stack : Stack) (memory : SolarTV.Memory
   | .control .stop | .control .invalid | .control .returnEmpty | .control .revertEmpty =>
     halted (Memory.finish terminal stack memory) gas
 
-/-- `labelOffset` is the assembled byte offset of the pushed label, or `none` when assembly
-lowers the static transfer to a fallthrough. -/
 def execute (ctx : Context) (ops : List Op) (terminal : Memory.Terminal) (stack : Stack)
-    (memory : SolarTV.Memory.State) (gas : Nat) (labelOffset : Option Nat)
-    (fork : Fork := .cancun) : Result :=
+    (memory : SolarTV.Memory.State) (gas : Nat) (fork : Fork := .cancun) : Result :=
   match ops with
-  | [] => finish terminal stack memory gas labelOffset fork
+  | [] => finish terminal stack memory gas
   | .gas :: ops =>
     if gas < 2 then exhausted
     else if stack.length + 1 > 1024 then halted (.failed .overflow) (gas - 2)
-    else execute ctx ops terminal (BitVec.ofNat 256 (gas - 2) :: stack) memory (gas - 2)
-      labelOffset fork
+    else execute ctx ops terminal (BitVec.ofNat 256 (gas - 2) :: stack) memory (gas - 2) fork
   | .instruction op :: ops =>
     let charge := cost op stack memory fork
     if gas < charge then exhausted
     else match Memory.step ctx op stack memory with
       | .error reason => halted (.failed reason) (gas - charge)
-      | .ok (stack, memory) => execute ctx ops terminal stack memory (gas - charge) labelOffset fork
+      | .ok (stack, memory) => execute ctx ops terminal stack memory (gas - charge) fork
 termination_by structural ops
 
 /-- This resource policy is deliberately weaker than exact EVM equivalence.
 Only original out-of-gas is unconstrained; reverts and other failures stay defined.
 An outgoing continuation must not distinguish extra remaining gas. -/
 def refines (original candidate : Result) : Prop :=
-  original.observation ≠ .unsupported ∧ candidate.observation ≠ .unsupported ∧
-    (original.observation = .outOfGas ∨
-      (original.observation = candidate.observation ∧ original.remaining ≤ candidate.remaining))
+  original.observation = .outOfGas ∨
+    (original.observation = candidate.observation ∧ original.remaining ≤ candidate.remaining)
 
 instance (original candidate : Result) : Decidable (refines original candidate) :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ (_ ∨ (_ ∧ _))))
+  inferInstanceAs (Decidable (_ ∨ (_ ∧ _)))
 
 def code (result : Result) : List Word :=
   BitVec.ofNat 256 result.remaining :: (match result.observation with
     | .outOfGas => [6]
-    | .unsupported => [7]
     | .execution result => Memory.code result)
 
 def describe (result : Result) : String :=
   let outcome := match result.observation with
     | .outOfGas => "out-of-gas"
-    | .unsupported => "unsupported"
     | .execution result => Memory.describe result
   s!"{outcome}, gas={result.remaining}"
 

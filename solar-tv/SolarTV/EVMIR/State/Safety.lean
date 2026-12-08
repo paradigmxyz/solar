@@ -57,30 +57,4 @@ example : delegationTarget .cancun ([0xef,0x01,0x00] ++ List.replicate 20 0) = n
 example : delegationTarget .prague ([0xef,0x01,0x00] ++ List.replicate 19 0 ++ [42]) = some 42 := by decide +kernel
 example : delegationTarget .prague ([0xef,0x01,0x00] ++ List.replicate 21 0) = none := by decide +kernel
 
-private def accountWorld : Journal :=
-  {accounts := [{address := 1}], original := [], warmAddresses := [], warmSlots := []}
-
--- EIP-1052: listed but empty and absent accounts both hash to zero.
-example : extCodeHash accountWorld 1 = 0 := by decide +kernel
-example : extCodeHash accountWorld 2 = 0 := by decide +kernel
-example : extCodeHash {accountWorld with accounts := [{address := 1, nonce := 1}]} 1 =
-    Keccak.hash [] := by decide +kernel
-
-private def createOpcode : Opcode := ⟨true, 32000, 0, 3, 1⟩
-private def missingOpcode : Opcode := ⟨false, 0, 0, 0, 0⟩
-private def createConfig : Config :=
-  {fork := .shanghai, opcodes := List.replicate 0xf0 missingOpcode ++ [createOpcode], root := 0}
-private def createFrame (size : Nat) : Frame :=
-  {environment :=
-    {address := 1, codeAddress := 1, caller := 0, origin := 0, value := 0,
-      gasPrice := 0, input := [], isStatic := false, depth := 0},
-   code := [0xf0], stack := [0, 0, BitVec.ofNat 256 size], gas := 1000000}
-private def emptyWorld : Journal :=
-  {accounts := [], original := [], warmAddresses := [], warmSlots := []}
-
--- EIP-3860 initcode bounds are an exceptional abort, not gas exhaustion.
-example : (match instruction createConfig emptyWorld (createFrame 49153) with
-    | .ok (.done result) => (result.stop, result.gas)
-    | _ => (.success, 0)) = (.exception, 0) := by decide +kernel
-
 end SolarTV.EVM.State

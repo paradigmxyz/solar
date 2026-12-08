@@ -21,17 +21,20 @@ def encode_request(request: dict) -> bytes:
     return encoded
 
 
-def replay_request(a: Program, b: Program, values: list[int]) -> bytes:
+def replay_request(
+    a: Program, b: Program, values: list[int], **world_options
+) -> bytes:
     request = {
         "version": 1,
         "kind": a.interface[1]
         if a.world
         else "evmir"
-        if a.interface[0] == "evm-window"
+        if a.interface[0] in {"evm-window", "evm-region"}
         else "mir",
         "before": a.replay_ir or a.canonical_ir,
         "after": b.replay_ir or b.canonical_ir,
         "selector": a.selector,
+        "region": a.scope == "region",
         "inputs": {
             name: str(value) for name, value in zip(a.inputs, values, strict=True)
         },
@@ -43,6 +46,7 @@ def replay_request(a: Program, b: Program, values: list[int]) -> bytes:
         from .world import replay_input
 
         request["world"] = replay_input(a.world)
+        request["world"].update(world_options)
     if a.gas is not None or b.gas is not None:
         request["resolve_label_offsets"] = [side.gas is not None for side in (a, b)]
     if a.selector is None and any(
@@ -89,17 +93,48 @@ def label_offset(
 
 
 def replay(
-    a: Program, b: Program, values: list[int], *, executable: str, timeout: int
+    a: Program,
+    b: Program,
+    values: list[int],
+    *,
+    executable: str,
+    timeout: int,
+    probe_pc: int | None = None,
+    raw_runtime: bool = False,
+    trace_storage: bool = False,
+    trace_stores: bool = False,
+    amsterdam_reservoir: int | None = None,
+    probe_sloads: int | None = None,
+    mir_gas_samples: list[dict] | None = None,
 ) -> dict:
+    if probe_sloads is not None and not a.world:
+        raise Unsupported("storage read probe requires an explicit MIR world")
+    if mir_gas_samples is not None and (not a.world or a.interface[1] != "mir"):
+        raise Unsupported("gas samples require an explicit MIR world")
     binary = shutil.which(executable)
     if binary is None:
         raise Unsupported(
             "build the Rust replay helper with `cargo build -p solar-tv-replay`"
         )
+    world_options = {}
+    if probe_pc is not None:
+        world_options["probe_pc"] = probe_pc
+    if raw_runtime:
+        world_options["raw_runtime"] = True
+    if trace_storage:
+        world_options["trace_storage"] = True
+    if trace_stores:
+        world_options["trace_stores"] = True
+    if amsterdam_reservoir is not None:
+        world_options["amsterdam_reservoir"] = amsterdam_reservoir
+    if probe_sloads is not None:
+        world_options["probe_sloads"] = probe_sloads
+    if mir_gas_samples is not None:
+        world_options["mir_gas_samples"] = mir_gas_samples
     try:
         result = subprocess.run(
             [binary],
-            input=replay_request(a, b, values),
+            input=replay_request(a, b, values, **world_options),
             capture_output=True,
             timeout=timeout,
             check=False,
