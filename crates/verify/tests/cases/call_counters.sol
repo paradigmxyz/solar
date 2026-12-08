@@ -172,3 +172,54 @@ contract SpecCallGuard {
         return IAnswer(x).f();
     }
 }
+
+// A library function runs in its caller's frame: the calls it makes count in the caller's
+// counters, through its summary too, and its own spec of them carries over.
+interface IPull {
+    function pull(address from, uint256 v) external returns (bool);
+    function peek() external view returns (uint256);
+}
+
+library PullLib {
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)]) + 1
+    function pullSpec(IPull t, uint256 v) internal {
+        t.pull(address(this), v);
+    }
+
+    /// @custom:ensures true
+    function pullQuiet(IPull t, uint256 v) internal {
+        t.pull(address(this), v);
+    }
+
+    /// @custom:ensures true
+    function peekQuiet(IPull t) internal view returns (uint256) {
+        return t.peek();
+    }
+}
+
+contract LibraryCallCounters {
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)])
+    function bad_lib_summary_no_call(IPull t, uint256 v) external {
+        PullLib.pullSpec(t, v);
+    }
+
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)]) + 1
+    function ok_lib_summary_counts(IPull t, uint256 v) external {
+        PullLib.pullSpec(t, v);
+    }
+
+    /// @custom:ensures forall address a :: __calls[a] == old(__calls[a])
+    function bad_lib_quiet_spec_no_call(IPull t, uint256 v) external {
+        PullLib.pullQuiet(t, v);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_lib_view_no_staticcall(IPull t) external view returns (uint256) {
+        return PullLib.peekQuiet(t);
+    }
+
+    /// @custom:ensures forall address a :: __calls[a] == old(__calls[a])
+    function ok_lib_view_no_call(IPull t) external view returns (uint256) {
+        return PullLib.peekQuiet(t);
+    }
+}

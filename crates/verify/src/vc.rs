@@ -7901,6 +7901,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env.insert(format!("@host.{k}"), v.clone());
             }
         }
+        // a library's call counters are its caller's: the library runs in the caller's frame
+        if library {
+            for k in crate::prog::CALL_COUNTERS {
+                if c.state.iter().any(|s| s.name == k)
+                    && let Some(hv) = self.env.get(&format!("@host.{k}")).cloned()
+                {
+                    self.env.insert(k.to_string(), hv);
+                }
+            }
+        }
         for ((n, ty), a) in f.params.iter().zip(&args) {
             let a = Self::coerce(ty, a.clone());
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
@@ -7988,6 +7998,24 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.spec_state_names(inv.expr).iter().all(|n| !own.contains(n)) {
                             let v = self.eval_spec(inv.expr)?;
                             self.assume(&v.t);
+                        }
+                    }
+                }
+                // A library function runs in this frame: the calls it makes count in this frame's
+                // call counters, whatever else it is trusted not to touch (a view or pure one
+                // only STATICCALLs).
+                if library && self.calls_out(c, f.item, &mut FxHashSet::default()) {
+                    for k in crate::prog::CALL_COUNTERS {
+                        if f.is_static() && k != "__staticcalls" {
+                            continue;
+                        }
+                        let hk = format!("@host.{k}");
+                        if let Some(hv) = self.env.get(&hk).cloned() {
+                            let v = self.fresh_var(k, &hv.ty);
+                            if c.state.iter().any(|s| s.name == k) {
+                                self.env.insert(k.to_string(), v.clone());
+                            }
+                            self.env.insert(hk, v);
                         }
                     }
                 }
