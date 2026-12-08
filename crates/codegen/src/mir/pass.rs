@@ -562,8 +562,7 @@ pub fn run_pipeline(gcx: Gcx<'_>, module: &mut Module, name: Option<&str>) -> bo
             .filter(|pass| pass.is_default(MirPhase::Lowered))
             .map(|pass| pass as &dyn MirPass)
             .collect::<Vec<_>>();
-        let (pass_changed, error) =
-            run_pipeline_stage(gcx, module, &passes, &mut local_summaries);
+        let (pass_changed, error) = run_pipeline_stage(gcx, module, &passes, &mut local_summaries);
         changed |= pass_changed;
         if error.is_some() {
             return changed;
