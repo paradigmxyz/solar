@@ -5338,10 +5338,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
         let callee = match &callee.kind {
             ExprKind::CallOptions(c, opts) => {
-                if let Some(o) = opts.iter().find(|o| o.name.name == sym::value) {
+                // every option is evaluated (it may revert); only the value is modelled
+                let mut value = None;
+                for o in opts.iter() {
                     let v = self.eval(o.value)?;
-                    self.call_value = Some(v.t);
+                    if o.name.name == sym::value {
+                        value = Some(v.t);
+                    }
                 }
+                self.call_value = value;
                 &**c
             }
             _ => {
@@ -5515,6 +5520,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                         for a in &argv {
                             self.eval(a)?;
                         }
+                        // The creation fails, and `new` reverts, where the constructor reverts,
+                        // the value exceeds this contract's balance, or (with a salt) the address
+                        // already holds code. None of that is decided here: outside a `try`, the
+                        // failure counts as possible.
+                        if self.try_call != Some(e.span) {
+                            self.reverts_if("true");
+                        }
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -5528,7 +5540,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // now holds new code
                             self.bump_code_epoch();
                             let r = self.fresh_var("created", &ty);
-                            // `new` reverts where the creation fails
+                            // past a failed creation only within a `try`, whose catch runs
                             self.assume(&format!("(not (= {} 0))", r.t));
                             self.created(&r.t, &cn);
                             return Ok(vec![r]);
@@ -5911,6 +5923,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                         };
                         // a high-level call with value reverts unless the value is sent
                         let value_t = value.clone();
+                        // the CALL itself fails, before the callee runs (so whatever its
+                        // interface promises), where the value exceeds this contract's balance
+                        if let Some(v) = value.as_deref()
+                            && self.try_call != Some(e.span)
+                            && let Some(short) = self.unfunded(v)
+                        {
+                            self.reverts_if(&short);
+                        }
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -7098,6 +7118,16 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// Debit `v` wei from this contract (EVM CALL moves value before the callee runs). With
     /// `ok`, only when the call succeeds, and success implies the balance covered it.
+    /// Where this contract's balance can't cover sending `v`, when the balance is tracked.
+    fn unfunded(&mut self, v: &str) -> Option<String> {
+        if self.in_library() {
+            let v = v.to_string();
+            return self.with_host(|s| s.unfunded(&v));
+        }
+        let (bal, this) = (self.env.get("__balance")?, self.env.get("this")?);
+        Some(format!("(< (select {} {}) {v})", bal.t, this.t))
+    }
+
     fn send_value(&mut self, v: &str, ok: Option<&str>) {
         if self.in_library() {
             let v = v.to_string();

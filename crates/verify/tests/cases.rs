@@ -1324,6 +1324,11 @@ fn super_skips_declarations() {
 }
 
 #[test]
+fn creation_failure() {
+    check("tests/cases/creation_failure.sol")
+}
+
+#[test]
 fn short_circuit() {
     check("tests/cases/short_circuit.sol")
 }
