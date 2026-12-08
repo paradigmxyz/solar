@@ -702,6 +702,10 @@ def check_mir_lowering(paths, solar, replay, version, timeout, function, verbose
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "transaction":
+        from . import transaction
+
+        return transaction.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "summarize":
         return audit.summarize(sys.argv[2:])
     parser = argparse.ArgumentParser(
