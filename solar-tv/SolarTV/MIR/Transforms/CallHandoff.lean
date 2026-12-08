@@ -74,7 +74,7 @@ staged input. Unpaid access stops before any child runs. -/
 theorem external (fuel : Nat) (cfg : MIR.State.Config) (ext : EVM.State.Config)
     (frame : MIR.State.Frame) (request : Request) (incoming : Nat) (budgets : List Nat)
     (fork : cfg.fork = .cancun) (externalFork : ext.fork = .cancun)
-    (_externalCfg : cfg.externalConfig = some ext) (valid : MIR.State.childConfig cfg = .ok ext)
+    (externalCfg : cfg.externalConfig = some ext)
     (ledger : cfg.messageGas = some budgets) (selected : budgets[frame.messageGas.length]? = some incoming)
     (input : expand frame.memory request.offset.toNat request.length.toNat = .ok frame.memory)
     (output : expand frame.memory 0 0 = .ok frame.memory) :
@@ -101,7 +101,7 @@ theorem external (fuel : Nat) (cfg : MIR.State.Config) (ext : EVM.State.Config)
   have fee : EVM.State.callBoundaryCharge ext frame.world (request.message frame.memory) 241 0
       (memoryWords frame.memory) (memoryWords frame.memory) = charge ext request frame.world := by
     exact charge_input ext request frame.world frame.memory (request.payload frame.memory) _
-  simp (config := { decide := true }) only [MIR.State.external, valid, Bind.bind, Except.bind,
+  simp (config := { decide := true }) only [MIR.State.external, externalCfg, MIR.State.required, Bind.bind, Except.bind,
     show cfg.fork.atLeast .amsterdam = false by simp [fork, Fork.atLeast, Fork.ordinal],
     Bool.false_eq_true, ite_false, ite_true, decide_true, decide_false, Bool.true_or, Request.args, List.length_cons, List.length_nil,
     Nat.reduceAdd, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.getD_some,
@@ -238,8 +238,7 @@ theorem agrees (fuel : Nat) (cfg : MIR.State.Config) (ext : EVM.State.Config)
     (request : Request) (rest : List Word) (budgets : List Nat)
     (op : MIR.State.MessageOp) (operands : List MIR.State.Operand)
     (fork : cfg.fork = .cancun) (externalFork : ext.fork = .cancun)
-    (externalCfg : cfg.externalConfig = some ext) (valid : MIR.State.childConfig cfg = .ok ext)
-    (environment : cfg.environment = frame.environment)
+    (externalCfg : cfg.externalConfig = some ext) (environment : cfg.environment = frame.environment)
     (depth : frame.environment.depth < 1024) (known : ext.unknownCode = none)
     (schema : EVM.State.available ext 241 = ⟨true,2600,0,7,1⟩)
     (inImage : frame.pc < code.size) (found : code.get? frame.pc = some 241)
@@ -272,7 +271,7 @@ theorem agrees (fuel : Nat) (cfg : MIR.State.Config) (ext : EVM.State.Config)
   rw [prepareAt ext code frame mir.world request rest externalFork known schema inImage found image
     shape height input (output _ input), args]
   simp only [Bind.bind, Except.bind]
-  rw [external fuel cfg ext mir request frame.gas budgets fork externalFork externalCfg valid ledger selected
+  rw [external fuel cfg ext mir request frame.gas budgets fork externalFork externalCfg ledger selected
     mirInput (output _ mirInput), environment, message]
   by_cases short : frame.gas < charge ext request mir.world
   · simp [short, EVM.State.stepExhausted, EVM.State.advance, Bind.bind, Except.bind,

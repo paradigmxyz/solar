@@ -1,52 +1,110 @@
-//! Independent direct-MIR world replay. Original IR is reparsed and interpreted; the fixture
-//! supplies storage, environment values and initial memory, never a translated recipe.
+//! Independent direct MIR state replay. Original IR is reparsed and interpreted,
+//! never compiled to EVM or reconstructed from the Lean importer's model.
 
 use super::{Input, Request, word};
-use alloy_primitives::{U256, keccak256};
+use alloy_primitives::U256;
+use serde::Deserialize;
 use serde_json::json;
 use solar_config::EvmVersion;
 use solar_evmir::op;
 use solar_mir_interpreter::{
-    Host, Options,
+    ExternalMessage, Host, MessageError, MessageOutput, Options, PendingChanges, PlacementRead,
     replay::{StateInput, StateOutcome, run_state},
 };
 use std::{collections::BTreeMap, str::FromStr};
 
-struct Context {
-    owner: U256,
+mod layout;
+mod messages;
+
+const TRACE_LIMIT: usize = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GasSample {
+    function: String,
+    block: usize,
+    instruction: usize,
+    gas: u64,
+}
+
+struct Context<'a> {
+    layout: layout::Layout,
+    native: messages::Native<'a>,
     reads: BTreeMap<u8, U256>,
     history: BTreeMap<U256, U256>,
     blobs: Vec<U256>,
-    balances: BTreeMap<U256, U256>,
-    nonces: BTreeMap<U256, u64>,
-    codes: BTreeMap<U256, Vec<u8>>,
-    storage: BTreeMap<U256, U256>,
-    transient: BTreeMap<U256, U256>,
-    warm_addresses: Vec<U256>,
-    warm_slots: Vec<(U256, U256)>,
     static_permission: bool,
+    debug_reverts: bool,
+    storage_trace: Option<Vec<(u8, U256, U256)>>,
+    probe_sloads: Option<usize>,
+    store_trace: Option<Vec<(U256, U256)>>,
+    gas_samples: &'a [GasSample],
 }
 
-impl Host for Context {
+impl Host for Context<'_> {
+    fn placement(&mut self, query: PlacementRead<'_>) -> Option<U256> {
+        self.layout.read(query)
+    }
+    fn gas_before(&mut self, function: &str, block: usize, instruction: usize) -> Option<U256> {
+        let (sample, rest) = self.gas_samples.split_first()?;
+        if sample.function != function || sample.block != block || sample.instruction != instruction
+        {
+            return None;
+        }
+        self.gas_samples = rest;
+        Some(U256::from(sample.gas))
+    }
+    fn code_image(&mut self) -> Option<Vec<u8>> {
+        self.layout.code.clone()
+    }
+    fn code(&mut self, address: U256) -> Option<Vec<u8>> {
+        self.native.code(address)
+    }
+    fn storage(&mut self, slot: U256) -> U256 {
+        self.native.storage(slot)
+    }
+    fn observe_storage(&mut self, opcode: u8, slot: U256, value: U256) {
+        if let Some(trace) = &mut self.storage_trace
+            && trace.len() <= TRACE_LIMIT
+        {
+            trace.push((opcode, slot, value));
+        }
+    }
+    fn stop_at_storage_read(&mut self) -> bool {
+        self.probe_sloads.as_mut().is_some_and(|remaining| {
+            *remaining -= 1;
+            *remaining == 0
+        })
+    }
+    fn observe_mstore(&mut self, address: U256, word: U256) {
+        if let Some(trace) = &mut self.store_trace
+            && trace.len() <= TRACE_LIMIT
+        {
+            trace.push((address, word));
+        }
+    }
+    fn transient(&mut self, slot: U256) -> U256 {
+        self.native.transient(slot)
+    }
+    fn message_with_memory(
+        &mut self,
+        message: ExternalMessage<'_>,
+        pending: PendingChanges<'_>,
+        memory: (u64, u64),
+    ) -> Result<MessageOutput, MessageError> {
+        self.native.message_with_memory(message, pending, memory)
+    }
+    fn is_static(&self) -> bool {
+        self.static_permission
+    }
     fn read(&mut self, opcode: u8, operands: &[U256]) -> Option<U256> {
         match (opcode, operands) {
             (op::BALANCE | op::EXTCODESIZE | op::EXTCODEHASH, &[address]) => {
-                self.warm(address);
-                let code = self.codes.get(&address).map(Vec::as_slice).unwrap_or_default();
-                Some(match opcode {
-                    op::BALANCE => self.balances.get(&address).copied().unwrap_or_default(),
-                    op::EXTCODESIZE => U256::from(code.len()),
-                    _ if code.is_empty()
-                        && self.nonces.get(&address).copied().unwrap_or_default() == 0
-                        && self.balances.get(&address).copied().unwrap_or_default().is_zero() =>
-                    {
-                        U256::ZERO
-                    }
-                    _ => U256::from_be_bytes(keccak256(code).0),
-                })
+                self.native.account_read(opcode, address)
             }
+            (op::SELFBALANCE, &[]) => Some(self.native.balance()),
             (op::BLOCKHASH, &[number]) => {
-                let current = *self.reads.get(&op::NUMBER)?;
+                let current = self.reads[&op::NUMBER];
                 Some(if number < current && current - number <= U256::from(256) {
                     self.history.get(&number).copied().unwrap_or_default()
                 } else {
@@ -60,35 +118,43 @@ impl Host for Context {
                     .copied()
                     .unwrap_or_default(),
             ),
+            (op::CODESIZE, []) => self.layout.code.as_ref().map(|c| U256::from(c.len())),
             (_, []) => self.reads.get(&opcode).copied(),
             _ => None,
         }
     }
 
-    fn storage(&mut self, slot: U256) -> U256 {
-        self.warm_slots.push((self.owner, slot));
-        self.storage.get(&slot).copied().unwrap_or_default()
+    fn destroy(
+        &mut self,
+        beneficiary: U256,
+        pending: PendingChanges<'_>,
+    ) -> Result<(), &'static str> {
+        self.native.destroy(beneficiary, pending)
     }
 
-    fn transient(&mut self, slot: U256) -> U256 {
-        // EIP-1153 transient storage is not part of the persistent access list.
-        self.transient.get(&slot).copied().unwrap_or_default()
+    fn builtin_gas(&mut self) -> Option<U256> {
+        self.native.builtin_gas()
     }
 
-    fn is_static(&self) -> bool {
-        self.static_permission
-    }
-}
-
-impl Context {
-    fn warm(&mut self, address: U256) {
-        self.warm_addresses.push(address);
+    fn debug_reverts(&self) -> bool {
+        self.debug_reverts
     }
 }
 
 pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], String> {
     if request.gas || input.gas_policy.is_some() || input.gas.is_some() {
         return Err("direct MIR replay does not assign EVM gas costs".into());
+    }
+    if input.probe_sloads.is_some_and(|count| !(1..=TRACE_LIMIT).contains(&count)) {
+        return Err("MIR storage probe count exceeds the replay limit".into());
+    }
+    if input.mir_gas_samples.len() > 128
+        || input
+            .mir_gas_samples
+            .iter()
+            .any(|sample| sample.function.len() > 256 || sample.gas > 30_000_000)
+    {
+        return Err("MIR gas samples exceed the replay limit".into());
     }
     if input.memory.size > 65536
         || !input.memory.size.is_multiple_of(32)
@@ -100,23 +166,31 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
         })
         || input.block.hashes.len() > 256
         || input.blob_hashes.len() > 64
+        || input.message_gas.as_ref().is_some_and(|budgets| {
+            budgets.len() > 128
+                || budgets.iter().any(|&g| g > 30_000_000)
+                || !input.creation_gas.is_empty()
+        })
+        || input.creation_gas.len() > 128
+        || input.creation_gas.iter().any(|&gas| gas > 30_000_000)
+        || !input.builtin_gas.is_empty()
+        || input.builtin_gas.iter().any(|&gas| gas > 30_000_000)
     {
         return Err("direct MIR replay input limit".into());
     }
     let owner = word(request, &input.address)?;
-    let caller = word(request, &input.caller)?;
-    let version = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
+    let root = input
+        .accounts
+        .iter()
+        .find(|a| word(request, &a.address).ok() == Some(owner))
+        .ok_or("missing MIR owner")?;
     let cells = |values: &[(String, String)]| {
         values
             .iter()
             .map(|(k, v)| Ok((word(request, k)?, word(request, v)?)))
             .collect::<Result<BTreeMap<_, _>, String>>()
     };
-    let root = input
-        .accounts
-        .iter()
-        .find(|account| word(request, &account.address).ok() == Some(owner))
-        .ok_or("missing MIR owner")?;
+    let version = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
     let fields = [
         (op::ADDRESS, input.address.as_str()),
         (op::CALLER, input.caller.as_str()),
@@ -143,57 +217,25 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
     ];
     let reads = fields
         .into_iter()
-        .map(|(op, value)| Ok((op, word(request, value)?)))
+        .map(|(op, v)| Ok((op, word(request, v)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let history = cells(&input.block.hashes)?;
     let blobs =
         input.blob_hashes.iter().map(|v| word(request, v)).collect::<Result<Vec<_>, _>>()?;
-    let mut balances = BTreeMap::new();
-    let mut nonces = BTreeMap::new();
-    let mut codes = BTreeMap::new();
-    for account in &input.accounts {
-        let address = word(request, &account.address)?;
-        balances.insert(address, word(request, &account.balance)?);
-        nonces.insert(address, account.nonce);
-        codes.insert(address, account.code.clone());
-    }
     let args = super::super::words(request, "arg")?;
-    let mut base_warm = vec![owner, caller];
-    base_warm.extend(
-        input.warm_addresses.iter().map(|a| word(request, a)).collect::<Result<Vec<_>, _>>()?,
-    );
-    base_warm.extend((1..=9).map(U256::from));
-    if version >= EvmVersion::Cancun {
-        base_warm.push(U256::from(10));
-    }
-    if version >= EvmVersion::Prague {
-        base_warm.extend((11..=17).map(U256::from));
-    }
-    if version >= EvmVersion::Osaka {
-        base_warm.push(U256::from(256));
-    }
-    if version >= EvmVersion::Shanghai {
-        base_warm.push(word(request, &input.block.coinbase)?);
-    }
-    let base_slots = input
-        .warm_slots
-        .iter()
-        .map(|(a, k)| Ok((word(request, a)?, word(request, k)?)))
-        .collect::<Result<Vec<_>, String>>()?;
     let execute = |text: &str| -> Result<String, String> {
-        let mut context = Context {
-            owner,
+        let mut host = Context {
+            layout: layout::Layout::parse(input)?,
+            native: messages::Native::new(request, input)?,
             reads: reads.clone(),
             history: history.clone(),
             blobs: blobs.clone(),
-            balances: balances.clone(),
-            nonces: nonces.clone(),
-            codes: codes.clone(),
-            storage: cells(&root.storage)?,
-            transient: cells(&root.transient)?,
-            warm_addresses: base_warm.clone(),
-            warm_slots: base_slots.clone(),
             static_permission: input.is_static,
+            debug_reverts: input.debug_reverts,
+            storage_trace: (input.trace_storage || input.probe_sloads.is_some()).then(Vec::new),
+            probe_sloads: input.probe_sloads,
+            store_trace: input.trace_stores.then(Vec::new),
+            gas_samples: &input.mir_gas_samples,
         };
         let execution = run_state(
             text,
@@ -204,111 +246,72 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
                 memory_size: input.memory.size,
                 calldata: &input.calldata,
             },
-            &mut context,
+            &mut host,
             Options { evm_version: version, fuel: 1_000_000, depth: 128 },
         )?;
-        let (status, values, data, memory, keep_world) = match execution.outcome {
-            StateOutcome::Return(values) => {
-                ("return", values, Vec::new(), Some(execution.memory), true)
-            }
-            StateOutcome::Success(data) => ("success", Vec::new(), data, None, true),
-            StateOutcome::Revert(data) => ("revert", Vec::new(), data, None, false),
-            StateOutcome::OutOfGas => ("out-of-gas", Vec::new(), Vec::new(), None, false),
-            StateOutcome::Invalid => ("exception", Vec::new(), Vec::new(), None, false),
-            StateOutcome::Unsupported(reason) => return Err(reason),
-        };
-        for &(key, _) in &execution.storage {
-            context.warm_slots.push((owner, key));
-        }
-        let mut storage = context.storage;
-        let mut transient = context.transient;
-        if keep_world {
-            for &(key, value) in &execution.storage {
-                storage.insert(key, value);
-            }
-            for &(key, value) in &execution.transient {
-                transient.insert(key, value);
-            }
-        }
-        let normalized = |slots: &BTreeMap<U256, U256>| {
-            slots
-                .iter()
-                .filter(|(_, value)| !value.is_zero())
-                .map(|(key, value)| json!([key.to_string(), value.to_string()]))
-                .collect::<Vec<_>>()
-        };
-        let keep_transient = status == "return";
-        let mut accounts = input
-            .accounts
-            .iter()
-            .map(|account| {
-                let address = word(request, &account.address)?;
-                let is_root = address == owner;
-                let slots = if is_root { storage.clone() } else { cells(&account.storage)? };
-                let transient =
-                    if is_root { transient.clone() } else { cells(&account.transient)? };
-                Ok((
-                    address,
-                    json!([
-                        address.to_string(),
-                        account.nonce.to_string(),
-                        account.balance,
-                        account.code,
-                        normalized(&slots),
-                        if keep_transient { normalized(&transient) } else { Vec::new() },
-                        false,
-                        false
-                    ]),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        accounts.sort_by_key(|(address, _)| *address);
-        let mut warm_addresses = Vec::new();
-        let mut warm_slots = Vec::new();
-        if keep_transient {
-            for address in context.warm_addresses {
-                if !warm_addresses.contains(&address) {
-                    warm_addresses.push(address);
-                }
-            }
-            for slot in context.warm_slots {
-                if !warm_slots.contains(&slot) {
-                    warm_slots.push(slot);
-                }
-            }
-            warm_addresses.sort_unstable();
-            warm_slots.sort_unstable();
-        }
-        let logs = if keep_world {
-            execution
-                .logs
-                .iter()
-                .map(|log| {
-                    json!([
-                        owner.to_string(),
-                        log.topics.iter().map(|topic| topic.to_string()).collect::<Vec<_>>(),
-                        log.data
-                    ])
-                })
-                .collect::<Vec<_>>()
+        let mut observation = if matches!(&execution.outcome, StateOutcome::StorageReadCut) {
+            json!({"outcome":"storage-read-cut", "memory":execution.memory})
         } else {
-            Vec::new()
+            if input.probe_sloads.is_some() {
+                return Err(match execution.outcome {
+                    StateOutcome::Unsupported(reason) => reason,
+                    _ => "MIR replay ended before the requested storage read".into(),
+                });
+            }
+            let (status, values, data, memory, keep_transient) = match execution.outcome {
+                StateOutcome::Return(values) => {
+                    ("return", values, Vec::new(), Some(execution.memory), true)
+                }
+                StateOutcome::Success(data) => ("success", Vec::new(), data, None, false),
+                StateOutcome::Revert(data) => ("revert", Vec::new(), data, None, false),
+                StateOutcome::OutOfGas => ("out-of-gas", Vec::new(), Vec::new(), None, false),
+                StateOutcome::Invalid => ("exception", Vec::new(), Vec::new(), None, false),
+                StateOutcome::StorageReadCut => unreachable!("no storage read probe was requested"),
+                StateOutcome::Unsupported(reason) => return Err(reason),
+            };
+            host.native.flush(PendingChanges {
+                storage: &execution.storage,
+                transient: &execution.transient,
+                logs: &execution.logs,
+            });
+            let keep_world = matches!(status, "return" | "success");
+            let mut observation = host.native.finish(keep_transient, keep_world)?;
+            let data = json!(data);
+            let values = json!(values.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+            observation["outcome"] = json!(status);
+            observation["values"] = values;
+            observation["data"] = data;
+            observation["memory"] = json!(memory);
+            observation["returndata"] =
+                json!(if keep_transient { execution.return_data } else { Vec::new() });
+            observation
         };
-        Ok(json!({
-            "returndata": if status == "return" { execution.return_data } else { Vec::new() },
-            "warm_addresses": warm_addresses.iter().map(U256::to_string).collect::<Vec<_>>(),
-            "warm_slots": warm_slots.iter().map(|(a, k)| json!([a.to_string(), k.to_string()])).collect::<Vec<_>>(),
-            "creation_index": 0,
-            "boundary_budgets": null,
-            "message_gas": [],
-            "outcome": status,
-            "values": values.iter().map(U256::to_string).collect::<Vec<_>>(),
-            "data": data,
-            "memory": memory,
-            "accounts": accounts.into_iter().map(|(_, account)| account).collect::<Vec<_>>(),
-            "logs": logs,
-        })
-        .to_string())
+        if let Some(trace) = host.storage_trace {
+            if trace.len() > TRACE_LIMIT {
+                return Err("MIR storage trace exceeds the replay limit".into());
+            }
+            observation["storage_trace"] = json!(
+                trace
+                    .into_iter()
+                    .map(|(opcode, slot, value)| (opcode, slot.to_string(), value.to_string()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(trace) = host.store_trace {
+            if trace.len() > TRACE_LIMIT {
+                return Err("MIR memory store trace exceeds the replay limit".into());
+            }
+            observation["store_trace"] = json!(
+                trace
+                    .into_iter()
+                    .map(|(address, word)| (address.to_string(), word.to_string()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !host.gas_samples.is_empty() {
+            return Err("MIR replay ended with unused gas samples".into());
+        }
+        Ok(observation.to_string())
     };
     Ok([execute(&request.before)?, execute(&request.after)?])
 }

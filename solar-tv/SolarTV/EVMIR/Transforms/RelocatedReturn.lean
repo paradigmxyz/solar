@@ -63,6 +63,8 @@ private def lift (cfg : State.Config) (image : State.CodeChunks) (producer retur
         return .saveReturn :: (← lift cfg image producer returnPc fuel (next :: rest))
       else none
     else if let some target := inst.immediate then
+      -- A push must be available on the selected fork; PUSH0 is invalid before Shanghai.
+      if !(State.available cfg inst.opcode).available then none else
       let jump ← decode image inst.next
       if next = inst.next && jump.opcode = 0x57 then
         let afterJump ← rest.head?

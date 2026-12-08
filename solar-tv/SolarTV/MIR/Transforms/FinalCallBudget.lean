@@ -49,12 +49,13 @@ private theorem cappedExternal (cfg : Config) (entry frame : Frame) (fuel : Nat)
     external fuel (withBudget cfg entry budget) frame 0xf1 [target,0,offset,length,0,0] (some b) := by
   have newer : (withBudget cfg entry budget).fork.atLeast .amsterdam = false := by
     simp [withBudget, fork, Fork.atLeast, Fork.ordinal]
-  cases childResult : childConfig (withBudget cfg entry budget) with
-  | error _ => simp [external, childResult, Bind.bind, Except.bind]
-  | ok config =>
-    simp [external, childResult, newer, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  cases cfgResult : (withBudget cfg entry budget).externalConfig with
+  | none => simp [external, required, cfgResult, Bind.bind, Except.bind]
+  | some ext =>
+    simp [external, required, cfgResult, newer,
+      Bind.bind, Except.bind, Pure.pure, Except.pure]
     have same (mem : List Byte) (message : Calls.Message) (resolution : Nat) :=
-      cappedBudget cfg entry frame config mem message 0xf1 resolution budget a b fork sameIndex ha hb
+      cappedBudget cfg entry frame ext mem message 0xf1 resolution budget a b fork sameIndex ha hb
     simp only [same]
 
 theorem changeRequest (cfg : Config) (frame : Frame) (fuel : Nat)

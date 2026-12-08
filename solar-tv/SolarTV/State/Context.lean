@@ -21,7 +21,6 @@ structure Block where
   slot : BitVec 64 := 0
   hashes : Slots := []
   blobs : List Word := []
-  deriving DecidableEq
 
 
 def blockHash (context : Block) (number : Word) : Word :=
