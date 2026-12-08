@@ -10,8 +10,8 @@
 //! run's request: the edited stage under its own name, the run's other stages and documents
 //! copied, and the stage manifest and assembly certificates bound to the edit. It returns the
 //! [`CertifyRequest`] of the mutant, whose `negative` names the mutation and the class of refusal
-//! it must get. The classes are data: `negatives.json` ([`Table`]) maps every
-//! mutation id to its expected class.
+//! it must get. The classes are solidity-lean's: [`Table`] reads each mutation's from its entry in
+//! solidity-lean's table (`Certify/Negative/table.json`), never from a copy of its own.
 
 use crate::{Error, Result, util};
 use alloy_primitives::U256;
@@ -168,6 +168,20 @@ impl Mutation {
     /// The mutation of an id.
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|m| m.id() == id)
+    }
+
+    /// The id of the mutation's entry in solidity-lean's table ([`LEAN_TABLE`]), which names the
+    /// stage it edits by role: `<last>` for the final EVM IR, `<mir>` for a MIR pass's output and
+    /// `<last-mir>` for the last MIR.
+    pub fn lean_id(self) -> String {
+        let id = self.id();
+        match self {
+            Self::MirSwapResults | Self::MirUnboundResult => {
+                format!("<last-mir>-{}", &id["mir-".len()..])
+            }
+            _ if self.is_mir() => format!("<mir>-{}", &id["mir-".len()..]),
+            _ => format!("<last>-{}", &id["evm-".len()..]),
+        }
     }
 
     /// Whether it edits lowered MIR (otherwise scheduled or later EVM IR).
@@ -972,44 +986,99 @@ fn edit_mir(
 
 /// One mutation's entry in the mutant table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Entry {
     /// The class of refusal its mutant must get (`TheoremResult::class`).
     pub expected_class: String,
-    /// What the mutation does, in words.
+    /// What the mutation does, in words: the Lean entry's `edit`.
     pub description: String,
 }
 
-/// The mutant table (`negatives.json`): every mutation's expected class, by id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The mutant table: every mutation's expected class, by id, read from solidity-lean's table
+/// ([`LEAN_TABLE`], [`Table::from_lean`]), the one place the classes are written.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     /// The entries, by mutation id.
     pub mutants: BTreeMap<String, Entry>,
 }
 
-/// The table this crate ships, `crates/certify/negatives.json`.
-pub const TABLE: &str = include_str!("../negatives.json");
+/// solidity-lean's negative-control table, relative to its checkout: what `certify negatives
+/// table` writes from `Certify.Negative.table`.
+pub const LEAN_TABLE: &str = "Certify/Negative/table.json";
+
+/// The SHA-256 of [`LEAN_TABLE`] at the pinned solidity-lean commit. [`Table::read_lean`] refuses
+/// a checkout whose table differs, and the tests check the copy they read
+/// (`tests/fixtures/negatives/table.json`) against it, so a pin that changes the table fails both
+/// until the copy and this digest are taken from the new pin.
+pub const LEAN_TABLE_SHA256: &str =
+    "f944a014c57d32b289812c8934852d6ca537fa03c70517a7fad1e42be349a2a9";
+
+/// One entry of solidity-lean's table, the fields the driver reads.
+#[derive(Clone, Debug, Deserialize)]
+struct LeanEntry {
+    id: String,
+    expected_class: Option<String>,
+    #[serde(default)]
+    acceptable_classes: Vec<String>,
+    #[serde(default)]
+    control: bool,
+    #[serde(default)]
+    edit: String,
+}
 
 impl Table {
-    /// Reads a table and checks it: an entry for every mutation, none for an unknown id, and no
-    /// empty class.
-    pub fn parse(text: &str) -> Result<Self> {
-        let table: Self = serde_json::from_str(text)
-            .map_err(|e| Error::Other(format!("the mutant table: {e}")))?;
+    /// The table of solidity-lean's table text ([`LEAN_TABLE`]): each mutation's entry is the
+    /// Lean entry of its [`Mutation::lean_id`]. Refuses a mutation with no Lean entry, or whose
+    /// entry is a control, has no expected class or accepts further classes (a control compares
+    /// one class).
+    pub fn from_lean(text: &str) -> Result<Self> {
+        let entries: Vec<LeanEntry> = serde_json::from_str(text)
+            .map_err(|e| Error::Other(format!("the mutant table: {LEAN_TABLE}: {e}")))?;
+        let mut mutants = BTreeMap::new();
+        let mut problems = Vec::new();
+        for &m in Mutation::ALL {
+            let lean_id = m.lean_id();
+            let mut found = entries.iter().filter(|e| e.id == lean_id);
+            let (Some(e), None) = (found.next(), found.next()) else {
+                problems.push(format!("{m}: {LEAN_TABLE} has not one entry {lean_id}"));
+                continue;
+            };
+            let class = e.expected_class.as_deref().map(str::trim).unwrap_or_default();
+            if e.control || class.is_empty() {
+                problems.push(format!("{m}: {lean_id} expects no refusal class"));
+            } else if !e.acceptable_classes.is_empty() {
+                problems.push(format!(
+                    "{m}: {lean_id} also accepts {}",
+                    e.acceptable_classes.join(", ")
+                ));
+            } else {
+                let entry = Entry { expected_class: class.into(), description: e.edit.clone() };
+                mutants.insert(m.id().to_string(), entry);
+            }
+        }
+        if !problems.is_empty() {
+            return Err(Error::Other(format!("the mutant table: {}", problems.join("; "))));
+        }
+        let table = Self { mutants };
         table.validate()?;
         Ok(table)
     }
 
-    /// Reads and checks the table at `path`.
-    pub fn load(path: &Path) -> Result<Self> {
-        Self::parse(&util::read_to_string(path)?)
-            .map_err(|e| Error::Other(format!("{}: {e}", path.display())))
-    }
-
-    /// The table this crate ships, checked.
-    pub fn builtin() -> Result<Self> {
-        Self::parse(TABLE)
+    /// The table of the solidity-lean checkout `checkout`: its [`LEAN_TABLE`], which must be the
+    /// pinned commit's ([`LEAN_TABLE_SHA256`]).
+    pub fn read_lean(checkout: &Path) -> Result<Self> {
+        let path = checkout.join(LEAN_TABLE);
+        let bytes = std::fs::read(&path)
+            .map_err(|e| Error::Other(format!("the mutant table: {}: {e}", path.display())))?;
+        let digest = util::sha256_hex(&bytes);
+        if digest != LEAN_TABLE_SHA256 {
+            return Err(Error::Other(format!(
+                "the mutant table: {} has SHA-256 {digest}, not the pinned {LEAN_TABLE_SHA256}",
+                path.display()
+            )));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| Error::Other(format!("the mutant table: {}: {e}", path.display())))?;
+        Self::from_lean(&text)
     }
 
     /// Checks that the table has an entry for every mutation, none for an unknown id, and no
@@ -1817,7 +1886,7 @@ mod tests {
 
     #[test]
     fn table() {
-        let t = Table::builtin().expect("the shipped table is valid");
+        let t = lean_table();
         assert_eq!(t.mutants.len(), Mutation::ALL.len());
         for m in Mutation::ALL {
             assert_eq!(Mutation::from_id(m.id()), Some(*m));
@@ -1836,9 +1905,108 @@ mod tests {
                 "the mutant table: no entry for evm-no-log; unknown ids evm-made-up; no expected class for evm-made-up"
             ]
         );
-        let e =
-            Table::parse("{\"mutants\": {}, \"extra\": 1}").expect_err("unknown field").to_string();
-        assert!(e.starts_with("the mutant table: unknown field"), "{e}");
+    }
+
+    /// solidity-lean's table at the pin, the copy the tests read.
+    fn lean_table_text() -> String {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/negatives/table.json");
+        util::read_to_string(&path).expect("read")
+    }
+
+    fn lean_table() -> Table {
+        Table::from_lean(&lean_table_text()).expect("the pinned table")
+    }
+
+    /// The copy is the pinned table, and a checkout is read only at that table.
+    #[test]
+    fn lean_table_is_the_pinned_one() {
+        assert_eq!(util::sha256_hex(lean_table_text().as_bytes()), LEAN_TABLE_SHA256);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(LEAN_TABLE);
+        util::write(&path, lean_table_text()).expect("write");
+        assert_eq!(Table::read_lean(dir.path()).expect("the pinned table"), lean_table());
+        util::write(&path, lean_table_text().replace("stage_check", "mismatch")).expect("write");
+        let e = Table::read_lean(dir.path()).expect_err("another table").to_string();
+        assert!(e.contains(&format!("not the pinned {LEAN_TABLE_SHA256}")), "{e}");
+    }
+
+    /// Every mutation takes its class from its own Lean entry: the call value check's is the
+    /// entry `<last>-no-callvalue-check`, refused as `stage_check`, as are all the others at the
+    /// pin.
+    #[test]
+    fn classes_are_the_lean_entries() {
+        let t = lean_table();
+        let callvalue = t.negative(Mutation::NoCallvalueCheck).expect("entry");
+        assert_eq!(callvalue.id, "evm-no-callvalue-check");
+        assert_eq!(callvalue.expected_class, "stage_check");
+        assert_eq!(
+            t.mutants["evm-no-callvalue-check"].description,
+            "the jumpi after callvalue as a pop (the call goes on instead of reverting)"
+        );
+        let lean: Vec<(String, String)> = Mutation::ALL
+            .iter()
+            .map(|m| (m.lean_id(), t.negative(*m).expect("entry").expected_class))
+            .collect();
+        assert!(lean.iter().all(|(_, c)| c == "stage_check"), "{lean:?}");
+        let ids: Vec<&str> = lean.iter().map(|(id, _)| id.as_str()).collect();
+        assert_data_eq!(
+            ids.join("\n"),
+            str![[r#"
+<last>-add-sub
+<last>-sstore-key
+<last>-no-callvalue-check
+<last>-no-overflow-check
+<last>-no-log
+<last>-no-keccak
+<last>-log-topic
+<last>-log-offset
+<last>-mapping-key
+<last>-mapping-slot
+<last>-nested-mapping-key
+<last>-log-swap-topics
+<last>-no-storage-check
+<last>-no-all-ones-branch
+<last>-mul-add
+<last>-no-narrow-check
+<last>-call-kind
+<last>-no-call-check
+<last>-jump-table
+<last>-loop-add-sub
+<last>-loop-exit
+<mir>-wrote
+<mir>-wrote-cast
+<mir>-wrote-phi
+<mir>-wrote-op
+<last-mir>-swap-results
+<last-mir>-unbound-result
+"#]]
+        );
+    }
+
+    /// A Lean table without a mutation's entry, or whose entry is a control or accepts further
+    /// classes, is refused.
+    #[test]
+    fn lean_table_refusals() {
+        let mut entries: Vec<serde_json::Value> =
+            serde_json::from_str(&lean_table_text()).expect("json");
+        for e in &mut entries {
+            match e["id"].as_str() {
+                Some("<last>-no-log") => e["id"] = "<last>-no-logs".into(),
+                Some("<last>-add-sub") => e["control"] = true.into(),
+                Some("<mir>-wrote") => e["acceptable_classes"] = serde_json::json!(["mismatch"]),
+                Some("<last>-mul-add") => e["expected_class"] = serde_json::Value::Null,
+                _ => {}
+            }
+        }
+        let text = serde_json::to_string(&entries).expect("json");
+        let e = Table::from_lean(&text).expect_err("refused").to_string();
+        assert_data_eq!(
+            e,
+            str![
+                "the mutant table: evm-add-sub: <last>-add-sub expects no refusal class; evm-no-log: Certify/Negative/table.json has not one entry <last>-no-log; evm-mul-add: <last>-mul-add expects no refusal class; mir-wrote: <mir>-wrote also accepts mismatch"
+            ]
+        );
     }
 
     fn run_dir(dir: &Path, files: &[(&str, StageKind, Option<&str>, &Stage)]) -> CertifyRequest {
@@ -1913,7 +2081,7 @@ mod tests {
     }
 
     fn the_table() -> Table {
-        Table::builtin().expect("table")
+        lean_table()
     }
 
     /// Every file under `dir`, relative to it, sorted.
@@ -2232,7 +2400,7 @@ the run as written: written
             constructor_widths: vec![],
             negative: None,
         };
-        let table = Table::builtin().expect("table");
+        let table = lean_table();
         let mut lines = Vec::new();
         for &m in Mutation::ALL {
             let Ok(edited) = m.apply(&stage, m.needs_input().then_some(&stage)) else { continue };

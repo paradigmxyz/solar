@@ -1139,8 +1139,8 @@ pub fn run_prepare(
         };
 
     // The negative controls: each mutant of the run's stages through Lean in its own directory,
-    // passed when a report refuses it with the class the mutant table expects
-    // (guard::run_controls).
+    // passed when a report refuses it with the class solidity-lean's table expects
+    // (negatives::Table::read_lean, guard::run_controls).
     let mut negatives = Vec::new();
     if status != Status::Rejected {
         let _ = writeln!(out, "== 5. negative controls");
@@ -1150,7 +1150,7 @@ pub fn run_prepare(
             negatives.push(guard::NEGATIVES_SKIPPED.to_string());
             None
         } else {
-            let table = crate::negatives::Table::builtin()?;
+            let table = crate::negatives::Table::read_lean(&lean_dir)?;
             guard::remove_negative_modules(&lean_dir, &request.name)?;
             let manifest_doc = request
                 .documents

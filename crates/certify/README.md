@@ -270,13 +270,13 @@ is still admitted.
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
-- The negative controls: unless the run passes `--no-negatives`, each mutation of
-  `negatives.json` with a site in the run's stages is written as a mutant in its own directory,
+- The negative controls: unless the run passes `--no-negatives`, each mutation with a site in
+  the run's stages is written as a mutant in its own directory,
   `negatives/<id>/` (`guard::write_mutants`), and goes through Lean there: the directory, held,
   is the one each step mounts, so Lean reads the mutant's request at
   `<mount>/certify_request.json` and writes only its reports. Each control's builds are guarded
   as the run's are. A control passes when a report of its parts or its final check refuses some
-  theorem with the class the table expects, wherever it does: the class alone is credited, not
+  theorem with the class solidity-lean's table expects, wherever it does: the class alone is credited, not
   the obligation it is refused at. A run whose mutants cannot be written, or any of whose
   controls does not pass, records the caveat `negatives: ...` and stays below `CERTIFIED`, as
   a run with `--no-negatives` does.
@@ -315,8 +315,9 @@ Relative to the run's own directory under `target/certify/runs` (`run::Layout`),
 - `lake`: `lake build` of the module list Lean's report names, behind a trait tests fake.
 - `scan`: the export checks and the code scan.
 - `verdict`: the driver's last line and exit status.
-- `negatives`: typed edits of stage documents for the negative controls; the expected refusal
-  classes are data, in `negatives.json`.
+- `negatives`: typed edits of stage documents for the negative controls; each expected refusal
+  class is the one solidity-lean's `Certify/Negative/table.json` gives the mutation's entry, read
+  from the pinned checkout (whose table must have the digest `LEAN_TABLE_SHA256`).
 
 ## Tests
 

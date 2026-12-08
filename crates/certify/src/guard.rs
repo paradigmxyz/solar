@@ -714,6 +714,24 @@ vendor build: true
         }
     }
 
+    /// The call value control expects the class of its entry in solidity-lean's pinned table,
+    /// `stage_check`: a mutant refused as `stage_check` passes and one refused only as
+    /// `mismatch`, the class the driver's own table used to give, does not.
+    #[test]
+    fn controls_expect_the_lean_class() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/negatives/table.json");
+        let table = Table::from_lean(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let negative = table.negative(Mutation::NoCallvalueCheck).unwrap();
+        let refused = |got: &[&str]| control(&negative.id, &negative.expected_class, Some(got));
+        assert!(refused(&["stage_check"]).passed());
+        assert!(!refused(&["mismatch"]).passed());
+        assert_data_eq!(
+            refused(&["mismatch"]).line(),
+            str!["negative evm-no-callvalue-check: refused as mismatch (expected stage_check)"]
+        );
+    }
+
     /// A control passes when the expected class is among those refused, wherever it was.
     #[test]
     fn control_lines() {
