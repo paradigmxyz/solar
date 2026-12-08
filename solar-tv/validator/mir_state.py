@@ -127,7 +127,7 @@ def operation(value, definitions):
             expression = ".comparison .eq 256"
             args = [*args, {"kind": "constant", "value": "0", "type": {"bits": 256}}]
         elif name in {"addmod", "mulmod"}:
-            expression = f".ternary .{name}"
+            expression = f".ternary .{name} false"
         elif name in {
             "mload",
             "mstore",
@@ -169,8 +169,6 @@ def operation(value, definitions):
         elif name in {"sload", "sstore", "tload", "tstore"}:
             expression = f".storage {'true' if name.startswith('t') else 'false'} {'true' if name.endswith('store') else 'false'}"
         elif name in {
-            "address",
-            "origin",
             "caller",
             "callvalue",
             "gasprice",
@@ -191,7 +189,7 @@ def operation(value, definitions):
             "blobbasefee",
             "slotnum",
         }:
-            expression = f".environment {opcode}"
+            expression = f".context (.environment {opcode})"
         elif name in {"log0", "log1", "log2", "log3", "log4"}:
             expression = f".log {name[-1]}"
         else:
@@ -227,7 +225,7 @@ def operation(value, definitions):
             layout += f" {bits}"
         variants = value["variants"]
         bound = "none" if variants is None else f"some {number(variants, 257)}"
-        expression = f".storageArray ({layout}) ({bound})"
+        expression = f".object (.array ({layout}) ({bound}))"
     elif kind == "address_call":
         name = value["name"]
         if name not in {"call", "staticcall", "delegatecall"}:
@@ -235,7 +233,7 @@ def operation(value, definitions):
         opcode = number(definitions[name]["opcode"], 256)
         return (
             f"some {opcode}",
-            f".external (.address {opcode} {'true' if value['value'] else 'false'})",
+            f".external (.address {opcode} false {'true' if value['value'] else 'false'} false false false)",
             args,
         )
     elif kind == "returndata_bytes":
@@ -255,26 +253,26 @@ def operation(value, definitions):
         "clear_storage_words",
     }:
         expression = {
-            "validate_storage_bytes": ".storageBytes .validate",
-            "load_storage_bytes": ".storageBytes .load",
-            "store_storage_bytes": ".storageBytes .store",
-            "clear_storage_words": ".storageBytes .clear",
+            "validate_storage_bytes": ".object (.bytes .validate)",
+            "load_storage_bytes": ".object (.bytes .load)",
+            "store_storage_bytes": ".object (.bytes .store)",
+            "clear_storage_words": ".object (.bytes .clear)",
         }[kind]
     elif kind == "store_storage_bytes_literal":
         raw = value["bytes"]
         if not isinstance(raw, list) or len(raw) > 65536:
             raise Unsupported("MIR constant data limit of 64 KiB")
         expression = (
-            ".storageBytes (.literal ["
+            ".object (.bytes (.literal ["
             + ",".join(number(byte, 256) for byte in raw)
-            + "])"
+            + "]))"
         )
     elif kind == "data_copy":
         raw = value["bytes"]
         if not isinstance(raw, list) or len(raw) > 65536:
             raise Unsupported("MIR constant data limit of 64 KiB")
         data = "[" + ",".join(number(byte, 256) for byte in raw) + "]"
-        expression = f".dataCopy {data} {number(value['offset'])}"
+        expression = f".dataCopy 0 (some {data}) [] {number(value['offset'])}"
     elif kind in {"mapping_slot", "mapping_slot_bytes", "array_data_slot"}:
         expression = {
             "mapping_slot": ".slot .mapping",
@@ -323,7 +321,7 @@ def operation(value, definitions):
             if value["panic"] is None
             else f"(some {number(value['panic'], 256)})"
         )
-        expression = f".check {'true' if value['zero'] else 'false'} {panic}"
+        expression = f".check {'true' if value['zero'] else 'false'} {panic} none"
     else:
         raise Unsupported("unknown MIR model operation")
     return "none", expression, args
@@ -376,7 +374,7 @@ def function_body(value, definitions):
     params = "[" + ",".join(f"({value_type(ty)})" for ty in value["params"]) + "]"
     returns = "[" + ",".join(f"({value_type(ty)})" for ty in value["returns"]) + "]"
     blocks = "[" + ",".join(block(b, definitions) for b in value["blocks"]) + "]"
-    return f"({number(value['id'])},⟨{params},{returns},{blocks}⟩)"
+    return f"({number(value['id'])},⟨{params},{returns},{blocks},none⟩)"
 
 
 def translate(text, solar, version, fixture, timeout, function, replay=None):
@@ -456,7 +454,18 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         solar, version, fixture, timeout, replay, root_is_mir=True
     ).replace("tvWorldConfig", "mirExternalConfig")
     external_config = "some mirExternalConfig"
-    config += f"def mirWorldConfig : MIR.State.Config := ⟨.{version},{env},{world.context_expression(fixture)},[{','.join(available)}],{'true' if entry else 'false'},128,{external_config},{fixture['creation_gas']}⟩\n"
+    message_gas = (
+        "none"
+        if not fixture.get("message_gas")
+        else "some [" + ",".join(map(str, fixture["message_gas"])) + "]"
+    )
+    config += (
+        f"def mirWorldConfig : MIR.State.Config := "
+        f"⟨.{version},{env},{world.context_expression(fixture)},"
+        f"[{','.join(available)}],{'true' if entry else 'false'},128,"
+        f"{external_config},{fixture['creation_gas']},({{}} : MIR.State.Layout),"
+        f"[],false,{message_gas}⟩\n"
+    )
     boundary_inputs = []
     for index, ty in enumerate(params):
         for path, leaf in leaf_paths(ty):
@@ -479,7 +488,8 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         f"let accounts : List Execution.Account := {world.accounts_expression(fixture)}\n"
         f"let journal : Execution.Journal := ⟨accounts,accounts,[{warm_addresses}],[{warm_slots}],[],0⟩\n"
         f"let memory : List Execution.Byte := {fixture['memory']['data']} ++ List.replicate {fixture['memory']['size'] - len(fixture['memory']['data'])} 0\n"
-        f"MIR.State.execute {fixture['fuel']} mirWorldConfig {functions} {entry_id} ⟨journal,memory,{arguments},[],[],0⟩"
+        f"MIR.State.execute {fixture['fuel']} mirWorldConfig {functions} {entry_id} "
+        f"⟨journal,memory,{arguments},[],[],0,0,[]⟩"
     )
     return Program(
         (

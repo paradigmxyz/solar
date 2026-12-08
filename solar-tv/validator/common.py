@@ -2,7 +2,7 @@
 
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 class Unsupported(ValueError):
@@ -36,6 +36,10 @@ class Program:
     world: dict | None = None
     label_offset: int | None = None
     label_width: int | None = None
+    import_evidence: dict = field(default_factory=dict)
+    symbolic_mir: dict | None = None
+    import_certificate: str | None = None
+    import_obligation: str | None = None
 
 
 def lines(text: str) -> list[str]:

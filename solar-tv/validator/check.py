@@ -33,7 +33,9 @@ UNFOLD = (
 )
 
 
-def run(args: list, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+def run(
+    args: list, cwd: Path, timeout: int, *, env: dict | None = None
+) -> subprocess.CompletedProcess:
     # Lake spawns Lean. A timeout must reap the entire invocation, not leave the
     # prover consuming CPU after the driver has reported an inconclusive result.
     with subprocess.Popen(
@@ -42,6 +44,7 @@ def run(args: list, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=env,
         start_new_session=os.name != "nt",
     ) as process:
         try:
@@ -209,7 +212,8 @@ def definition(name: str, program: Program) -> str:
     return f"def {name} {args} : {program.result_type} :=\n{body}\n"
 
 
-def build_model(timeout: int) -> subprocess.CompletedProcess:
+def build_model(timeout: int, module: str | None = None) -> subprocess.CompletedProcess:
+    _ = module
     # Multiple compiler workers can enter on a cold Lake cache. Only the build
     # needs exclusion; independent pair proofs can run in parallel afterward.
     if os.name == "nt":
@@ -560,6 +564,19 @@ def main() -> int:
         "--prune", action="store_true", help="check a removed MIR function's callers"
     )
     parser.add_argument(
+        "--entry-trace", action="store_true", help="check a complete entry trace"
+    )
+    parser.add_argument(
+        "--interaction-trace", action="store_true", help="check interaction traces"
+    )
+    parser.add_argument(
+        "--valid-heap", action="store_true", help="use a valid-heap assumption"
+    )
+    parser.add_argument("--stack-schedule", help="check one block's stack schedule")
+    parser.add_argument(
+        "--entry-stack", action="store_true", help="check an entry stack domain"
+    )
+    parser.add_argument(
         "--stack-height", type=int, help="fixed incoming EVM window height"
     )
     parser.add_argument(
@@ -603,6 +620,16 @@ def main() -> int:
             )
         if args.prune:
             raise Unsupported("prune proofs are not implemented in this checker")
+        if (
+            args.entry_trace
+            or args.interaction_trace
+            or args.valid_heap
+            or args.stack_schedule
+            or args.entry_stack
+        ):
+            raise Unsupported(
+                "CFG, trace and schedule certificates are not implemented in this checker"
+            )
         solar = shutil.which(args.solar)
         if not solar or args.timeout <= 0:
             raise Unsupported(
