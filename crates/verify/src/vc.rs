@@ -125,6 +125,10 @@ pub(crate) struct Vc<'p, 'a> {
     /// The span of the call a try statement makes: a revert there runs a catch clause instead of
     /// reverting us.
     try_call: Option<Span>,
+    /// In a spec, the conditions under which the subexpression being evaluated matters: a
+    /// ternary's arm, the right operand of `&&`, `||` or `==>`. A fact a spec-side call adds
+    /// (its target has code, its interface's ensures) holds only under them.
+    spec_cond: Vec<String>,
     /// While computing what entry points open under the reentrancy lock may write: their external
     /// calls run under the same lock, so they reach only those entry points again.
     lock_modset: std::cell::Cell<bool>,
@@ -336,6 +340,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             inv_entry: FxHashSet::default(),
             revert_sites: vec![],
             try_call: None,
+            spec_cond: vec![],
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
             mem_written_stack: Default::default(),
@@ -909,6 +914,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         // A quantified fact goes behind an activation symbol, asserted one way only: queries
         // switch it on with |qon|, and a grounded query replaces it by its instances.
         let mut phi = phi.to_string();
+        if self.spec && !self.spec_cond.is_empty() {
+            phi = format!("(=> (and true {}) {phi})", self.spec_cond.join(" "));
+        }
         if self.smt.qon
             && self.bound.is_empty()
             && phi.contains("(forall")
@@ -2321,6 +2329,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             );
         }
         Ok(())
+    }
+
+    /// Evaluate a spec subexpression that matters only where `cond` holds.
+    fn under_spec_cond<T>(&mut self, cond: String, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.spec_cond.push(cond);
+        let r = f(self);
+        self.spec_cond.pop();
+        r
     }
 
     /// Prove, then keep as a fact (Verus `assert`).
@@ -4652,8 +4668,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Ternary(c, a, b) => {
                 let cv = self.eval(c)?;
                 if self.spec {
-                    let av = self.eval(a)?;
-                    let bv = self.eval(b)?;
+                    let av = self.under_spec_cond(cv.t.clone(), |s| s.eval(a))?;
+                    let bv = self.under_spec_cond(format!("(not {})", cv.t), |s| s.eval(b))?;
                     return Ok(Var {
                         ty: av.ty.clone(),
                         t: format!("(ite {} {} {})", cv.t, av.t, bv.t),
@@ -4925,7 +4941,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             And | Or => {
                 let lv = self.eval(l)?;
                 if self.spec {
-                    let rv = self.eval(r)?;
+                    let lt = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
+                    let rv = self.under_spec_cond(lt, |s| s.eval(r))?;
                     let o = if op == And { "and" } else { "or" };
                     return Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)));
                 }
@@ -5398,7 +5415,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     "__implies" => {
                         let a = self.eval(argv[0])?;
-                        let b = self.eval(argv[1])?;
+                        let b = self.under_spec_cond(a.t.clone(), |s| s.eval(argv[1]))?;
                         return Ok(vec![Self::val(Ty::Bool, format!("(=> {} {})", a.t, b.t))]);
                     }
                     "keccak256" => return Ok(vec![self.keccak_solidity(&argv)?]),

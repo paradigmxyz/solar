@@ -104,3 +104,41 @@ contract ViewSummaryCounters {
         return _same(a);
     }
 }
+
+// A fact a spec-side call adds (its target has code, its interface's ensures) holds only where
+// the call matters: in a ternary's arm, or right of `&&`, `||`, `==>`.
+interface IAnswer {
+    function f() external view returns (uint256);
+}
+
+contract SpecCallGuard {
+    /// @custom:ensures result == (x == address(0) ? 0 : IAnswer(x).f())
+    /// @custom:ensures x == address(0) ==> result == 5
+    function bad_ternary_guard(address x) external view returns (uint256) {
+        return x == address(0) ? 0 : IAnswer(x).f();
+    }
+
+    /// @custom:ensures x == address(0) || IAnswer(x).f() == result
+    /// @custom:ensures x == address(0) ==> result == 5
+    function bad_or_guard(address x) external view returns (uint256) {
+        return x == address(0) ? 0 : IAnswer(x).f();
+    }
+
+    /// @custom:ensures x != address(0) ==> IAnswer(x).f() == result
+    /// @custom:ensures x == address(0) ==> result == 5
+    function bad_implies_guard(address x) external view returns (uint256) {
+        return x == address(0) ? 0 : IAnswer(x).f();
+    }
+
+    /// @custom:ensures x != address(0) && IAnswer(x).f() == result || x == address(0) && result == 0
+    function ok_guarded(address x) external view returns (uint256) {
+        return x == address(0) ? 0 : IAnswer(x).f();
+    }
+
+    // unguarded, the call still means the target has code
+    /// @custom:ensures IAnswer(x).f() == result
+    /// @custom:ensures x != address(0)
+    function ok_unguarded_has_code(address x) external view returns (uint256) {
+        return IAnswer(x).f();
+    }
+}
