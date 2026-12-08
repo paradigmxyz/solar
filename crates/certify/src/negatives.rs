@@ -6,19 +6,21 @@
 //! there: an opcode for another, a constant or a key moved by one, a check, a log or a hash
 //! dropped, a branch taken the other way, a jump table's entries swapped. A stage without the
 //! code a mutation needs has no site for it ([`EditError::NoSite`]), which a run counts as a skip.
-//! [`write_mutant`] writes the edited stage beside the original, with an edited stage manifest,
-//! and returns the [`CertifyRequest`] of the mutant, whose `negative` names the mutation and the
-//! class of refusal it must get. The classes are data: `negatives.json` ([`Table`]) maps every
+//! [`write_mutant`] writes each mutant in a directory of its own, `negatives/<id>/` beside the
+//! run's request: the edited stage under its own name, the run's other stages and documents
+//! copied, and the stage manifest and assembly certificates bound to the edit. It returns the
+//! [`CertifyRequest`] of the mutant, whose `negative` names the mutation and the class of refusal
+//! it must get. The classes are data: `negatives.json` ([`Table`]) maps every
 //! mutation id to its expected class.
 
 use crate::{Error, Result, util};
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
-    Body, Envelope, Kind, Word,
+    Body, Envelope, Kind, Sha256, Word,
     cert::AsmCert,
     manifest::StageManifest,
-    request::{CertifyRequest, Negative},
+    request::{Budget, CertifyRequest, Negative},
     stage::{
         Program, Stage,
         evm::{self, Instr, MemoryOp, Op},
@@ -26,7 +28,11 @@ use solar_certify_schema::{
         mir,
     },
 };
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Component, Path, PathBuf},
+};
 
 /// One meaning-changing edit of a stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1053,42 +1059,141 @@ impl Table {
     }
 }
 
-/// `path` with `.{tag}` before its extension.
-fn tagged(path: &str, tag: &str) -> String {
-    match path.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !ext.contains('/') => {
-            format!("{stem}.{tag}.{ext}")
-        }
-        _ => format!("{path}.{tag}"),
+/// The directory, relative to the run's, that holds each mutant's own directory.
+pub const NEGATIVES_DIR: &str = "negatives";
+
+/// The mutant's request, in its directory: the run's request file name.
+pub const MUTANT_REQUEST: &str = "certify_request.json";
+
+/// The directory of the mutant of `mutation`, relative to the run's: `negatives/<id>`.
+pub fn mutant_dir(mutation: Mutation) -> String {
+    format!("{NEGATIVES_DIR}/{}", mutation.id())
+}
+
+/// Where the request of the mutant of `mutation` goes, for the run whose request is in
+/// `request_dir`: `negatives/<id>/certify_request.json`.
+pub fn mutant_request(request_dir: &Path, mutation: Mutation) -> PathBuf {
+    request_dir.join(mutant_dir(mutation)).join(MUTANT_REQUEST)
+}
+
+/// The directory, in a run's `Certified/<name>/`, under which Lean's `certify modules` writes a
+/// negative control's own modules: `Negative/<id'>/`, whose module root is
+/// `<name>.Negative.<id'>` ([`module_id`]).
+pub const NEGATIVE_MODULES_DIR: &str = "Negative";
+
+/// The name Lean gives mutation id `id` in a negative control's module path: every character
+/// outside `[A-Za-z0-9_]` replaced by `_`, and `n` before a name that starts with a digit.
+pub fn module_id(id: &str) -> String {
+    let mut out: String =
+        id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert(0, 'n');
     }
+    out
 }
 
-/// The relative path `path` (with `/`) with its file name [`tagged`].
-fn tagged_file(path: &str, tag: &str) -> String {
-    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-    join(dir, &tagged(name, tag))
+/// The mutation whose control's modules Lean writes under `Negative/<name>/`, if any.
+pub fn from_module_id(name: &str) -> Option<Mutation> {
+    Mutation::ALL.iter().copied().find(|m| module_id(m.id()) == name)
 }
 
-/// Joins a path relative to `dir` (itself relative, with `/`).
-fn join(dir: &str, rel: &str) -> String {
-    if dir.is_empty() { rel.to_owned() } else { format!("{dir}/{rel}") }
+/// The module budgets of the negative control `id` of the run `name` whose own are `budgets`:
+/// each under the control's module root, `<name>.Negative.<id'>` ([`module_id`]), where Lean
+/// names the control's module of each of the run's. Refused for a budget of a module outside
+/// the run's root `<name>`, which the control has no module for.
+pub fn mutant_budgets(
+    name: &str,
+    id: &str,
+    budgets: &BTreeMap<String, Budget>,
+) -> Result<BTreeMap<String, Budget>> {
+    let root = format!("{name}.{NEGATIVE_MODULES_DIR}.{}", module_id(id));
+    budgets
+        .iter()
+        .map(|(module, budget)| {
+            let rel = module.strip_prefix(name).and_then(|m| m.strip_prefix('.')).ok_or_else(|| {
+                Error::Other(format!(
+                    "the budget of {module} is outside the run's modules ({name}.<...>), so the negative control {id} has no module for it"
+                ))
+            })?;
+            Ok((format!("{root}.{rel}"), *budget))
+        })
+        .collect()
 }
 
-/// Writes the mutant of `mutation` for the run whose request `base` is in `request_dir`:
-/// `edited`, the edited copy of the stage file `stage_file` (as the stage manifest names it),
-/// beside the original as `<stem>.<id>.json`, a copy of the stage manifest naming it (and its
-/// digest) beside the manifest as `<stem>.<id>.json`, and returns the mutant's request: `base`
-/// with that manifest, its own report path and the negative control from `table`. The request
-/// itself is not written.
+/// Refuses mutation ids two of which Lean would write under the same `Negative/<id'>/`
+/// ([`module_id`]): their controls would build each other's modules.
+pub fn check_module_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let mut seen = BTreeMap::new();
+    for id in ids {
+        let name = module_id(id);
+        if let Some(first) = seen.insert(name.clone(), id) {
+            return Err(Error::refused(format!(
+                "negatives {first} and {id} both write their Lean modules under {NEGATIVE_MODULES_DIR}/{name}/"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `file` is a stage file `-Zemit-lean-stages` writes: `Stage0.json`, `Sched.json`,
+/// `Mir<N>.json` or `Evm<N>.json`. Lean names a run's stage modules from these names, and refuses
+/// a manifest naming any other (solidity-lean's `Certify.Modules.isStageFile`).
+pub fn is_stage_file(file: &str) -> bool {
+    let Some(stem) = file.strip_suffix(".json") else { return false };
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    stem == "Stage0" || stem == "Sched" || numbered("Mir") || numbered("Evm")
+}
+
+/// `rel`, a path the request names, when it is relative and stays below the request's directory
+/// (no root, `.` or `..` component).
+fn below(rel: &str) -> Result<&Path> {
+    let path = Path::new(rel);
+    if rel.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(Error::Other(format!(
+            "the request names {rel:?}, not a path below its directory, which a mutant's directory cannot hold"
+        )));
+    }
+    Ok(path)
+}
+
+/// Reads `from` once, refuses it unless its SHA-256 is `sha256`, and returns its bytes.
+fn read_checked(from: &Path, sha256: &Sha256) -> Result<Vec<u8>> {
+    let bytes = util::read(from)?;
+    let got = util::sha256(&bytes);
+    if got != *sha256 {
+        return Err(Error::Other(format!(
+            "{} has SHA-256 {got}, not the {sha256} the run names",
+            from.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Writes the mutant of `mutation` for the run whose request `base` is in `request_dir`, in its own
+/// directory [`mutant_dir`] (made afresh): `edited`, the edited copy of the stage file `stage_file`
+/// (as the stage manifest names it), under its own name in a copy of the stage manifest's
+/// directory, every other stage of the manifest copied unchanged, the manifest with the edited
+/// stage's digest, and a copy of every other document the request names and of its source, each at
+/// the path the request names it by, so that the mutant's request names its documents as the
+/// run's does and its stage modules keep their names. Every file copied is checked against the
+/// digest the run names, and an edit that leaves the stage as it was is refused. A run of a source
+/// closure (`source_closure_sha256` set) is refused: its mutant would need the whole closure, which
+/// this driver does not copy.
 ///
-/// Each assembly certificate the run names (`asm_cert`) is copied, checked against the digest the
-/// run names, beside the original as `<stem>.<id>.json` bound to the mutant: its `stage` and
-/// `stage_sha256` the mutant manifest's entry for the stage it names, its `bytecode_sha256` the
-/// mutant manifest's. Lean uses a certificate only for the stage and bytecode it names and refuses
-/// any other use with the class `asm_target`, before any check of the stages, so the run's own
-/// certificate would stop every mutant there. The certificate is untrusted: the kernel checks it
-/// against the mutant's stage and bytecode as it checks the run's. The mutant's request names the
-/// copies and their digests.
+/// Each assembly certificate the run names (`asm_cert`) is copied bound to the mutant: its
+/// `stage_sha256` the digest of the mutant's copy of the stage it names, its `bytecode_sha256`
+/// the mutant's manifest's. Lean uses a certificate only for the stage and bytecode it names and
+/// refuses any other use with the class `asm_target`, before any check of the stages, so the run's
+/// own certificate would stop every mutant there. The certificate is untrusted: the kernel checks
+/// it against the mutant's stage and bytecode as it checks the run's.
+///
+/// Returns the mutant's request: `base` with the mutant's manifest and certificate digests, its
+/// module budgets under the control's module root ([`mutant_budgets`]) and the negative control
+/// from `table`, to be written at [`mutant_request`]; its report, as every document, is relative
+/// to it, so Lean's reports of the mutant stay in its directory.
 pub fn write_mutant(
     request_dir: &Path,
     base: &CertifyRequest,
@@ -1099,64 +1204,98 @@ pub fn write_mutant(
 ) -> Result<CertifyRequest> {
     let id = mutation.id();
     let negative = table.negative(mutation)?;
+    if base.source_closure_sha256.is_some() {
+        return Err(Error::refused(format!(
+            "the mutant {id} of a source closure run is refused: its directory would need the whole closure"
+        )));
+    }
     let mut request = base.clone();
+    request.lean.budgets = mutant_budgets(&base.name, id, &base.lean.budgets)?;
     let doc = request
         .documents
         .iter_mut()
         .find(|d| d.kind == Kind::StageManifest)
         .ok_or_else(|| Error::Other("the request names no stage manifest".into()))?;
-    let manifest_path = request_dir.join(&doc.path);
-    let mut manifest = StageManifest::read(&util::read_to_string(&manifest_path)?)
+    let manifest_rel = below(&doc.path)?.to_path_buf();
+    let manifest_path = request_dir.join(&manifest_rel);
+    let manifest_text = String::from_utf8(read_checked(&manifest_path, &doc.sha256)?)
         .map_err(|e| Error::Other(format!("{}: {e}", manifest_path.display())))?;
-    let entry = manifest
-        .stages
-        .iter_mut()
-        .find(|s| s.file == stage_file)
-        .ok_or_else(|| Error::Other(format!("the stage manifest has no stage {stage_file}")))?;
+    let mut manifest = StageManifest::read(&manifest_text)
+        .map_err(|e| Error::Other(format!("{}: {e}", manifest_path.display())))?;
+    if let Some(s) = manifest.stages.iter().find(|s| !is_stage_file(&s.file)) {
+        return Err(Error::Other(format!(
+            "the stage manifest names {}, not a stage -Zemit-lean-stages writes",
+            s.file
+        )));
+    }
+    if !manifest.stages.iter().any(|s| s.file == stage_file) {
+        return Err(Error::Other(format!("the stage manifest has no stage {stage_file}")));
+    }
 
+    let out = request_dir.join(mutant_dir(mutation));
+    match std::fs::remove_dir_all(&out) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(format!("removing {}", out.display()), e)),
+    }
+    let stages_rel = manifest_rel.parent().unwrap_or(Path::new(""));
     let stage_bytes = Envelope::new(edited.clone()).try_to_json_compact()?;
-    entry.file = tagged(stage_file, id);
-    entry.sha256 = util::sha256(stage_bytes.as_bytes());
-    let manifest_dir = manifest_path.parent().unwrap_or(request_dir);
-    util::write(&manifest_dir.join(&entry.file), &stage_bytes)?;
-
+    for entry in &mut manifest.stages {
+        let from = request_dir.join(stages_rel).join(&entry.file);
+        let to = out.join(stages_rel).join(&entry.file);
+        let original = read_checked(&from, &entry.sha256)?;
+        if entry.file == stage_file {
+            let unchanged = std::str::from_utf8(&original)
+                .ok()
+                .and_then(|text| Stage::read(text).ok())
+                .is_some_and(|stage| stage == *edited);
+            if unchanged {
+                return Err(Error::Other(format!("the mutant {id} leaves {stage_file} as it is")));
+            }
+            entry.sha256 = util::sha256(stage_bytes.as_bytes());
+            util::write(&to, &stage_bytes)?;
+        } else {
+            util::write(&to, &original)?;
+        }
+    }
     let manifest_bytes = manifest.clone().try_write()?;
-    doc.path = tagged_file(&doc.path, id);
     doc.sha256 = util::sha256(manifest_bytes.as_bytes());
-    util::write(&request_dir.join(&doc.path), &manifest_bytes)?;
+    util::write(&out.join(&manifest_rel), &manifest_bytes)?;
 
+    let source = (&request.source.path, &request.source.sha256);
+    let others = request
+        .documents
+        .iter()
+        .filter(|d| d.kind != Kind::StageManifest && d.kind != Kind::AsmCert)
+        .map(|d| (&d.path, &d.sha256))
+        .chain(std::iter::once(source));
+    for (rel, sha256) in others {
+        let rel = below(rel)?;
+        util::write(&out.join(rel), read_checked(&request_dir.join(rel), sha256)?)?;
+    }
     // NOTE: bound, never inferred again: the mutant's final EVM IR need not assemble to its
     // bytecode (an EVM IR mutant keeps the run's), so the inference would refuse most mutants.
     for doc in request.documents.iter_mut().filter(|d| d.kind == Kind::AsmCert) {
-        let from = request_dir.join(&doc.path);
-        let text = util::read_to_string(&from)?;
-        if util::sha256(text.as_bytes()) != doc.sha256 {
-            return Err(Error::Other(format!(
-                "{}: does not match the digest the request names",
-                from.display()
-            )));
-        }
+        let rel = below(&doc.path)?;
+        let from = request_dir.join(rel);
+        let text = String::from_utf8(read_checked(&from, &doc.sha256)?)
+            .map_err(|e| Error::Other(format!("{}: {e}", from.display())))?;
         let mut cert =
             AsmCert::read(&text).map_err(|e| Error::Other(format!("{}: {e}", from.display())))?;
-        let file =
-            if cert.stage == stage_file { tagged(stage_file, id) } else { cert.stage.clone() };
-        let Some(entry) = manifest.stages.iter().find(|s| s.file == file) else {
+        let Some(entry) = manifest.stages.iter().find(|s| s.file == cert.stage) else {
             return Err(Error::Other(format!(
                 "{}: names the stage {}, which the stage manifest does not",
                 from.display(),
                 cert.stage
             )));
         };
-        cert.stage = entry.file.clone();
         cert.stage_sha256 = entry.sha256;
         cert.bytecode_sha256 = manifest.bytecode.sha256;
         let bytes = cert.try_write()?;
-        doc.path = tagged_file(&doc.path, id);
         doc.sha256 = util::sha256(bytes.as_bytes());
-        util::write(&request_dir.join(&doc.path), &bytes)?;
+        util::write(&out.join(rel), &bytes)?;
     }
-
-    request.report = tagged(&base.report, id);
+    below(&request.report)?;
     request.negative = Some(negative);
     Ok(request)
 }
@@ -1702,13 +1841,23 @@ mod tests {
         assert!(e.starts_with("the mutant table: unknown field"), "{e}");
     }
 
-    #[test]
-    fn mutant_request() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let stage = evm_stage();
-        let original = Envelope::new(stage.clone()).to_json_compact();
-        util::write(&dir.path().join("gen/Evm3.json"), &original).expect("write");
+    fn run_dir(dir: &Path, files: &[(&str, StageKind, Option<&str>, &Stage)]) -> CertifyRequest {
         let digest = |s: &str| util::sha256(s.as_bytes());
+        let mut stages = Vec::new();
+        for (i, (file, kind, previous, stage)) in files.iter().enumerate() {
+            let text = Envelope::new((*stage).clone()).to_json_compact();
+            util::write(&dir.join("gen/C").join(file), &text).expect("write");
+            stages.push(StageEntry {
+                file: (*file).into(),
+                sha256: digest(&text),
+                definition: file.trim_end_matches(".json").to_lowercase(),
+                kind: *kind,
+                index: i as u32,
+                pass: "pass".into(),
+                pass_run: 0,
+                previous: previous.map(Into::into),
+            });
+        }
         let manifest = StageManifest {
             contract: "C".into(),
             namespace: "Gen.C".into(),
@@ -1723,16 +1872,7 @@ mod tests {
             arguments: vec![],
             evm_version: "osaka".into(),
             optimization: "gas".into(),
-            stages: vec![StageEntry {
-                file: "Evm3.json".into(),
-                sha256: digest(&original),
-                definition: "evm3".into(),
-                kind: StageKind::Evm,
-                index: 3,
-                pass: "legalize-revert".into(),
-                pass_run: 0,
-                previous: Some("Sched.json".into()),
-            }],
+            stages,
             bytecode: Bytecode { hex: Hex(vec![0x00]), sha256: Sha256::default(), code_end: 1 },
             data: vec![],
             immutables: vec![],
@@ -1740,55 +1880,267 @@ mod tests {
             source_closure_sha256: None,
         };
         let manifest_text = manifest.write();
-        util::write(&dir.path().join("gen/stages.json"), &manifest_text).expect("write");
-        let base = CertifyRequest {
+        let mut documents = vec![DocumentRef {
+            kind: Kind::StageManifest,
+            path: "gen/C/stages.json".into(),
+            sha256: digest(&manifest_text),
+        }];
+        util::write(&dir.join("gen/C/stages.json"), &manifest_text).expect("write");
+        for (kind, path, text) in
+            [(Kind::Interface, "facts/C/interface.json", "{}\n"), (Kind::Pins, "pins.json", "[]\n")]
+        {
+            util::write(&dir.join(path), text).expect("write");
+            documents.push(DocumentRef { kind, path: path.into(), sha256: digest(text) });
+        }
+        util::write(&dir.join("C.sol"), "contract C {}\n").expect("write");
+        CertifyRequest {
             name: "entry_1".into(),
             contract: "C".into(),
             module: "Certified.entry_1".into(),
             tier: Tier::Compiled,
-            source: SourceFile { path: "C.sol".into(), sha256: Sha256::default() },
+            source: SourceFile { path: "C.sol".into(), sha256: digest("contract C {}\n") },
             source_closure_sha256: None,
-            documents: vec![DocumentRef {
-                kind: Kind::StageManifest,
-                path: "gen/stages.json".into(),
-                sha256: digest(&manifest_text),
-            }],
+            documents,
             constructor_args: vec![],
             lean: LeanOptions::new(200000, None),
-            report: "report.json".into(),
+            report: "lean_report.json".into(),
             succeeds_witness: None,
             routes: vec![],
             any_caller: false,
             constructor_widths: vec![],
             negative: None,
-        };
-        let table = Table::builtin().expect("table");
-        let edited = Mutation::AddSub.apply(&stage, None).expect("a site");
+        }
+    }
+
+    fn the_table() -> Table {
+        Table::builtin().expect("table")
+    }
+
+    /// Every file under `dir`, relative to it, sorted.
+    fn files_under(dir: &Path) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).expect("read_dir") {
+                let path = e.expect("entry").path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.push(path.strip_prefix(root).expect("below").display().to_string());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// A control's module budgets are the run's, each under the control's own module root, where
+    /// Lean names the control's module of each of the run's; one outside the run's root is the
+    /// driver's failure.
+    #[test]
+    fn mutants_move_module_budgets_under_their_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let evm3 = evm_stage();
+        let mut base = run_dir(dir.path(), &[("Evm3.json", StageKind::Evm, None, &evm3)]);
+        let budget = Budget { heartbeats: 8_000_000, max_rec_depth: 50_000 };
+        base.lean.budgets.insert("entry_1.Proofs.Runs.Evm3".into(), budget);
+        let edited = Mutation::AddSub.apply(&evm3, None).expect("a site");
+        let table = the_table();
         let req = write_mutant(dir.path(), &base, Mutation::AddSub, "Evm3.json", &edited, &table)
             .expect("mutant");
-        assert_eq!(req.documents[0].path, "gen/stages.evm-add-sub.json");
-        assert_eq!(req.report, "report.evm-add-sub.json");
-        assert_eq!(
-            req.negative,
-            Some(Negative { id: "evm-add-sub".into(), expected_class: "mismatch".into() })
+        let mut lines: Vec<String> = req.lean.budgets.keys().cloned().collect();
+        base.lean.budgets.insert("entry_10.Final".into(), budget);
+        let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Evm3.json", &edited, &table);
+        lines.push(e.expect_err("outside the run's root").to_string());
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+entry_1.Negative.evm_add_sub.Proofs.Runs.Evm3
+the budget of entry_10.Final is outside the run's modules (entry_1.<...>), so the negative control evm-add-sub has no module for it
+"#]]
         );
-        let m_path = dir.path().join(&req.documents[0].path);
-        assert_eq!(util::sha256_file(&m_path).expect("digest"), req.documents[0].sha256);
-        let m =
-            StageManifest::read(&util::read_to_string(&m_path).expect("read")).expect("manifest");
-        assert_eq!(m.stages[0].file, "Evm3.evm-add-sub.json");
-        let s_path = dir.path().join("gen").join(&m.stages[0].file);
-        assert_eq!(util::sha256_file(&s_path).expect("digest"), m.stages[0].sha256);
-        let s = Stage::read(&util::read_to_string(&s_path).expect("read")).expect("stage");
-        assert_eq!(s, edited);
-        // The original files are untouched.
-        assert_eq!(
-            util::read_to_string(&dir.path().join("gen/stages.json")).expect("read"),
-            manifest_text
+    }
+
+    #[test]
+    fn mutant_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mir1, mir2) = mir_pair();
+        let evm3 = evm_stage();
+        let base = run_dir(
+            dir.path(),
+            &[
+                ("Mir1.json", StageKind::Mir, None, &mir1),
+                ("Mir2.json", StageKind::Mir, Some("Mir1.json"), &mir2),
+                ("Evm3.json", StageKind::Evm, Some("Mir2.json"), &evm3),
+            ],
         );
-        let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Nope.json", &edited, &table)
+        // The names `-Zemit-lean-stages` writes, which Lean names the stage modules from.
+        let exported = |f: &str| {
+            let stem = f.strip_suffix(".json").unwrap_or_default();
+            let numbered = |p: &str| {
+                stem.strip_prefix(p)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            };
+            stem == "Stage0" || stem == "Sched" || numbered("Mir") || numbered("Evm")
+        };
+        let run_files = files_under(dir.path());
+        let snapshot = |rel: &str| util::read(&dir.path().join(rel)).expect("read");
+        let originals: Vec<Vec<u8>> = run_files.iter().map(|f| snapshot(f)).collect();
+        let table = the_table();
+        let mut shown = Vec::new();
+        for (mutation, file, edited) in [
+            (Mutation::AddSub, "Evm3.json", Mutation::AddSub.apply(&evm3, None).expect("a site")),
+            (
+                Mutation::MirOp,
+                "Mir2.json",
+                Mutation::MirOp.apply(&mir2, Some(&mir1)).expect("a site"),
+            ),
+        ] {
+            let id = mutation.id();
+            let req =
+                write_mutant(dir.path(), &base, mutation, file, &edited, &table).expect("mutant");
+            let mdir = dir.path().join("negatives").join(id);
+            // The request names its documents as the run's does, its report beside it.
+            let paths: Vec<&str> = req.documents.iter().map(|d| d.path.as_str()).collect();
+            let base_paths: Vec<&str> = base.documents.iter().map(|d| d.path.as_str()).collect();
+            assert_eq!(paths, base_paths, "{id}");
+            assert_eq!(
+                (req.report.as_str(), req.source.path.as_str()),
+                ("lean_report.json", "C.sol")
+            );
+            assert_eq!(req.negative.as_ref().map(|n| n.id.as_str()), Some(id));
+            // Every document the request names checks in the mutant's directory, and only the
+            // manifest's digest differs from the run's.
+            for (d, b) in req.documents.iter().zip(&base.documents) {
+                assert_eq!(util::sha256_file(&mdir.join(&d.path)).expect("digest"), d.sha256);
+                assert_eq!(d.sha256 == b.sha256, d.kind != Kind::StageManifest, "{}", d.path);
+            }
+            assert_eq!(util::read(&mdir.join("C.sol")).expect("read"), snapshot("C.sol"));
+            // The manifest names exported stage names only, the edited one under its own name with
+            // a new digest, every other stage the run's bytes.
+            let m = StageManifest::read(
+                &util::read_to_string(&mdir.join("gen/C/stages.json")).expect("read"),
+            )
+            .expect("manifest");
+            let original = StageManifest::read(
+                &String::from_utf8(snapshot("gen/C/stages.json")).expect("utf-8"),
+            )
+            .expect("manifest");
+            for (e, o) in m.stages.iter().zip(&original.stages) {
+                assert_eq!(e.file, o.file);
+                assert!(exported(&e.file), "{}", e.file);
+                let bytes = util::read(&mdir.join("gen/C").join(&e.file)).expect("read");
+                assert_eq!(util::sha256(&bytes), e.sha256, "{}", e.file);
+                if e.file == file {
+                    assert_ne!(e.sha256, o.sha256, "{}", e.file);
+                    assert_eq!(
+                        Stage::read(&String::from_utf8(bytes).expect("utf-8")).expect("stage"),
+                        edited
+                    );
+                } else {
+                    assert_eq!(bytes, snapshot(&format!("gen/C/{}", e.file)), "{}", e.file);
+                    assert_eq!(e, o);
+                }
+            }
+            assert_eq!(m.stages.len(), original.stages.len());
+            let mut rest = original;
+            rest.stages.clear();
+            let mut mrest = m;
+            mrest.stages.clear();
+            assert_eq!(mrest, rest, "the manifest differs only in its stages");
+            shown.push(format!("{id}: {}", files_under(&mdir).join(" ")));
+        }
+        // The run's own files are as they were.
+        let after: Vec<String> =
+            files_under(dir.path()).into_iter().filter(|f| !f.starts_with("negatives/")).collect();
+        assert_eq!(after, run_files);
+        for (f, bytes) in run_files.iter().zip(&originals) {
+            assert_eq!(&snapshot(f), bytes, "{f}");
+        }
+        assert_data_eq!(
+            shown.join("\n"),
+            str![[r#"
+evm-add-sub: C.sol facts/C/interface.json gen/C/Evm3.json gen/C/Mir1.json gen/C/Mir2.json gen/C/stages.json pins.json
+mir-wrote-op: C.sol facts/C/interface.json gen/C/Evm3.json gen/C/Mir1.json gen/C/Mir2.json gen/C/stages.json pins.json
+"#]]
+        );
+        let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Nope.json", &evm3, &table)
             .expect_err("no such stage");
         assert_data_eq!(e.to_string(), str!["the stage manifest has no stage Nope.json"]);
+    }
+
+    #[test]
+    fn mutant_refusals() {
+        let table = the_table();
+        let evm = evm_stage();
+        let edited = Mutation::AddSub.apply(&evm, None).expect("a site");
+        let mut lines = Vec::new();
+        let mut case = |what: &str, edit: &dyn Fn(&Path, &mut CertifyRequest)| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut base = run_dir(dir.path(), &[("Sched.json", StageKind::Sched, None, &evm)]);
+            edit(dir.path(), &mut base);
+            let file =
+                if what.starts_with("an old") { "Sched.evm-add-sub.json" } else { "Sched.json" };
+            let got = write_mutant(dir.path(), &base, Mutation::AddSub, file, &edited, &table);
+            let shown = got.map(|_| "written".to_string()).unwrap_or_else(|e| e.to_string());
+            lines.push(format!(
+                "{what}: {}",
+                shown.replace(&dir.path().display().to_string(), "<run>")
+            ));
+        };
+        case("an old mutant's stage", &|dir, base| {
+            // The manifest of an earlier mutant, naming its stage by the old name.
+            let text = util::read_to_string(&dir.join("gen/C/stages.json")).expect("read");
+            let text = text.replace("\"Sched.json\"", "\"Sched.evm-add-sub.json\"");
+            std::fs::rename(dir.join("gen/C/Sched.json"), dir.join("gen/C/Sched.evm-add-sub.json"))
+                .expect("rename");
+            util::write(&dir.join("gen/C/stages.json"), &text).expect("write");
+            base.documents[0].sha256 = util::sha256(text.as_bytes());
+        });
+        case("a changed stage", &|dir, _| {
+            util::write(&dir.join("gen/C/Sched.json"), "{}").expect("write");
+        });
+        case("a changed manifest", &|dir, _| {
+            util::write(&dir.join("gen/C/stages.json"), "{}").expect("write");
+        });
+        case("a changed document", &|dir, _| {
+            util::write(&dir.join("pins.json"), "{}").expect("write");
+        });
+        case("a missing source", &|dir, _| {
+            std::fs::remove_file(dir.join("C.sol")).expect("remove");
+        });
+        case("a document outside the request's directory", &|_, base| {
+            base.documents[1].path = "../interface.json".into();
+        });
+        case("an edit that changes nothing", &|dir, base| {
+            let text = Envelope::new(Mutation::AddSub.apply(&evm_stage(), None).expect("a site"))
+                .to_json_compact();
+            util::write(&dir.join("gen/C/Sched.json"), &text).expect("write");
+            let manifest = util::read_to_string(&dir.join("gen/C/stages.json")).expect("read");
+            let mut m = StageManifest::read(&manifest).expect("manifest");
+            m.stages[0].sha256 = util::sha256(text.as_bytes());
+            let manifest = m.write();
+            util::write(&dir.join("gen/C/stages.json"), &manifest).expect("write");
+            base.documents[0].sha256 = util::sha256(manifest.as_bytes());
+        });
+        case("a source closure run", &|_, base| {
+            base.source_closure_sha256 = Some(Sha256::default());
+        });
+        case("the run as written", &|_, _| {});
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+an old mutant's stage: the stage manifest names Sched.evm-add-sub.json, not a stage -Zemit-lean-stages writes
+a changed stage: <run>/gen/C/Sched.json has SHA-256 [..], not the [..] the run names
+a changed manifest: <run>/gen/C/stages.json has SHA-256 [..], not the [..] the run names
+a changed document: <run>/pins.json has SHA-256 [..], not the [..] the run names
+a missing source: reading <run>/C.sol: [..]
+a document outside the request's directory: the request names "../interface.json", not a path below its directory, which a mutant's directory cannot hold
+an edit that changes nothing: the mutant evm-add-sub leaves Sched.json as it is
+a source closure run: the mutant evm-add-sub of a source closure run is refused: its directory would need the whole closure
+the run as written: written
+"#]]
+        );
     }
 
     /// Each mutant's assembly certificates name its own copy of the stage and its bytecode, so Lean
@@ -1836,6 +2188,7 @@ mod tests {
         };
         let manifest_text = manifest.clone().write();
         util::write(&dir.path().join("gen/stages.json"), &manifest_text).expect("write");
+        util::write(&dir.path().join("C.sol"), "contract C {}\n").expect("write");
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../certify-schema/tests/fixtures");
         let mut documents = vec![DocumentRef {
@@ -1867,7 +2220,7 @@ mod tests {
             contract: "C".into(),
             module: "Certified.entry_1".into(),
             tier: Tier::Compiled,
-            source: SourceFile { path: "C.sol".into(), sha256: Sha256::default() },
+            source: SourceFile { path: "C.sol".into(), sha256: digest("contract C {}\n") },
             source_closure_sha256: None,
             documents,
             constructor_args: vec![],
@@ -1885,13 +2238,15 @@ mod tests {
             let Ok(edited) = m.apply(&stage, m.needs_input().then_some(&stage)) else { continue };
             let req =
                 write_mutant(dir.path(), &base, m, "Evm6.json", &edited, &table).expect("mutant");
-            let m_path = dir.path().join(&req.documents[0].path);
+            let mdir = dir.path().join(mutant_dir(m));
+            let m_path = mdir.join(&req.documents[0].path);
             let mutant_manifest =
                 StageManifest::read(&util::read_to_string(&m_path).expect("read"))
                     .expect("manifest");
             let entry = &mutant_manifest.stages[0];
             for (doc, (run_path, run, _)) in req.documents[1..].iter().zip(&runs) {
-                let text = util::read_to_string(&dir.path().join(&doc.path)).expect("read");
+                assert_eq!(doc.path, *run_path);
+                let text = util::read_to_string(&mdir.join(&doc.path)).expect("read");
                 assert_eq!(digest(&text), doc.sha256);
                 let cert = AsmCert::read(&text).expect("a cert");
                 assert_eq!(cert.bytecode_sha256, mutant_manifest.bytecode.sha256);
@@ -1903,8 +2258,7 @@ mod tests {
                 };
                 assert_eq!(cert, rebound);
                 lines.push(format!(
-                    "{m}: {run_path} -> {}: names {}, its own digest {}, the run's {}",
-                    doc.path,
+                    "{m}: {run_path}: names {}, its own digest {}, the run's {}",
                     cert.stage,
                     cert.stage == entry.file && cert.stage_sha256 == entry.sha256,
                     cert.stage_sha256 == run.stage_sha256,
@@ -1918,28 +2272,28 @@ mod tests {
         assert_data_eq!(
             lines.join("\n"),
             str![[r#"
-evm-add-sub: asm_cert.json -> asm_cert.evm-add-sub.json: names Evm6.evm-add-sub.json, its own digest true, the run's false
-evm-add-sub: asm_cert_contexts.json -> asm_cert_contexts.evm-add-sub.json: names Evm6.evm-add-sub.json, its own digest true, the run's false
-evm-no-callvalue-check: asm_cert.json -> asm_cert.evm-no-callvalue-check.json: names Evm6.evm-no-callvalue-check.json, its own digest true, the run's false
-evm-no-callvalue-check: asm_cert_contexts.json -> asm_cert_contexts.evm-no-callvalue-check.json: names Evm6.evm-no-callvalue-check.json, its own digest true, the run's false
-evm-no-overflow-check: asm_cert.json -> asm_cert.evm-no-overflow-check.json: names Evm6.evm-no-overflow-check.json, its own digest true, the run's false
-evm-no-overflow-check: asm_cert_contexts.json -> asm_cert_contexts.evm-no-overflow-check.json: names Evm6.evm-no-overflow-check.json, its own digest true, the run's false
-evm-no-log: asm_cert.json -> asm_cert.evm-no-log.json: names Evm6.evm-no-log.json, its own digest true, the run's false
-evm-no-log: asm_cert_contexts.json -> asm_cert_contexts.evm-no-log.json: names Evm6.evm-no-log.json, its own digest true, the run's false
-evm-no-keccak: asm_cert.json -> asm_cert.evm-no-keccak.json: names Evm6.evm-no-keccak.json, its own digest true, the run's false
-evm-no-keccak: asm_cert_contexts.json -> asm_cert_contexts.evm-no-keccak.json: names Evm6.evm-no-keccak.json, its own digest true, the run's false
-evm-log-topic: asm_cert.json -> asm_cert.evm-log-topic.json: names Evm6.evm-log-topic.json, its own digest true, the run's false
-evm-log-topic: asm_cert_contexts.json -> asm_cert_contexts.evm-log-topic.json: names Evm6.evm-log-topic.json, its own digest true, the run's false
-evm-log-offset: asm_cert.json -> asm_cert.evm-log-offset.json: names Evm6.evm-log-offset.json, its own digest true, the run's false
-evm-log-offset: asm_cert_contexts.json -> asm_cert_contexts.evm-log-offset.json: names Evm6.evm-log-offset.json, its own digest true, the run's false
-evm-mapping-key: asm_cert.json -> asm_cert.evm-mapping-key.json: names Evm6.evm-mapping-key.json, its own digest true, the run's false
-evm-mapping-key: asm_cert_contexts.json -> asm_cert_contexts.evm-mapping-key.json: names Evm6.evm-mapping-key.json, its own digest true, the run's false
-evm-mapping-slot: asm_cert.json -> asm_cert.evm-mapping-slot.json: names Evm6.evm-mapping-slot.json, its own digest true, the run's false
-evm-mapping-slot: asm_cert_contexts.json -> asm_cert_contexts.evm-mapping-slot.json: names Evm6.evm-mapping-slot.json, its own digest true, the run's false
-evm-nested-mapping-key: asm_cert.json -> asm_cert.evm-nested-mapping-key.json: names Evm6.evm-nested-mapping-key.json, its own digest true, the run's false
-evm-nested-mapping-key: asm_cert_contexts.json -> asm_cert_contexts.evm-nested-mapping-key.json: names Evm6.evm-nested-mapping-key.json, its own digest true, the run's false
-evm-log-swap-topics: asm_cert.json -> asm_cert.evm-log-swap-topics.json: names Evm6.evm-log-swap-topics.json, its own digest true, the run's false
-evm-log-swap-topics: asm_cert_contexts.json -> asm_cert_contexts.evm-log-swap-topics.json: names Evm6.evm-log-swap-topics.json, its own digest true, the run's false
+evm-add-sub: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-add-sub: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-no-callvalue-check: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-no-callvalue-check: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-no-overflow-check: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-no-overflow-check: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-no-log: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-no-log: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-no-keccak: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-no-keccak: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-log-topic: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-log-topic: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-log-offset: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-log-offset: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-mapping-key: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-mapping-key: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-mapping-slot: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-mapping-slot: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-nested-mapping-key: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-nested-mapping-key: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
+evm-log-swap-topics: asm_cert.json: names Evm6.json, its own digest true, the run's false
+evm-log-swap-topics: asm_cert_contexts.json: names Evm6.json, its own digest true, the run's false
 "#]]
         );
 
@@ -2048,6 +2402,25 @@ Evm6.json (evm)
   mir-unbound-result: not applied (mir-unbound-result: does not edit evm stages)
 
 "#]]
+        );
+    }
+
+    #[test]
+    fn negative_module_names() {
+        let names: Vec<String> =
+            ["evm-add-sub", "mir-wrote-op", "a.b c", "1st", "_x9", "9-9"].map(module_id).to_vec();
+        assert_eq!(names, ["evm_add_sub", "mir_wrote_op", "a_b_c", "n1st", "_x9", "n9_9"]);
+        assert_eq!(from_module_id("evm_add_sub"), Some(Mutation::AddSub));
+        assert_eq!(from_module_id("evm-add-sub"), None);
+        // Every known mutation has a name of its own.
+        check_module_ids(Mutation::ALL.iter().map(|m| m.id())).unwrap();
+        for m in Mutation::ALL {
+            assert_eq!(from_module_id(&module_id(m.id())), Some(*m));
+        }
+        let refused = check_module_ids(["evm-add-sub", "mir-wrote-op", "evm_add_sub"]);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "negatives evm-add-sub and evm_add_sub both write their Lean modules under Negative/evm_add_sub/"
         );
     }
 }
