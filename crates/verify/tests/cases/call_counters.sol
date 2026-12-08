@@ -105,6 +105,36 @@ contract ViewSummaryCounters {
     }
 }
 
+// A high-level call with value counts in __valuecalls, its base expression being a call (a
+// conversion `I(t)`) or not.
+interface IValueSink {
+    function f(uint256 x) external payable;
+}
+
+contract ValueCallCounters {
+    IValueSink internal sink;
+
+    /// @custom:ensures forall address a :: __valuecalls[a] == old(__valuecalls[a])
+    function bad_converted_value_call(address t, uint256 v) external payable {
+        IValueSink(t).f{value: v}(1);
+    }
+
+    /// @custom:ensures forall address a :: __valuecalls[a] == old(__valuecalls[a])
+    function bad_stored_value_call(uint256 v) external payable {
+        sink.f{value: v}(1);
+    }
+
+    /// @custom:ensures __valuecalls[t] == old(__valuecalls[t]) + 1
+    function ok_converted_value_call(address t) external payable {
+        IValueSink(t).f{value: 1}(1);
+    }
+
+    /// @custom:ensures forall address a :: __valuecalls[a] == old(__valuecalls[a])
+    function ok_converted_no_value(address t) external {
+        IValueSink(t).f(1);
+    }
+}
+
 // A fact a spec-side call adds (its target has code, its interface's ensures) holds only where
 // the call matters: in a ternary's arm, or right of `&&`, `||`, `==>`.
 interface IAnswer {

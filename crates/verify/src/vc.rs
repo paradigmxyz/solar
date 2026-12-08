@@ -5842,7 +5842,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let t = self.decl("concat", &Ty::Opaque);
                     return Ok(vec![Self::val(Ty::Opaque, t)]);
                 }
+                // the base may itself be a call (`I(t)`), which must not take this call's value
+                let value = self.call_value.take();
                 let bv = self.eval(base)?;
+                self.call_value = value;
                 match (&bv.ty, m) {
                     (Ty::Arr(el, _), "push") => {
                         let el = (**el).clone();
