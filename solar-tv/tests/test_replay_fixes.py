@@ -99,6 +99,54 @@ class ReplayFixTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("before = bb42, stack=[7]", result.stdout)
 
+    def test_transient_world_slots_are_not_warm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transient.mir"
+            path.write_text(
+                "@module T\nfn @f(arg0: i256) -> i256 {\nbb0:\n"
+                "  tstore 0, arg0\n  v0 = tload 0\n  ret v0\n}\n"
+            )
+            world = Path(tmp) / "world.json"
+            world.write_text('{"version":1}')
+            result = self.run_cli("mir", path, path, "--world", world, "--function=f")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "verified\n")
+
+    def test_world_native_samples_match_completed_replays(self):
+        folder = ROOT / "examples/mir/creation"
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "mir.json"
+            result = self.run_cli(
+                "mir",
+                folder / "before.mir",
+                folder / "broken.mir",
+                "--world",
+                folder / "world.json",
+                "--function=f",
+                "--report",
+                report,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(
+                json.loads(report.read_text())["world"]["native_samples"], 0
+            )
+        folder = ROOT / "examples/evmir/storage"
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "evm.json"
+            result = self.run_cli(
+                "evmir",
+                folder / "before.evmir",
+                folder / "after.evmir",
+                "--world",
+                folder / "world.json",
+                "--report",
+                report,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(report.read_text())["world"]["native_samples"], 1
+            )
+
     def test_replay_command_names_the_gas_independent_policy(self):
         folder = ROOT / "examples/evmir/failure"
         result = self.run_cli(

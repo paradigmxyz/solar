@@ -29,6 +29,7 @@ class Result:
     program: Program | None = None
     witness: dict = field(default_factory=dict)
     pair: tuple[Program, Program] | None = None
+    native_samples: int = 0
 
     @property
     def exit_code(self) -> int:
@@ -194,6 +195,7 @@ def record(
         "inputs": sources,
         "evidence": "kernel-proof"
         if result.status == "verified"
+        or (program and program.world and result.native_samples == 0)
         else "kernel-and-rust-replay"
         if result.status == "counterexample"
         else None,
@@ -223,7 +225,7 @@ def record(
                     "opcode_config_sha256": hashlib.sha256(
                         program.world["configuration"].encode()
                     ).hexdigest(),
-                    "native_samples": 1 if result.status == "verified" else 0,
+                    "native_samples": result.native_samples,
                 }
             }
             if program and program.world
