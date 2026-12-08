@@ -441,7 +441,7 @@ set_option maxRecDepth 8192 in
 set_option maxHeartbeats 600000 in
 private theorem guardResult (cfg : Config) (evm : EVM.State.Frame) (world : Journal)
     (args : Inputs) (probe : cfg.available.contains 0x3b = true)
-    (known : args.token ≠ cfg.environment.codeAddress) :
+    (known : args.token ≠ cfg.environment.address) :
     runSteps cfg guard (mirEntry evm world args) = .ok (guardFrame evm world args) ∧
     MIR.State.read (guardFrame evm world args) (localWord 2 1) =
       .ok (if codeSize world args = 0 then 0 else 1) := by
@@ -451,7 +451,7 @@ private theorem guardResult (cfg : Config) (evm : EVM.State.Frame) (world : Jour
   have first : instruction cfg initial guard[0] = effect mid := rfl
   have target : (widenBits args.token).setWidth 160 = args.token :=
     wordBits_widenBits 160 _ (by decide)
-  have other : (args.token == cfg.environment.codeAddress) = false := beq_eq_false_iff_ne.mpr known
+  have other : (args.token == cfg.environment.address) = false := beq_eq_false_iff_ne.mpr known
   have second : instruction cfg mid guard[1] = effect ready := by
     rw [show guard[1] =
       (⟨some 1,.word 256,some 0x3b,.context (.environment 0x3b),[localWord 0 256]⟩ : Instruction) by rfl]
@@ -463,7 +463,7 @@ private theorem guardResult (cfg : Config) (evm : EVM.State.Frame) (world : Jour
     have observed : contextOperation cfg mid 59 [widenBits args.token] =
         value {mid with world := warmAddress mid.world args.token} (codeSize mid.world args) := by
       generalize widenBits args.token = token at target ⊢
-      change (if (token.setWidth 160 == cfg.environment.codeAddress) = true then
+      change (if (token.setWidth 160 == cfg.environment.address) = true then
         .error "MIR root runtime code is unknown"
         else value {mid with world := warmAddress mid.world (token.setWidth 160)}
           (BitVec.ofNat 256 (account mid.world (token.setWidth 160)).code.length)) = _
@@ -554,7 +554,7 @@ theorem fromEntry (cfg : Config) (evm : EVM.State.Frame) (world : Journal) (args
     (entryStack : ∃ ret rest, evm.stack = ret :: widenBits args.token :: widenBits args.sender ::
       widenBits args.receiver :: args.amount :: rest)
     (probe : cfg.available.contains 0x3b = true) (gasOp : cfg.available.contains 0x5a = true)
-    (known : args.token ≠ cfg.environment.codeAddress)
+    (known : args.token ≠ cfg.environment.address)
     (codeBound : (account world args.token).code.length < 2^256)
     (aligned : evm.memory.length % 32 = 0) (bounded : evm.memory.length ≤ 65536)
     (live : 96 ≤ evm.memory.length) (heap : 128 ≤ (Entry.ofFrame world evm args.token).fmp)

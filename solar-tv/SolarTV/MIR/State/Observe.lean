@@ -21,7 +21,6 @@ structure Observation where
   returnData : List Byte
   warmAddresses : List Address
   warmSlots : List (Address × Word)
-  creationIndex : Nat
   boundaryBudgets : Option (Nat × Nat)
   messageGas : List Nat
   deriving DecidableEq
@@ -42,7 +41,6 @@ def observe (result : Result) : Observation :=
     if keepTransient then result.returnData else [],
     if keepTransient then ordered (fun a b => a.ule b) result.world.warmAddresses.eraseDups else [],
     if keepTransient then ordered (fun a b => if a.1 == b.1 then a.2.ule b.2 else a.1.ule b.1) result.world.warmSlots.eraseDups else [],
-    if keepTransient then result.creationIndex else 0,
     if keepTransient then some (result.creationIndex,result.builtinIndex) else none,
     result.messageGas⟩
 
@@ -78,7 +76,6 @@ def describe (result : Run) : String :=
       ("returndata",bytesJson o.returnData),
       ("warm_addresses",.arr (o.warmAddresses.map (fun a => .str (toString a.toNat))).toArray),
       ("warm_slots",.arr (o.warmSlots.map (fun (a,k) => Lean.Json.arr #[.str (toString a.toNat),wordJson k])).toArray),
-      ("creation_index",Lean.toJson o.creationIndex),
       ("outcome",.str o.status), ("values",.arr (o.values.map wordJson).toArray),
       ("data",bytesJson o.data), ("memory",o.memory.map bytesJson |>.getD .null),
       ("accounts",.arr (o.accounts.map (fun a => Lean.Json.arr #[
