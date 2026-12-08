@@ -226,7 +226,10 @@ is still admitted.
   without following a link, checked against the digests the run recorded
   (`run::request_inputs`), written into a fresh tmpfs inside the sandbox and then remounted
   read-only. The `modules`, `replay` and `check-final` steps run in a sandbox whose home is
-  read-only but the package's `.lake/build`; each build's step wrapper gets the descriptor, the
+  read-only but the package's `.lake/build`, and for the `modules` step also the run's library
+  `Certified/<name>` (`lake::run_library`), which the driver makes, refusing a link at it or at
+  `Certified`; the lakefile stays read-only, so it must already declare that library. Each build's
+  step wrapper gets the descriptor, the
   request and its digest (`--run-fd`, `--request`, `--request-sha256`) and makes the same copy,
   and the further sandbox of each Lean process mounts that copy again over its own fresh `/tmp`
   (`CERTIFY_RUN_MOUNT`). No path, name or link outside the sandbox reaches the copy, so a step

@@ -348,6 +348,24 @@ pub struct LakeLean {
 /// following a link and held open.
 pub type HeldOutputs = Arc<Vec<(&'static str, HeldDir)>>;
 
+/// The directory of the Lean project under which the modules step writes each run's library,
+/// `Certified/<name>` ([run_library]).
+pub const RUN_LIBRARY: &str = "Certified";
+
+/// The library the modules step writes for the run `name`, `<project>/Certified/<name>`
+/// ([RUN_LIBRARY]), made where it is missing, each component opened without following a
+/// symbolic link ([util::confined_dir]): a name that is not one Lean module component
+/// (`[A-Za-z0-9_]`, non-empty), or a link at either directory, is refused.
+pub fn run_library(project: &Path, name: &str) -> Result<PathBuf> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(Error::refused(format!(
+            "the run name {name:?} is not one Lean module component ([A-Za-z0-9_])"
+        )));
+    }
+    let dir = util::confined_dir(project, &Path::new(RUN_LIBRARY).join(name))?;
+    Ok(dir.shown().to_path_buf())
+}
+
 /// Where the builds run lake from: the bin directory of [`crate::sandbox::sysroot`], first on
 /// `PATH`, whose lean runs each Lean process lake starts in a further sandbox
 /// ([`crate::sandbox::lean_iso`]) that may write only its own outputs, and the variables that
@@ -787,20 +805,33 @@ impl LakeLean {
     /// and at [RUN_MOUNT] a sealed copy of the request's inputs, read through the run's handle and
     /// checked against the digest the run took ([run::request_inputs]), with the run's
     /// [RUN_OUTPUTS], the one other place it may write, each mounted from the handle in `outputs`
-    /// ([Self::answer]).
+    /// ([Self::answer]). The modules step (`modules`) may also write the run's library
+    /// ([run_library], named by the request's `name`), bound writable and `nosuid,nodev`; the rest
+    /// of the project, its lakefile included, stays read-only, so the library must already be
+    /// declared there.
     fn step_sandbox(
         &self,
         request: &Path,
         outputs: &[(&str, HeldDir)],
+        modules: bool,
     ) -> Result<Option<SandboxConfig>> {
         let Some(staging) = &self.staging else { return Ok(None) };
         let sha256 = self.requests.get(request).ok_or_else(|| {
             Error::refused(format!("{} is not a request the run wrote", request.display()))
         })?;
-        let files = run::request_inputs(staging, &staging.below(request)?, sha256)?;
+        let rel = staging.below(request)?;
+        let files = run::request_inputs(staging, &rel, sha256)?;
         let build = self.project.join(".lake/build");
         util::create_dir(&build)?;
-        let cfg = SandboxConfig::home_from_env(build)?;
+        let mut cfg = SandboxConfig::home_from_env(build)?;
+        if modules {
+            let bytes = files.iter().find(|(p, _)| *p == rel).map(|(_, b)| b);
+            let text = bytes.and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_default();
+            let req = CertifyRequest::read(text)
+                .map_err(|e| Error::refused(format!("{}: {e}", request.display())))?;
+            let path = run_library(&self.project, &req.name)?;
+            cfg.mounts.push(sandbox::Mount::Bind { path, writable: true, hardened: true });
+        }
         let writable: Vec<_> = outputs.iter().map(|(n, d)| (*n, d.fd())).collect();
         Ok(Some(cfg.with_run_sealed(staging.fd(), files, &writable)))
     }
@@ -819,7 +850,8 @@ impl LakeLean {
     /// for the request's steps ([Self::hold_outputs], opened again when `fresh`) before anything is
     /// removed: that one handle removes the stale report, is the directory the step's sandbox
     /// mounts writable ([Self::step_sandbox]) and reads the new one; the directory must still have
-    /// its name once the step ends. The bytes read are kept ([Self::output]).
+    /// its name once the step ends. The bytes read are kept ([Self::output]). Only the modules
+    /// step (`modules`) may write the run's library.
     fn answer<T: Body>(
         &mut self,
         request: &Path,
@@ -827,6 +859,7 @@ impl LakeLean {
         out: &Path,
         what: &str,
         fresh: bool,
+        modules: bool,
     ) -> Result<T> {
         // The output directories, held, and which of them holds out under what name.
         let rel = match &self.staging {
@@ -849,7 +882,7 @@ impl LakeLean {
         };
         self.check_request(request)?;
         let cfg = match &held {
-            Some((outputs, ..)) => self.step_sandbox(request, outputs)?,
+            Some((outputs, ..)) => self.step_sandbox(request, outputs, modules)?,
             None => None,
         };
         match &held {
@@ -900,7 +933,7 @@ impl Lean for LakeLean {
         let out = Self::report_path(request)?;
         let inv = self.modules_invocation(&self.handed(request)?);
         self.current = Some(request.to_path_buf());
-        self.answer(request, &inv, &out, &certify_step("modules"), true)
+        self.answer(request, &inv, &out, &certify_step("modules"), true, true)
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
@@ -945,7 +978,7 @@ impl Lean for LakeLean {
         no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
         let inv = self.replay_invocation(&self.handed(request)?, &self.handed(&out)?);
-        self.answer(request, &inv, &out, &certify_step("replay"), false)
+        self.answer(request, &inv, &out, &certify_step("replay"), false, false)
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
@@ -953,7 +986,7 @@ impl Lean for LakeLean {
         no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
         let inv = self.check_final_invocation(&self.handed(request)?, &self.handed(&out)?);
-        self.answer(request, &inv, &out, &certify_step("check-final"), false)
+        self.answer(request, &inv, &out, &certify_step("check-final"), false, false)
     }
 }
 
@@ -1665,6 +1698,74 @@ ran: false
 opening <tmp>/link.log: Too many levels of symbolic links (os error 40)
 ran: false
 outside: kept
+"#]]
+        );
+    }
+
+    /// Only the modules step's sandbox may write the run's library: it binds exactly
+    /// `Certified/<name>` writable, made where missing, and every other step binds nothing more;
+    /// a link at `Certified` or `Certified/<name>`, or a name that is not one module component,
+    /// is refused.
+    #[test]
+    fn only_the_modules_step_writes_the_run_library() {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let t = tempfile::tempdir_in(target).unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let staging = Arc::new(util::private_run_dir(&root, Path::new("runs"), "r").unwrap());
+        let request = staging.path().join("request.json");
+        let req = run::whole_request(staging.path());
+        util::write(&request, &req).unwrap();
+        let mut lean = LakeLean::new(
+            "lake".into(),
+            root.clone(),
+            LakeSettings::default(),
+            root.join("lake.log"),
+        );
+        lean.staging = Some(staging);
+        lean.expect(&request, util::sha256(req.as_bytes()));
+        let base = SandboxConfig::home_from_env(root.join(".lake/build")).unwrap().mounts.len();
+        let pkg = |e: String| e.replace(root.to_str().unwrap(), "<pkg>");
+        let extra = |lean: &LakeLean, modules: bool| match lean.step_sandbox(&request, &[], modules)
+        {
+            Ok(cfg) => {
+                let mounts = cfg.unwrap().mounts;
+                let added = &mounts[base..mounts.len() - 1];
+                pkg(format!(
+                    "{added:?}, then {:?}",
+                    mounts.last().map(|m| matches!(m, sandbox::Mount::Sealed { .. }))
+                ))
+            }
+            Err(e) => pkg(e.to_string()),
+        };
+        let mut out = vec![format!("modules: {}", extra(&lean, true))];
+        out.push(format!("made: {}", root.join("Certified/entry_f4f02513").is_dir()));
+        out.push(format!("other steps: {}", extra(&lean, false)));
+        let outside = root.join("outside");
+        util::create_dir(&outside).unwrap();
+        std::fs::remove_dir(root.join("Certified/entry_f4f02513")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("Certified/entry_f4f02513")).unwrap();
+        out.push(format!("linked library: {}", extra(&lean, true)));
+        std::fs::remove_file(root.join("Certified/entry_f4f02513")).unwrap();
+        std::fs::remove_dir(root.join("Certified")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("Certified")).unwrap();
+        out.push(format!("linked Certified: {}", extra(&lean, true)));
+        out.push(format!("outside: {}", std::fs::read_dir(&outside).unwrap().count()));
+        out.push(pkg(refusal(run_library(&root, "a/b"))));
+        out.push(pkg(refusal(run_library(&root, ""))));
+        assert_data_eq!(
+            out.join(
+                "
+"
+            ),
+            str![[r#"
+modules: [Bind { path: "<pkg>/Certified/entry_f4f02513", writable: true, hardened: true }], then Some(true)
+made: true
+other steps: [], then Some(true)
+linked library: <pkg>/Certified/entry_f4f02513 is a symbolic link or not a directory: a run's directories must be plain directories of the checkout
+linked Certified: <pkg>/Certified is a symbolic link or not a directory: a run's directories must be plain directories of the checkout
+outside: 0
+the run name "a/b" is not one Lean module component ([A-Za-z0-9_])
+the run name "" is not one Lean module component ([A-Za-z0-9_])
 "#]]
         );
     }
