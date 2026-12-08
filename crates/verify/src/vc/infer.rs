@@ -167,8 +167,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         // NOTE: a call in the body that writes a memory array passed to it havocs that array at
         // the head, but the frame of what the call leaves unchanged is then quantified, and the
         // solver answers unknown where a concrete counterexample exists. Refuse such loops until
-        // the call's writes are modelled precisely.
-        if let Some((callee, arg)) = self.mem_call_writes.borrow_mut().drain(..).next() {
+        // the call's writes are modelled precisely. Only a name live at the head counts: the
+        // walk also records the arrays a callee passes on from its own body, under the callee's
+        // local names, which the loop doesn't havoc.
+        let refused =
+            self.mem_call_writes.borrow_mut().drain(..).find(|(_, a)| targets.contains(a));
+        if let Some((callee, arg)) = refused {
             return Err((
                 s.span,
                 format!(

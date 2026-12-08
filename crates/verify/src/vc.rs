@@ -6521,7 +6521,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
-                    StmtKind::Assembly(a) => hit |= yul::asm_names(&a.block).contains(n),
+                    StmtKind::Assembly(a) => {
+                        hit |= yul::asm_names(&a.block).contains(n)
+                            && yul::asm_may_write_through(&a.block)
+                    }
                     StmtKind::DeclSingle(v) if v.initializer.as_deref().is_some_and(is_n) => {
                         hit = true
                     }

@@ -2869,6 +2869,59 @@ pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
 
 /// Whether an assembly block may remove its contract's code or run other code in its place
 /// (`selfdestruct`, `delegatecall`, `callcode`).
+/// Whether an assembly block may write memory or make a Solidity name point elsewhere: a store or
+/// copy into memory, a call (whose output lands in memory), or an assignment to an outer name,
+/// which may move `n` or make another name alias it for the Solidity code after. A block that
+/// does none of these, declaring only locals of its own, leaves what `n` points to unchanged
+/// even when it reads it.
+pub(super) fn asm_may_write_through(b: &yul::Block<'_>) -> bool {
+    fn ex(e: &yul::Expr<'_>) -> bool {
+        match &e.kind {
+            yul::ExprKind::Call(c) => {
+                matches!(
+                    c.name.as_str(),
+                    "mstore"
+                        | "mstore8"
+                        | "mcopy"
+                        | "calldatacopy"
+                        | "codecopy"
+                        | "extcodecopy"
+                        | "returndatacopy"
+                        | "datacopy"
+                        | "call"
+                        | "staticcall"
+                        | "delegatecall"
+                        | "callcode"
+                        | "verbatim"
+                ) || c.name.as_str().starts_with("verbatim")
+                    || c.arguments.iter().any(ex)
+            }
+            _ => false,
+        }
+    }
+    // every assignment counts, a Yul local's included (telling them apart isn't worth it)
+    b.stmts.iter().any(|s| {
+        use yul::StmtKind as K;
+        match &s.kind {
+            K::Block(b) => asm_may_write_through(b),
+            K::AssignSingle(..) | K::AssignMulti(..) => true,
+            K::Expr(e) | K::VarDecl(_, Some(e)) => ex(e),
+            K::If(c, b) => ex(c) || asm_may_write_through(b),
+            K::Switch(sw) => {
+                ex(&sw.selector) || sw.cases.iter().any(|c| asm_may_write_through(&c.body))
+            }
+            K::For(f) => {
+                asm_may_write_through(&f.init)
+                    || ex(&f.cond)
+                    || asm_may_write_through(&f.step)
+                    || asm_may_write_through(&f.body)
+            }
+            K::FunctionDef(f) => asm_may_write_through(&f.body),
+            _ => false,
+        }
+    })
+}
+
 pub(super) fn asm_destroys(b: &yul::Block<'_>) -> bool {
     fn ex(e: &yul::Expr<'_>) -> bool {
         match &e.kind {
