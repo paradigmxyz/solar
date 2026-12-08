@@ -16,6 +16,7 @@ use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
     Body, Envelope, Kind, Word,
+    cert::AsmCert,
     manifest::StageManifest,
     request::{CertifyRequest, Negative},
     stage::{
@@ -1062,6 +1063,12 @@ fn tagged(path: &str, tag: &str) -> String {
     }
 }
 
+/// The relative path `path` (with `/`) with its file name [`tagged`].
+fn tagged_file(path: &str, tag: &str) -> String {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    join(dir, &tagged(name, tag))
+}
+
 /// Joins a path relative to `dir` (itself relative, with `/`).
 fn join(dir: &str, rel: &str) -> String {
     if dir.is_empty() { rel.to_owned() } else { format!("{dir}/{rel}") }
@@ -1073,6 +1080,15 @@ fn join(dir: &str, rel: &str) -> String {
 /// digest) beside the manifest as `<stem>.<id>.json`, and returns the mutant's request: `base`
 /// with that manifest, its own report path and the negative control from `table`. The request
 /// itself is not written.
+///
+/// Each assembly certificate the run names (`asm_cert`) is copied, checked against the digest the
+/// run names, beside the original as `<stem>.<id>.json` bound to the mutant: its `stage` and
+/// `stage_sha256` the mutant manifest's entry for the stage it names, its `bytecode_sha256` the
+/// mutant manifest's. Lean uses a certificate only for the stage and bytecode it names and refuses
+/// any other use with the class `asm_target`, before any check of the stages, so the run's own
+/// certificate would stop every mutant there. The certificate is untrusted: the kernel checks it
+/// against the mutant's stage and bytecode as it checks the run's. The mutant's request names the
+/// copies and their digests.
 pub fn write_mutant(
     request_dir: &Path,
     base: &CertifyRequest,
@@ -1104,12 +1120,41 @@ pub fn write_mutant(
     let manifest_dir = manifest_path.parent().unwrap_or(request_dir);
     util::write(&manifest_dir.join(&entry.file), &stage_bytes)?;
 
-    let manifest_bytes = manifest.try_write()?;
-    let dir = doc.path.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
-    let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_owned();
-    doc.path = join(&dir, &tagged(&name, id));
+    let manifest_bytes = manifest.clone().try_write()?;
+    doc.path = tagged_file(&doc.path, id);
     doc.sha256 = util::sha256(manifest_bytes.as_bytes());
     util::write(&request_dir.join(&doc.path), &manifest_bytes)?;
+
+    // NOTE: bound, never inferred again: the mutant's final EVM IR need not assemble to its
+    // bytecode (an EVM IR mutant keeps the run's), so the inference would refuse most mutants.
+    for doc in request.documents.iter_mut().filter(|d| d.kind == Kind::AsmCert) {
+        let from = request_dir.join(&doc.path);
+        let text = util::read_to_string(&from)?;
+        if util::sha256(text.as_bytes()) != doc.sha256 {
+            return Err(Error::Other(format!(
+                "{}: does not match the digest the request names",
+                from.display()
+            )));
+        }
+        let mut cert =
+            AsmCert::read(&text).map_err(|e| Error::Other(format!("{}: {e}", from.display())))?;
+        let file =
+            if cert.stage == stage_file { tagged(stage_file, id) } else { cert.stage.clone() };
+        let Some(entry) = manifest.stages.iter().find(|s| s.file == file) else {
+            return Err(Error::Other(format!(
+                "{}: names the stage {}, which the stage manifest does not",
+                from.display(),
+                cert.stage
+            )));
+        };
+        cert.stage = entry.file.clone();
+        cert.stage_sha256 = entry.sha256;
+        cert.bytecode_sha256 = manifest.bytecode.sha256;
+        let bytes = cert.try_write()?;
+        doc.path = tagged_file(&doc.path, id);
+        doc.sha256 = util::sha256(bytes.as_bytes());
+        util::write(&request_dir.join(&doc.path), &bytes)?;
+    }
 
     request.report = tagged(&base.report, id);
     request.negative = Some(negative);
@@ -1744,6 +1789,177 @@ mod tests {
         let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Nope.json", &edited, &table)
             .expect_err("no such stage");
         assert_data_eq!(e.to_string(), str!["the stage manifest has no stage Nope.json"]);
+    }
+
+    /// Each mutant's assembly certificates name its own copy of the stage and its bytecode, so Lean
+    /// reaches the mutant's checks rather than refusing the run's certificate at `asm_target`.
+    #[test]
+    fn mutants_bind_their_asm_certs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let digest = |s: &str| util::sha256(s.as_bytes());
+        // The ERC20-like export of certify-infer's underflow test, which most EVM IR mutations
+        // edit.
+        let token = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-infer/tests/underflow/erc20_like_Token/Evm6.json");
+        let stage = Stage::read(&util::read_to_string(&token).expect("read")).expect("a stage");
+        let stage_text = Envelope::new(stage.clone()).to_json_compact();
+        util::write(&dir.path().join("gen/Evm6.json"), &stage_text).expect("write");
+        let manifest = StageManifest {
+            contract: "C".into(),
+            namespace: "Gen.C".into(),
+            sources: vec![SourceFile { path: "C.sol".into(), sha256: Sha256::default() }],
+            compiler: Compiler {
+                version: "0.3.1".into(),
+                commit: None,
+                tree_clean: true,
+                binary_sha256: Sha256::default(),
+                profile: "release".into(),
+            },
+            arguments: vec![],
+            evm_version: "osaka".into(),
+            optimization: "gas".into(),
+            stages: vec![StageEntry {
+                file: "Evm6.json".into(),
+                sha256: digest(&stage_text),
+                definition: "evm6".into(),
+                kind: StageKind::Evm,
+                index: 6,
+                pass: "legalize-revert".into(),
+                pass_run: 0,
+                previous: None,
+            }],
+            bytecode: Bytecode { hex: Hex(vec![0x00]), sha256: digest("bytecode"), code_end: 1 },
+            data: vec![],
+            immutables: vec![],
+            remappings: vec![],
+            source_closure_sha256: None,
+        };
+        let manifest_text = manifest.clone().write();
+        util::write(&dir.path().join("gen/stages.json"), &manifest_text).expect("write");
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../certify-schema/tests/fixtures");
+        let mut documents = vec![DocumentRef {
+            kind: Kind::StageManifest,
+            path: "gen/stages.json".into(),
+            sha256: digest(&manifest_text),
+        }];
+        let mut runs = Vec::new();
+        for (fixture, path) in [
+            ("asm_cert.json", "asm_cert.json"),
+            ("asm_cert_run_contexts.json", "asm_cert_contexts.json"),
+        ] {
+            let text = util::read_to_string(&fixtures.join(fixture)).expect("read");
+            let mut cert = AsmCert::read(&text).expect("a cert");
+            cert.stage = "Evm6.json".into();
+            cert.stage_sha256 = digest(&stage_text);
+            cert.bytecode_sha256 = manifest.bytecode.sha256;
+            let text = cert.clone().write();
+            util::write(&dir.path().join(path), &text).expect("write");
+            documents.push(DocumentRef {
+                kind: Kind::AsmCert,
+                path: path.into(),
+                sha256: digest(&text),
+            });
+            runs.push((path, cert, text));
+        }
+        let base = CertifyRequest {
+            name: "entry_1".into(),
+            contract: "C".into(),
+            module: "Certified.entry_1".into(),
+            tier: Tier::Compiled,
+            source: SourceFile { path: "C.sol".into(), sha256: Sha256::default() },
+            source_closure_sha256: None,
+            documents,
+            constructor_args: vec![],
+            lean: LeanOptions::new(200000, None),
+            report: "report.json".into(),
+            succeeds_witness: None,
+            routes: vec![],
+            any_caller: false,
+            constructor_widths: vec![],
+            negative: None,
+        };
+        let table = Table::builtin().expect("table");
+        let mut lines = Vec::new();
+        for &m in Mutation::ALL {
+            let Ok(edited) = m.apply(&stage, m.needs_input().then_some(&stage)) else { continue };
+            let req =
+                write_mutant(dir.path(), &base, m, "Evm6.json", &edited, &table).expect("mutant");
+            let m_path = dir.path().join(&req.documents[0].path);
+            let mutant_manifest =
+                StageManifest::read(&util::read_to_string(&m_path).expect("read"))
+                    .expect("manifest");
+            let entry = &mutant_manifest.stages[0];
+            for (doc, (run_path, run, _)) in req.documents[1..].iter().zip(&runs) {
+                let text = util::read_to_string(&dir.path().join(&doc.path)).expect("read");
+                assert_eq!(digest(&text), doc.sha256);
+                let cert = AsmCert::read(&text).expect("a cert");
+                assert_eq!(cert.bytecode_sha256, mutant_manifest.bytecode.sha256);
+                // The certificate is the run's but for the stage it names.
+                let rebound = AsmCert {
+                    stage: cert.stage.clone(),
+                    stage_sha256: cert.stage_sha256,
+                    ..run.clone()
+                };
+                assert_eq!(cert, rebound);
+                lines.push(format!(
+                    "{m}: {run_path} -> {}: names {}, its own digest {}, the run's {}",
+                    doc.path,
+                    cert.stage,
+                    cert.stage == entry.file && cert.stage_sha256 == entry.sha256,
+                    cert.stage_sha256 == run.stage_sha256,
+                ));
+            }
+        }
+        // The run's certificates are untouched.
+        for (path, _, text) in &runs {
+            assert_eq!(&util::read_to_string(&dir.path().join(path)).expect("read"), text);
+        }
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+evm-add-sub: asm_cert.json -> asm_cert.evm-add-sub.json: names Evm6.evm-add-sub.json, its own digest true, the run's false
+evm-add-sub: asm_cert_contexts.json -> asm_cert_contexts.evm-add-sub.json: names Evm6.evm-add-sub.json, its own digest true, the run's false
+evm-no-callvalue-check: asm_cert.json -> asm_cert.evm-no-callvalue-check.json: names Evm6.evm-no-callvalue-check.json, its own digest true, the run's false
+evm-no-callvalue-check: asm_cert_contexts.json -> asm_cert_contexts.evm-no-callvalue-check.json: names Evm6.evm-no-callvalue-check.json, its own digest true, the run's false
+evm-no-overflow-check: asm_cert.json -> asm_cert.evm-no-overflow-check.json: names Evm6.evm-no-overflow-check.json, its own digest true, the run's false
+evm-no-overflow-check: asm_cert_contexts.json -> asm_cert_contexts.evm-no-overflow-check.json: names Evm6.evm-no-overflow-check.json, its own digest true, the run's false
+evm-no-log: asm_cert.json -> asm_cert.evm-no-log.json: names Evm6.evm-no-log.json, its own digest true, the run's false
+evm-no-log: asm_cert_contexts.json -> asm_cert_contexts.evm-no-log.json: names Evm6.evm-no-log.json, its own digest true, the run's false
+evm-no-keccak: asm_cert.json -> asm_cert.evm-no-keccak.json: names Evm6.evm-no-keccak.json, its own digest true, the run's false
+evm-no-keccak: asm_cert_contexts.json -> asm_cert_contexts.evm-no-keccak.json: names Evm6.evm-no-keccak.json, its own digest true, the run's false
+evm-log-topic: asm_cert.json -> asm_cert.evm-log-topic.json: names Evm6.evm-log-topic.json, its own digest true, the run's false
+evm-log-topic: asm_cert_contexts.json -> asm_cert_contexts.evm-log-topic.json: names Evm6.evm-log-topic.json, its own digest true, the run's false
+evm-log-offset: asm_cert.json -> asm_cert.evm-log-offset.json: names Evm6.evm-log-offset.json, its own digest true, the run's false
+evm-log-offset: asm_cert_contexts.json -> asm_cert_contexts.evm-log-offset.json: names Evm6.evm-log-offset.json, its own digest true, the run's false
+evm-mapping-key: asm_cert.json -> asm_cert.evm-mapping-key.json: names Evm6.evm-mapping-key.json, its own digest true, the run's false
+evm-mapping-key: asm_cert_contexts.json -> asm_cert_contexts.evm-mapping-key.json: names Evm6.evm-mapping-key.json, its own digest true, the run's false
+evm-mapping-slot: asm_cert.json -> asm_cert.evm-mapping-slot.json: names Evm6.evm-mapping-slot.json, its own digest true, the run's false
+evm-mapping-slot: asm_cert_contexts.json -> asm_cert_contexts.evm-mapping-slot.json: names Evm6.evm-mapping-slot.json, its own digest true, the run's false
+evm-nested-mapping-key: asm_cert.json -> asm_cert.evm-nested-mapping-key.json: names Evm6.evm-nested-mapping-key.json, its own digest true, the run's false
+evm-nested-mapping-key: asm_cert_contexts.json -> asm_cert_contexts.evm-nested-mapping-key.json: names Evm6.evm-nested-mapping-key.json, its own digest true, the run's false
+evm-log-swap-topics: asm_cert.json -> asm_cert.evm-log-swap-topics.json: names Evm6.evm-log-swap-topics.json, its own digest true, the run's false
+evm-log-swap-topics: asm_cert_contexts.json -> asm_cert_contexts.evm-log-swap-topics.json: names Evm6.evm-log-swap-topics.json, its own digest true, the run's false
+"#]]
+        );
+
+        // A certificate naming a stage the manifest lacks is refused.
+        let mut cert = runs[0].1.clone();
+        cert.stage = "Evm9.json".into();
+        let text = cert.write();
+        util::write(&dir.path().join("asm_cert.json"), &text).expect("write");
+        let mut bad = base;
+        bad.documents[1].sha256 = digest(&text);
+        let edited = Mutation::AddSub.apply(&stage, None).expect("a site");
+        let e = write_mutant(dir.path(), &bad, Mutation::AddSub, "Evm6.json", &edited, &table)
+            .expect_err("no such stage")
+            .to_string();
+        assert!(
+            e.ends_with(
+                "asm_cert.json: names the stage Evm9.json, which the stage manifest does not"
+            ),
+            "{e}"
+        );
     }
 
     fn fixture(name: &str) -> Stage {
