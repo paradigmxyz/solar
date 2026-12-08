@@ -232,7 +232,7 @@ def runtime(text: str, kind: str, solar: str, version: str, timeout: int) -> byt
 
     with tempfile.TemporaryDirectory(prefix="solar-tv-world-") as directory:
         path = Path(directory) / f"entry.{kind}"
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         command = [
             solar,
             path,
@@ -329,7 +329,9 @@ def translate(
     else:
         if function is not None:
             raise Unsupported("--function requires MIR")
-        match = re.search(r"^bb\d+(?: \[([^\]]+)\])?:", text, re.MULTILINE)
+        match = re.search(
+            r"^bb\d+(?: \[([^\]]+)\])?(?: !metadata\([^)]*\))?:", text, re.MULTILINE
+        )
         if match is None:
             raise Unsupported("world EVM IR requires an entry block")
         stack = re.search(r"\bstack=(\d+)", match[1] or "")

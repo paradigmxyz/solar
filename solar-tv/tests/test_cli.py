@@ -73,7 +73,7 @@ class PairTests(unittest.TestCase):
             (
                 "evmir",
                 "peephole",
-                "  before = fallthrough, stack=[]\n  after  = bb1, stack=[]",
+                "  before = success(empty)\n  after  = bb1, stack=[]",
             ),
         ]:
             folder = ROOT / "examples" / layer / example
@@ -104,13 +104,19 @@ class PairTests(unittest.TestCase):
             self.assertIn("arg0 = 5\n  before = 1\n  after  = 2", result.stdout)
 
     def test_live_stack_is_observable(self):
-        folder = ROOT / "examples/evmir/peephole"
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
             for name, value in [("before", 1), ("after", 2)]:
                 path = Path(tmp) / f"{name}.evmir"
-                text = (folder / path.name).read_text()
-                path.write_text(text.replace("bb0:\n", f"bb0:\n  push {value}\n"))
+                path.write_text(
+                    "@module Stack\nbb0:\n"
+                    f"  push {value}\n"
+                    "  push 1\n"
+                    "  push bb1\n"
+                    "  jumpi\n"
+                    "  stop\n"
+                    "bb1:\n  stop\n"
+                )
                 paths.append(path)
             result = check("evmir", *paths)
             self.assertEqual(result.returncode, 1, result.stderr)

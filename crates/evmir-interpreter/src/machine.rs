@@ -404,24 +404,14 @@ impl<'m> Machine<'m> {
             }
             for inst in &body.instructions {
                 let target = run.instruction(inst)?;
-                if target.is_some() || (inst.opcode == op::JUMPI && selected.is_none()) {
-                    return Ok(target.map(|id| {
-                        if selected.is_some() {
-                            self.module.blocks[id].label as usize
-                        } else {
-                            id.index()
-                        }
-                    }));
+                if target.is_some() {
+                    return Ok(target.map(|id| self.module.blocks[id].label as usize));
                 }
             }
             match &body.terminator {
-                Some(term) => run.terminator(entry, term).map(|id| {
-                    Some(if selected.is_some() {
-                        self.module.blocks[id].label as usize
-                    } else {
-                        id.index()
-                    })
-                }),
+                Some(term) => run
+                    .terminator(entry, term)
+                    .map(|id| Some(self.module.blocks[id].label as usize)),
                 None => Ok(None),
             }
         };

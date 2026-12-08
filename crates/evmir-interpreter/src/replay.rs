@@ -32,7 +32,7 @@ pub struct Input {
 /// Boundary reached by a window.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// A block index, or the symbolic fallthrough edge.
+    /// A block's stable textual label, or the symbolic fallthrough edge.
     Edge(Option<usize>),
     /// Exact successful output bytes.
     Success(Vec<u8>),
