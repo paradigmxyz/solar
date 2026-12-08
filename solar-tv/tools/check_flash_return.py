@@ -505,14 +505,23 @@ def main():
     ]
     image = bytes.fromhex(baseline["evm"]["deployedBytecode"]["object"])
     prior = json.loads(args.prior_receipt.read_text())
-    assert prior["status"] == "verified"
-    assert prior["runtime_sha256"] == digest(image)
-    assert prior["source_sha256"] == digest(args.prior_proof.read_bytes())
+    entry_proof.require(prior["status"] == "verified", "prior flash receipt is not verified")
+    entry_proof.require(prior["runtime_sha256"] == digest(image), "prior flash receipt does not match the image")
+    entry_proof.require(
+        prior["source_sha256"] == digest(args.prior_proof.read_bytes()),
+        "prior flash receipt does not match the proof source",
+    )
     replay = str(args.replay.resolve())
-    assert prior["replay_sha256"] == digest(args.replay.read_bytes())
+    entry_proof.require(
+        prior["replay_sha256"] == digest(args.replay.read_bytes()),
+        "prior flash receipt does not match the replay binary",
+    )
     catalog = {op["opcode"]: op for op in native.catalog(replay, 30)["evmir"]}
     fixture = world.read(args.world, str(args.compiler.resolve()), "exact")
-    assert prior["fixture_sha256"] == digest(args.world.read_bytes())
+    entry_proof.require(
+        prior["fixture_sha256"] == digest(args.world.read_bytes()),
+        "prior flash receipt does not match the fixture",
+    )
     directory = args.output.resolve()
     prior_source = args.prior_proof.read_text()
     base = "CheckedFlashLoanCall"

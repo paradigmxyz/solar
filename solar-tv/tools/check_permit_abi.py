@@ -349,6 +349,13 @@ def main():
     images = {}
     checks = {}
     for side, capture in manifest.items():
+        if (
+            side in {"", ".", ".."}
+            or "/" in side
+            or "\\" in side
+            or Path(side).is_absolute()
+        ):
+            raise SystemExit(f"invalid permit manifest side {side!r}")
         (contract,) = json.loads((args.world / side / "combined.json").read_text())[
             "contracts"
         ].values()

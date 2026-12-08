@@ -47,7 +47,7 @@ def compile_mir(solar, output, source=SOURCE):
 
     normal = artifact([])
     captured = artifact([f"-Zsolar-tv={output / 'captures'}", "-Zsolar-tv-capture"])
-    assert normal == captured
+    entry_proof.require(normal == captured, "capture changed the compiled MIR")
     (contract,) = normal["contracts"].values()
     return normal["version"], contract
 

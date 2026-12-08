@@ -722,6 +722,11 @@ def checked(command, folder, log, *, env=None):
 
 
 def at_pin(repo, pin):
+    root = subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "--show-toplevel"], text=True
+    ).strip()
+    if Path(root).resolve() != Path(repo).resolve():
+        return False
     head = subprocess.check_output(
         ["git", "-C", repo, "rev-parse", "HEAD"], text=True
     ).strip()

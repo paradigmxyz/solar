@@ -21,6 +21,10 @@ class ReachedDebit:
 
 def cancun_path_to_message(directory, image, catalog, state, timeout):
     """Propose the ordered PC trace through the first message or creation."""
+    warm_slots = ", ".join(
+        f"({address}, {slot.removeprefix('$')})"
+        for address, slot in state.get("warm_slots", [])
+    )
     source = f"""import {MODULE}
 import SolarTV.MIR.Transforms.PricedEntry
 import Lean.Data.Json
@@ -31,7 +35,7 @@ def cfg : Config :=
   {{fork := .cancun, opcodes := {world.opcode_rows(catalog, "cancun")},
     root := env.address, block := {world.context_expression(state)}}}
 def accounts : List Account := {world.accounts_expression(state, image)}
-def journal : Journal := ⟨accounts,accounts,[{",".join(world.warm_addresses(state, "cancun"))}],[],[],0⟩
+def journal : Journal := ⟨accounts,accounts,[{",".join(world.warm_addresses(state, "cancun"))}],[{warm_slots}],[],0⟩
 def runtime : List Byte := {list(image)}
 def start : Frame := {{environment := env, code := runtime, gas := {state["gas"]}}}
 
