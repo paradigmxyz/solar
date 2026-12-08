@@ -469,8 +469,8 @@ def translate(
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
     )
     from_assembly = {}
-    if version == "amsterdam":
-        reservoir = fixture.get("reservoir", 0)
+    if version == "amsterdam" and "reservoir" in fixture:
+        reservoir = int(fixture["reservoir"])
         body += (
             f"EVM.State.Amsterdam.execute tvWorldConfig {fixture['fuel']} world "
             f"{frame} ⟨{fixture['gas']}, {reservoir}, 0, 0⟩"
