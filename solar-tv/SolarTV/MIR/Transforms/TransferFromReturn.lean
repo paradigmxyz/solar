@@ -36,7 +36,8 @@ theorem childMatches (trace : EVM.CallBudget.Trace) (shape : trace = EVM.CallBud
     (reaches : EVM.CallBudget.run trace entry = .call sample available supplied retained words)
     (cfg : Config) (fork : cfg.fork = .cancun) (frame : Frame)
     (ext : EVM.State.Config) (extFork : ext.fork = .cancun)
-    (externalCfg : cfg.externalConfig = some ext) (fuel : Nat)
+    (externalCfg : cfg.externalConfig = some ext)
+    (validCfg : childConfig (withBudget cfg frame sample) = .ok ext) (fuel : Nat)
     (object target : Word) (ready : Ready entry frame object target words) :
     invoke (withBudget cfg frame sample) fuel
       (MIR.LowerAddressCall.loweredMemoryObjectArgs
@@ -61,8 +62,7 @@ theorem childMatches (trace : EVM.CallBudget.Trace) (shape : trace = EVM.CallBud
     samples trace shape entry heap sample available supplied retained words 0 reaches (Nat.zero_le _)
   simp (config := { decide := true }) only [
     invoke,MIR.LowerAddressCall.loweredMemoryObjectArgs,memoryOperation,header,value,ready.lengthWord,
-    external,show (withBudget cfg frame sample).externalConfig = some ext from externalCfg,
-    required,newer,Bool.false_eq_true,ite_false,List.length_cons,List.length_nil,Nat.reduceAdd,
+    external,validCfg,newer,Bool.false_eq_true,ite_false,List.length_cons,List.length_nil,Nat.reduceAdd,
     List.getElem?_cons_succ,List.getElem?_cons_zero,Option.getD_some,
     Option.isNone_some,Bool.false_and,Bool.and_false,ite_true,
     show ((0 : Word) != 0) = false by decide,
