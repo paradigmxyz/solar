@@ -838,6 +838,60 @@ impl<'m> Run<'_, 'm> {
         if !definition.is_available(self.machine.evm_version) {
             return Err(Outcome::Halt(Halt::UndefinedOpcode(opcode)));
         }
+        let Some((inputs, _)) = definition.stack_io else {
+            return Err(unsupported("an extended stack opcode without its immediate"));
+        };
+        if (op::PUSH1..=op::PUSH32).contains(&opcode) {
+            return Err(unsupported("a push without its immediate"));
+        }
+        let inputs = usize::from(inputs);
+        if self.stack.len() < inputs {
+            return Err(Outcome::Halt(Halt::StackUnderflow));
+        }
+        let start = self.stack.len() - inputs;
+        let end = self.stack.len();
+        // Reject layout-dependent operands before dynamic gas pricing can read them. EXP's
+        // exponent, KECCAK/copy lengths and memory offsets otherwise price a synthetic address
+        // before the layout guard sees it.
+        if self.block_addresses.contains_any(start..end) {
+            let both_labels = inputs == 2
+                && self.block_addresses.contains(start)
+                && self.block_addresses.contains(start + 1);
+            let allowed = match opcode {
+                op::JUMP => self.block_addresses.contains(start),
+                op::JUMPI => {
+                    self.block_addresses.contains(start + 1)
+                        && !self.block_addresses.contains(start)
+                }
+                op::EQ | op::LT | op::GT | op::SLT | op::SGT => both_labels,
+                _ => false,
+            };
+            if !allowed {
+                return Err(unsupported("observes a code label, which only assembly places"));
+            }
+        }
+        if self.data_addresses.contains_any(start..end) {
+            let allowed = opcode == op::CODECOPY
+                && self.data_addresses.contains(start + 1)
+                && !self.data_addresses.contains(start)
+                && !self.data_addresses.contains(start + 2);
+            if !allowed {
+                return Err(unsupported("observes a data address, which only assembly places"));
+            }
+        }
+        if self.code_sizes.contains_any(start..self.stack.len()) {
+            // NOTE: Agreement between two layouts cannot prove a size comparison or arithmetic
+            // independent of assembly. Only using an unmodified size as CODECOPY's source is
+            // supported: it reads zeros, and its other operands must not be code sizes.
+            if opcode != op::CODECOPY
+                || !self.code_sizes.contains(start + 1)
+                || self.code_sizes.contains(start)
+                || self.code_sizes.contains(start + 2)
+            {
+                return Err(unsupported("observes the code size, which only assembly decides"));
+            }
+            self.code_sizes.remove(start + 1);
+        }
         if self.gas.is_some() {
             if !matches!(
                 definition.gas,
@@ -899,60 +953,6 @@ impl<'m> Run<'_, 'm> {
                     0
                 };
             self.charge(U256::from(charge))?;
-        }
-        let Some((inputs, _)) = definition.stack_io else {
-            return Err(unsupported("an extended stack opcode without its immediate"));
-        };
-        if (op::PUSH1..=op::PUSH32).contains(&opcode) {
-            return Err(unsupported("a push without its immediate"));
-        }
-        let inputs = usize::from(inputs);
-        if self.stack.len() < inputs {
-            return Err(Outcome::Halt(Halt::StackUnderflow));
-        }
-        let start = self.stack.len() - inputs;
-        let end = self.stack.len();
-        // Two synthetic layouts cannot decide an arbitrary function of a pushed address. A block
-        // label may feed a jump target, or a comparison against another label, whose order every
-        // layout keeps. A data address may only be `CODECOPY`'s source.
-        if self.block_addresses.contains_any(start..end) {
-            let both_labels = inputs == 2
-                && self.block_addresses.contains(start)
-                && self.block_addresses.contains(start + 1);
-            let allowed = match opcode {
-                op::JUMP => self.block_addresses.contains(start),
-                op::JUMPI => {
-                    self.block_addresses.contains(start + 1)
-                        && !self.block_addresses.contains(start)
-                }
-                op::EQ | op::LT | op::GT | op::SLT | op::SGT => both_labels,
-                _ => false,
-            };
-            if !allowed {
-                return Err(unsupported("observes a code label, which only assembly places"));
-            }
-        }
-        if self.data_addresses.contains_any(start..end) {
-            let allowed = opcode == op::CODECOPY
-                && self.data_addresses.contains(start + 1)
-                && !self.data_addresses.contains(start)
-                && !self.data_addresses.contains(start + 2);
-            if !allowed {
-                return Err(unsupported("observes a data address, which only assembly places"));
-            }
-        }
-        if self.code_sizes.contains_any(start..self.stack.len()) {
-            // NOTE: Agreement between two layouts cannot prove a size comparison or arithmetic
-            // independent of assembly. Only using an unmodified size as CODECOPY's source is
-            // supported: it reads zeros, and its other operands must not be code sizes.
-            if opcode != op::CODECOPY
-                || !self.code_sizes.contains(start + 1)
-                || self.code_sizes.contains(start)
-                || self.code_sizes.contains(start + 2)
-            {
-                return Err(unsupported("observes the code size, which only assembly decides"));
-            }
-            self.code_sizes.remove(start + 1);
         }
         for slot in start..end {
             self.clear_taint(slot);
