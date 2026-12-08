@@ -55,69 +55,119 @@ contract LiveCalls {
     /// @custom:ensures x == old(x)
     /// @custom:succeeds_if x != 5
     function _d() internal view { if (x == 5) revert(); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_contracted() external view { _c(); }
-    /// @custom:succeeds_if x != 5
+    /// @custom:succeeds_if msg.value == 0 && x != 5
     function ok_contracted() external view { _d(); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_contracted_outside() external view { _d(); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_external() external { i.g(); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function ok_try() external { try i.g() {} catch {} }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function ok_iface_live() external { i.h(); }
 }
 
 /// Reverts the executor does not see as values: liveness must still count them.
 contract LiveGaps {
     uint256 n;
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_bytes_index(bytes calldata b) external pure returns (bytes1) { return b[0]; }
-    /// @custom:succeeds_if b.length > 0
+    /// @custom:succeeds_if msg.value == 0 && b.length > 0
     function ok_bytes_index(bytes calldata b) external pure returns (bytes1) { return b[0]; }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_slice(bytes calldata b) external pure returns (uint256) { return b[2:].length; }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_new_array(uint256 k) external pure returns (uint256) { return new uint256[](k).length; }
-    /// @custom:succeeds_if k < 1000
+    /// @custom:succeeds_if msg.value == 0 && k < 1000
     function ok_new_array(uint256 k) external pure returns (uint256) { return new uint256[](k).length; }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_decode(bytes calldata b) external pure returns (uint256) { return abi.decode(b, (uint256)); }
-    /// @custom:succeeds_if address(this).balance >= 1
+    /// @custom:succeeds_if msg.value == 0 && address(this).balance >= 1
     function bad_transfer() external { payable(msg.sender).transfer(1); }
     function _inc(uint8 x) internal pure returns (uint8) { return x + 1; }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_unchecked_callee(uint8 x) external pure returns (uint8) { unchecked { return _inc(x); } }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function ok_unchecked_own(uint8 x) external pure returns (uint8) { unchecked { return x + 1; } }
 }
 
 /// Liveness needs termination: a loop without a decreases clause, and recursion, may never return.
 contract LiveTermination {
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_spin() external pure returns (uint256 i) {
         /// @custom:invariant true
         for (;;) { i = i; }
     }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function bad_stuck(uint256 k) external pure returns (uint256 i) {
         /// @custom:invariant i <= k
         while (i < k) { i = i; }
     }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     function ok_counted(uint256 k) external pure returns (uint256 i) {
         /// @custom:invariant i <= k
         /// @custom:decreases k - i
         while (i < k) { i = i + 1; }
     }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     /// @custom:ensures true
     function bad_self(uint256 x) public pure returns (uint256) { return bad_self(x); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     /// @custom:ensures true
     function bad_ping(uint256 x) public pure returns (uint256) { return bad_pong(x); }
-    /// @custom:succeeds_if true
+    /// @custom:succeeds_if msg.value == 0
     /// @custom:ensures true
     function bad_pong(uint256 x) public pure returns (uint256) { return bad_ping(x); }
+}
+
+/// A non-payable entry point (constructor included) reverts on value, as its callvalue check
+/// does: a succeeds-if must rule value out. A payable one, an internal function and a library's
+/// entry point (run by DELEGATECALL, with no callvalue check) don't revert on it.
+contract LiveValue {
+    /// @custom:succeeds-if msg.value == 0
+    function ok_nonpayable_no_value() external {}
+
+    /// @custom:succeeds-if true
+    function bad_nonpayable_any_value() external {}
+
+    /// @custom:succeeds-if msg.value != 0
+    function bad_nonpayable_with_value() public {}
+
+    /// @custom:succeeds-if true
+    function ok_payable_any_value() external payable {}
+
+    /// @custom:succeeds-if true
+    function bad_payable_reverts_on_value() external payable {
+        require(msg.value == 0);
+    }
+
+    /// @custom:succeeds-if true
+    function ok_internal(uint256 x) internal pure returns (uint256) {
+        return x;
+    }
+
+    /// @custom:succeeds-if msg.value == 0
+    function ok_calls_internal() external pure {
+        ok_internal(1);
+    }
+}
+
+contract LiveValueCtor {
+    /// @custom:succeeds-if true
+    constructor() {}
+}
+
+contract LiveValuePayableCtor {
+    /// @custom:succeeds-if true
+    constructor() payable {}
+}
+
+library LiveValueLib {
+    /// @custom:succeeds-if true
+    function ok_lib_any_value() public view {}
+
+    /// @custom:ensures msg.value == 0
+    function bad_lib_value_zero() public view {}
 }

@@ -2700,7 +2700,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         // Entry effects of the transaction, after the invariants and requires were assumed of the
         // state it starts from: block time moves forward, and the EVM credits msg.value before
-        // running the callee (non-payable entry points revert on value).
+        // running the callee. A non-payable entry point reverts on value, as its callvalue check
+        // does, so a succeeds-if must rule value out.
         if (f.is_entry() || ctor)
             && let (Some(t), Some(now)) =
                 (self.env.get("__time").cloned(), self.env.get("block.timestamp").cloned())
@@ -2726,7 +2727,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 );
                 self.bind("__balance", bal.ty.clone(), Self::val(bal.ty, nb));
             } else {
-                self.assume(&format!("(= {} 0)", val.t));
+                let zero = format!("(= {} 0)", val.t);
+                self.reverts_if(&format!("(not {zero})"));
+                self.assume(&zero);
             }
         }
         self.old = Some(self.env.clone());

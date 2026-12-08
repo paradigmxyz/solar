@@ -29,7 +29,7 @@ contract ArrayLit {
         return [a0, a1, 7];
     }
 
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if msg.value == 0
     function bad_out_of_bounds(uint256 i) public pure returns (uint256) {
         uint8[2] memory r = [1, 2];
         return r[i];

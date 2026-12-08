@@ -199,12 +199,12 @@ contract Slices is Managed {
         assert(d.length >= 8);
     }
 
-    /// @custom:succeeds-if d.length >= 8
+    /// @custom:succeeds-if msg.value == 0 && d.length >= 8
     function ok_succeeds(bytes calldata d) external pure returns (bytes4) {
         return bytes4(d[4:8]);
     }
 
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if msg.value == 0
     function bad_succeeds(bytes calldata d) external pure returns (bytes4) {
         return bytes4(d[4:8]);
     }
