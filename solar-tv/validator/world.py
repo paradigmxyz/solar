@@ -485,3 +485,33 @@ def warm_addresses(fixture, version):
     if version in {"shanghai", "cancun", "prague", "osaka", "amsterdam"}:
         warm.append(fixture["block"]["coinbase"])
     return warm
+
+
+def opcode_rows(catalog, version):
+    """Render the fork-specific raw-byte opcode data shared by world proofs."""
+    definitions = {op["opcode"]: op for op in catalog["evmir"]}
+    rows = []
+    for opcode in range(256):
+        if opcode not in definitions:
+            rows.append("⟨false, 0, 0, 0, 0⟩")
+            continue
+        entry = definitions[opcode]
+        fork = entry["forks"][version]
+        inputs, outputs = entry["stack"] or [0, 0]
+        rows.append(
+            f"⟨{'true' if fork['available'] else 'false'}, {fork['base_gas']}, {fork['dynamic_gas']}, {inputs}, {outputs}⟩"
+        )
+    return "[" + ", ".join(rows) + "]"
+
+
+def with_runtime(fixture, image):
+    """Install the assembled root image for independent raw-bytecode replay."""
+    return {
+        **fixture,
+        "accounts": [
+            {**account, "code": list(image)}
+            if account["address"] == fixture["address"]
+            else account
+            for account in fixture["accounts"]
+        ],
+    }

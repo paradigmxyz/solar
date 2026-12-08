@@ -525,3 +525,10 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
             },
         },
     )
+
+
+def instruction(value, definitions):
+    result = "none" if value["result"] is None else f"some {number(value['result'])}"
+    ty = ".word 0" if value["type"] is None else value_type(value["type"])
+    opcode, op, args = operation(value["operation"], definitions)
+    return f"⟨({result}),({ty}),({opcode}),({op}),{operands(args)}⟩"
