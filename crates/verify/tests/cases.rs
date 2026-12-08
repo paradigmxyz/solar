@@ -1319,6 +1319,11 @@ fn call_counters() {
 }
 
 #[test]
+fn short_circuit() {
+    check("tests/cases/short_circuit.sol")
+}
+
+#[test]
 fn hash_array() {
     check("tests/cases/hash_array.sol")
 }

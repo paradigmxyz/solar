@@ -260,6 +260,10 @@ at entry, kept across external calls). Every CALL, STATICCALL and DELEGATECALL t
 and `staticcall`) adds 1 at its callee, and a CALL whose value may be nonzero adds 1 to
 `__valuecalls` (Certora's opcode hooks, per frame):
 `forall address a :: __valuecalls[a] == old(__valuecalls[a])` states that a function sends no value.
+A call is counted on the paths that execute it and on no other: the right operand of `&&` and
+`||` and the branches of `?:` run only where the left operand or the condition sends control, as
+do their other effects (the havoc of a call that may reenter, writes, wei sent), so
+`!c ==> __staticcalls[t] == old(__staticcalls[t])` holds of `c && I(t).paused()`.
 
 A deterministic pure function of memory structs and arrays (no bytes or strings inside) returns
 equal values for equal arguments, even with loops: new memory arrays, and assembly that reads a

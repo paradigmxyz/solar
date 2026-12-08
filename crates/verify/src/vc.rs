@@ -4906,13 +4906,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let o = if op == And { "and" } else { "or" };
                     return Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)));
                 }
-                let g0 = self.guard.clone();
+                // The right operand runs only where the left one leaves the result open: on a
+                // forked state, merged with the one that skips it as an if statement's are (see
+                // the ternary), so that what it does (a call the counters record, the havoc of
+                // a call that may reenter, a write) stays off the paths the left one decides.
+                // An operand without effects leaves both states equal, and the guard as it was
+                // when only the guard was merged.
+                let (g0, env0) = (self.guard.clone(), self.env.clone());
                 let lt = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
                 self.assume(&lt);
                 let rv = self.eval(r)?;
-                let gr = self.guard.clone();
-                let g = format!("(or (and {g0} (not {lt})) {gr})");
-                self.guard = self.def("g", "Bool", &g);
+                let ran = (self.guard.clone(), self.env.clone());
+                let skipped = if g0 == "false" { g0 } else { format!("(and {g0} (not {lt}))") };
+                let (g, en) = self.merge(vec![(skipped, env0), ran]);
+                self.guard = g;
+                self.env = en;
                 let o = if op == And { "and" } else { "or" };
                 Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)))
             }
