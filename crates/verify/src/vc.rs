@@ -3959,7 +3959,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         seen: &mut FxHashSet<String>,
     ) -> Option<BTreeSet<String>> {
         if f.is_static() {
-            return Some(BTreeSet::new());
+            // A view or pure function writes no state, but each call out it makes bumps this
+            // frame's STATICCALL counter (solc rejects CALL, DELEGATECALL and CALLCODE there), so
+            // a summary of the call, and the havoc of a loop or caller that makes it, forget it.
+            let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+            let mut out = BTreeSet::new();
+            if self.calls_out(owner, f.item, &mut FxHashSet::default()) {
+                out.insert("__staticcalls".to_string());
+            }
+            return Some(out);
         }
         let key = format!("{}.{}/{}", f.contract, f.name, f.params.len());
         if !seen.insert(key) {

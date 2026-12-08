@@ -53,3 +53,54 @@ contract CallCounters {
         }
     }
 }
+
+// An internal view function with a contract is replaced by it at the call site: the STATICCALLs
+// it makes still bump the caller's counter, through the summary, a caller's summary and a loop.
+contract ViewSummaryCounters {
+    IToken internal tok;
+
+    /// @custom:ensures tok.balanceOf(a) > 0
+    function _positive(address a) internal view {
+        require(tok.balanceOf(a) > 0);
+    }
+
+    /// @custom:ensures r == a
+    function _same(address a) internal pure returns (address r) {
+        r = a;
+    }
+
+    /// @custom:ensures true
+    function _wrapped(address a) internal {
+        _positive(a);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_view_summary_no_staticcall(address a) public view {
+        _positive(a);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_caller_summary_no_staticcall(address a) public {
+        _wrapped(a);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_loop_no_staticcall(address a, uint256 n) public view {
+        /// @custom:invariant forall address b :: __staticcalls[b] == old(__staticcalls[b])
+        for (uint256 i; i < n; ++i) {
+            _positive(a);
+        }
+    }
+
+    /// @custom:ensures forall address a :: __calls[a] == old(__calls[a])
+    /// @custom:ensures forall address a :: __delegatecalls[a] == old(__delegatecalls[a])
+    /// @custom:ensures forall address a :: __valuecalls[a] == old(__valuecalls[a])
+    function ok_view_summary_other_counters(address a) public view {
+        _positive(a);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function ok_pure_summary_no_staticcall(address a) public pure returns (address) {
+        return _same(a);
+    }
+}
