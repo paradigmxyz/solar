@@ -467,20 +467,20 @@ def translate(
     frame = f"⟨environment, {list(code)}, 0, [{', '.join(stack)}], [], [], {fixture['gas']}⟩"
     body = (
         f"let accounts : List EVM.State.Account := {accounts_expression(fixture, code)}\n"
-        f"let world : EVM.State.Journal := ⟨accounts, accounts, [{', '.join(warm)}], {warm_slots}, [], 0⟩\n"
+        f"let journal : EVM.State.Journal := ⟨accounts, accounts, [{', '.join(warm)}], {warm_slots}, [], 0⟩\n"
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
     )
     from_assembly = {}
     if version == "amsterdam" and "reservoir" in fixture:
         reservoir = int(fixture["reservoir"])
         body += (
-            f"EVM.State.Amsterdam.execute tvWorldConfig {fixture['fuel']} world "
+            f"EVM.State.Amsterdam.execute tvWorldConfig {fixture['fuel']} journal "
             f"{frame} ⟨{fixture['gas']}, {reservoir}, 0, 0⟩"
         )
         result_type = "Except String EVM.State.Amsterdam.Outcome"
         from_assembly = {"amsterdam_reservoir": reservoir, "image": code}
     else:
-        body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
+        body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig journal {frame}"
         result_type = "EVM.State.Run"
     return Program(
         ("world-entry", kind, str(height), fixture["fixture_sha256"]),

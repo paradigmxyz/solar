@@ -219,16 +219,16 @@ theorem checkedOutline {{World : Type}} (handler : EVM.StackSchedule.Handler Wor
     (pc height : Nat)
     (reached : EVM.StackReachability.Reaches SourceFrame.graph SourceFrame.signatures pc height)
     (prefixBound : stack.length ≤ height + {delta})
-    (world : World) (result : EVM.StackSchedule.Exit × World)
+    (state : World) (result : EVM.StackSchedule.Exit × World)
     (ran : EVM.StackSchedule.execute handler
       (EVM.StackSchedule.project (fun exit => .done (.live exit))
-        (EVM.Effects.expand ctx .{version} (before branch) stack 0)) world = some result) :
+        (EVM.Effects.expand ctx .{version} (before branch) stack 0)) state = some result) :
     EVM.StackSchedule.execute handler
       (EVM.StackSchedule.project (returned continuation)
-        (EVM.Effects.expand ctx .{version} (after branch continuation) stack 0)) world = some result := by
+        (EVM.Effects.expand ctx .{version} (after branch continuation) stack 0)) state = some result := by
   have room := SourceFrame.entryFits reached
   rw [EVM.StackSchedule.project_expand] at ran ⊢
-  exact EVM.StackSchedule.effects handler _ _ (matched ctx branch continuation stack (by omega)) world result ran
+  exact EVM.StackSchedule.effects handler _ _ (matched ctx branch continuation stack (by omega)) state result ran
 #print axioms checkedOutline
 """
     )
