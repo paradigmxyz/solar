@@ -1319,6 +1319,11 @@ fn call_counters() {
 }
 
 #[test]
+fn super_skips_declarations() {
+    check("tests/cases/super_skips_declarations.sol")
+}
+
+#[test]
 fn short_circuit() {
     check("tests/cases/short_circuit.sol")
 }

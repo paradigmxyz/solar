@@ -2908,26 +2908,37 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// `super.name(args)` from a function defined in the contract on top of `cur`: the nearest
     /// definition before it in the linearization.
-    fn super_target(&self, name: &str, args: &[Val]) -> Option<&'p Func<'a>> {
+    /// The function `super.name(args)` at `at` runs: in a body, relative to the contract whose
+    /// body runs; in a function's own spec (its requires, ensures, succeeds_if or checks, at its
+    /// verification or at a call that uses them), relative to the contract declaring it.
+    fn super_target(&self, name: &str, args: &[Val], at: Span) -> Option<&'p Func<'a>> {
         let c = self.c;
-        let from = self.cur.last()?;
+        let owner = self.spec.then(|| {
+            c.funcs.iter().chain(c.overridden.iter()).find(|f| {
+                f.requires
+                    .iter()
+                    .chain(&f.ensures)
+                    .chain(&f.succeeds)
+                    .chain(&f.checks)
+                    .any(|s| s.span.contains(at) || s.expr.span.contains(at))
+            })
+        });
+        let from = match owner.flatten() {
+            Some(f) => &f.contract,
+            None => self.cur.last()?,
+        };
         let pos = |n: &str| c.lin.iter().position(|x| x == n);
         let here = pos(from)?;
-        let best = c
-            .funcs
-            .iter()
-            .chain(c.overridden.iter())
-            .filter(|f| f.name == name && f.params.len() == args.len())
-            .filter_map(|f| pos(&f.contract).filter(|p| *p < here))
-            .max()?;
-        let cands: Vec<&'p Func<'a>> = c
-            .funcs
-            .iter()
-            .chain(c.overridden.iter())
-            .filter(|f| {
-                f.name == name && f.params.len() == args.len() && pos(&f.contract) == Some(best)
-            })
-            .collect();
+        // as solc does, the nearest base that implements the function: an interface's or abstract
+        // contract's bare declaration in between is skipped
+        let defs = || {
+            c.funcs
+                .iter()
+                .chain(c.overridden.iter())
+                .filter(|f| f.name == name && f.params.len() == args.len() && f.item.body.is_some())
+        };
+        let best = defs().filter_map(|f| pos(&f.contract).filter(|p| *p < here)).max()?;
+        let cands: Vec<&'p Func<'a>> = defs().filter(|f| pos(&f.contract) == Some(best)).collect();
         pick_in(cands, args)
     }
 
@@ -3466,14 +3477,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 return;
                             }
                             if b == "super" {
-                                // any definition super may reach (over-approximation)
-                                for f in self
-                                    .c
-                                    .funcs
-                                    .iter()
-                                    .chain(self.c.overridden.iter())
-                                    .filter(|f| f.name == m && f.params.len() == argv.len())
-                                {
+                                // any implementation super may reach (over-approximation); a
+                                // bare declaration is never the target
+                                for f in self.c.funcs.iter().chain(self.c.overridden.iter()).filter(
+                                    |f| {
+                                        f.name == m
+                                            && f.params.len() == argv.len()
+                                            && f.item.body.is_some()
+                                    },
+                                ) {
                                     self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
@@ -5546,7 +5558,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if bn == "super" {
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
                         let f = self
-                            .super_target(m, &vals)
+                            .super_target(m, &vals, e.span)
                             .ok_or((e.span, format!("cannot resolve `super.{m}` here")))?;
                         let c = self.c;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
