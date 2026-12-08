@@ -36,7 +36,7 @@
 //! ([`LakeSettings::wrap_caveat`]).
 
 use crate::{
-    Error, Result,
+    Error, Result, negatives,
     run::{self, Published},
     sandbox::{self, RUN_MOUNT, RUN_OUTPUTS, SandboxConfig},
     step,
@@ -342,11 +342,24 @@ pub struct LakeLean {
     /// The run's [RUN_OUTPUTS] as the steps of one request hold them, with that request, opened
     /// by its modules step.
     pub held_outputs: Option<(PathBuf, HeldOutputs)>,
+    /// The run's own directory and its steps' state while a negative control's steps run in
+    /// the mutant's directory ([Self::enter_control]), put back by [Self::leave_controls].
+    saved_run: Option<SavedRun>,
 }
 
 /// The run's [RUN_OUTPUTS], in that order, each opened once below the run's directory without
 /// following a link and held open.
 pub type HeldOutputs = Arc<Vec<(&'static str, HeldDir)>>;
+
+/// What [LakeLean::enter_control] sets aside of the run's own steps.
+#[derive(Clone, Debug)]
+struct SavedRun {
+    staging: Arc<HeldDir>,
+    replay_receipt: Option<PathBuf>,
+    check_final_report: Option<PathBuf>,
+    current: Option<PathBuf>,
+    held_outputs: Option<(PathBuf, HeldOutputs)>,
+}
 
 /// The directory of the Lean project under which the modules step writes each run's library,
 /// `Certified/<name>` ([run_library]).
@@ -530,6 +543,7 @@ impl LakeLean {
             current: None,
             outputs: BTreeMap::new(),
             held_outputs: None,
+            saved_run: None,
         }
     }
 
@@ -599,6 +613,69 @@ impl LakeLean {
     /// which it must still have before each step that reads it.
     pub fn expect(&mut self, request: &Path, digest: Sha256) {
         self.requests.insert(request.to_path_buf(), digest);
+    }
+
+    /// Makes the mutant's request at `request`, `negatives/<id>/certify_request.json` below the
+    /// run's directory with the SHA-256 `digest`, the one the next steps are about, in its own
+    /// directory: opened below the run's without following a link and held, it is
+    /// [Self::staging] until [Self::leave_controls], with its own [RUN_OUTPUTS], so each step
+    /// gets the mutant's request at `RUN_MOUNT/certify_request.json` and writes only the
+    /// mutant's reports. The run's replay receipt and final report paths are set aside, so the
+    /// mutant's go beside its request. Returns the request's path below the held directory,
+    /// which the steps take; without a run directory, `request` as it is.
+    pub fn enter_control(&mut self, request: &Path, digest: Sha256) -> Result<PathBuf> {
+        let Some(staging) = &self.staging else { return Ok(request.to_path_buf()) };
+        let run = match &self.saved_run {
+            Some(saved) => saved.staging.clone(),
+            None => staging.clone(),
+        };
+        let rel = run.below(request)?;
+        let names: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
+        let id = match names.as_deref() {
+            Some(&[dir, id, file])
+                if dir == negatives::NEGATIVES_DIR && file == negatives::MUTANT_REQUEST =>
+            {
+                id.to_string()
+            }
+            _ => {
+                return Err(Error::refused(format!(
+                    "{} is not a mutant's request in the run's {}",
+                    request.display(),
+                    negatives::NEGATIVES_DIR
+                )));
+            }
+        };
+        let mutant = run.open_dir(negatives::NEGATIVES_DIR)?.open_dir(&id)?;
+        for d in RUN_OUTPUTS {
+            mutant.mkdir(d)?;
+        }
+        mutant.check_digest(Path::new(negatives::MUTANT_REQUEST), &digest)?;
+        let path = mutant.path().join(negatives::MUTANT_REQUEST);
+        if self.saved_run.is_none() {
+            self.saved_run = Some(SavedRun {
+                staging: run,
+                replay_receipt: self.replay_receipt.take(),
+                check_final_report: self.check_final_report.take(),
+                current: self.current.take(),
+                held_outputs: self.held_outputs.take(),
+            });
+        }
+        self.staging = Some(Arc::new(mutant));
+        self.current = None;
+        self.held_outputs = None;
+        self.requests.insert(path.clone(), digest);
+        Ok(path)
+    }
+
+    /// Puts back the run's own directory and its steps' state after a negative control
+    /// ([Self::enter_control]); nothing when none was entered.
+    pub fn leave_controls(&mut self) {
+        let Some(saved) = self.saved_run.take() else { return };
+        self.staging = Some(saved.staging);
+        self.replay_receipt = saved.replay_receipt;
+        self.check_final_report = saved.check_final_report;
+        self.current = saved.current;
+        self.held_outputs = saved.held_outputs;
     }
 
     /// Builds the package's certify executable (`lake build certify`, through `CERTIFY_WRAP`,
@@ -724,14 +801,17 @@ impl LakeLean {
     }
 
     /// With a run directory ([Self::staging]), what a build's step wrapper gets: the words that
-    /// name the current request, its SHA-256 and the output directories held for it
-    /// ([step::run_args]), and the descriptors it inherits, the run's directory's and theirs.
+    /// name the directory's descriptor (`--run-fd`), the current request, its SHA-256 and the
+    /// output directories held for it ([step::run_args]), and the descriptors it inherits, the
+    /// directory's and theirs. The directory is the one held now, a negative control's own
+    /// while it runs ([Self::enter_control]).
     fn run_words(&self) -> (Vec<String>, Vec<RawFd>) {
         let Some(staging) = &self.staging else { return (Vec::new(), Vec::new()) };
+        let mut words = vec!["--run-fd".to_string(), staging.fd().to_string()];
         let mut fds = vec![staging.fd()];
-        let Some(current) = &self.current else { return (Vec::new(), fds) };
+        let Some(current) = &self.current else { return (words, fds) };
         let (Some(sha256), Ok(rel)) = (self.requests.get(current), staging.below(current)) else {
-            return (Vec::new(), fds);
+            return (words, fds);
         };
         let outputs: Vec<(String, RawFd)> = match &self.held_outputs {
             Some((request, outputs)) if request == current => {
@@ -740,7 +820,8 @@ impl LakeLean {
             _ => Vec::new(),
         };
         fds.extend(outputs.iter().map(|(_, fd)| *fd));
-        (step::run_args(Some(&(rel, *sha256)), &outputs), fds)
+        words.extend(step::run_args(Some(&(rel, *sha256)), &outputs));
+        (words, fds)
     }
 
     /// `lake env CERTIFY replay REQUEST --toolchain DIR --document OUT`, never through
@@ -1983,6 +2064,66 @@ canary: canary
 held
 
 <held>/lean_report.json is not a report of the run's out or replay that the current request's steps hold
+"#]]
+        );
+    }
+
+    /// A control's steps run in the mutant's own directory, held below the run's: only a mutant's
+    /// request is entered, with the digest the run took; its outputs are made, the builds get its
+    /// descriptor, and the run's own steps come back after.
+    #[test]
+    fn a_control_runs_in_the_mutant_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let staging = Arc::new(util::private_run_dir(&root, Path::new("runs"), "r").unwrap());
+        let request = staging.path().join("certify_request.json");
+        let mutant = staging.path().join("negatives/evm-add-sub/certify_request.json");
+        util::write(&mutant, "{}\n").unwrap();
+        let digest = util::sha256(b"{}\n");
+        let mut lean =
+            LakeLean::new("lake".into(), root.clone(), LakeSettings::default(), root.join("log"));
+        lean.staging = Some(staging.clone());
+        lean.current = Some(request.clone());
+        lean.replay_receipt = Some(staging.path().join("out/replay_receipt.json"));
+        let run = |e: String| {
+            e.replace(staging.path().to_str().unwrap(), "<held>")
+                .replace(staging.shown().to_str().unwrap(), "<run>")
+        };
+        let mut out = vec![
+            run(refusal(lean.enter_control(&request, digest))),
+            run(refusal(lean.enter_control(&mutant, util::sha256(b"other")))),
+        ];
+        let held = lean.enter_control(&mutant, digest).unwrap();
+        let inner = lean.staging.clone().unwrap();
+        let dir = staging.shown().join("negatives/evm-add-sub");
+        out.extend([
+            format!("request: {}", held == inner.path().join("certify_request.json")),
+            format!("shown: {}", run(inner.shown().display().to_string())),
+            format!("outputs: {}", RUN_OUTPUTS.iter().all(|d| dir.join(d).is_dir())),
+            format!(
+                "words: {}",
+                lean.run_words().0 == ["--run-fd".to_string(), inner.fd().to_string()]
+            ),
+            format!("set aside: {:?} {:?}", lean.current, lean.replay_receipt),
+        ]);
+        lean.leave_controls();
+        out.push(format!(
+            "back: {} {} {}",
+            Arc::ptr_eq(lean.staging.as_ref().unwrap(), &staging),
+            lean.current == Some(request),
+            lean.replay_receipt.is_some()
+        ));
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+<held>/certify_request.json is not a mutant's request in the run's negatives
+<run>/negatives/evm-add-sub/certify_request.json is not the file the run wrote: its contents changed
+request: true
+shown: <run>/negatives/evm-add-sub
+outputs: true
+words: true
+set aside: None None
+back: true true true
 "#]]
         );
     }

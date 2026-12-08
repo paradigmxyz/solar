@@ -270,12 +270,16 @@ is still admitted.
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
-- The negative controls: the driver runs and credits none yet. A pinned checkout with anything at
-  `Certify/Negative/table.json` (a link included) is refused before anything is
-  compiled, prepared or not, unless the run passes `--no-negatives`, and is checked again
-  after the builds (`guard::refuse_negatives_table`). A run with `--no-negatives` records
-  its caveat, and one without the table records that no control ran; neither reaches
-  `CERTIFIED`.
+- The negative controls: unless the run passes `--no-negatives`, each mutation of
+  `negatives.json` with a site in the run's stages is written as a mutant in its own directory,
+  `negatives/<id>/` (`guard::write_mutants`), and goes through Lean there: the directory, held,
+  is the one each step mounts, so Lean reads the mutant's request at
+  `<mount>/certify_request.json` and writes only its reports. Each control's builds are guarded
+  as the run's are. A control passes when a report of its parts or its final check refuses some
+  theorem with the class the table expects, wherever it does: the class alone is credited, not
+  the obligation it is refused at. A run whose mutants cannot be written, or any of whose
+  controls does not pass, records the caveat `negatives: ...` and stays below `CERTIFIED`, as
+  a run with `--no-negatives` does.
 - solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
   `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
   SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.

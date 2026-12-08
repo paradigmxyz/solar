@@ -228,20 +228,11 @@ echo olean > \"$out\"\n",
     lean.staging = Some(staging.clone());
     lean.expect(&request, solar_certify::util::sha256(text.as_bytes()));
     lean.current = Some(request);
-    let fd = staging.fd().to_string();
-    lean.build_prefix = [
-        super::DRIVER,
-        "step",
-        "--rw",
-        build.to_str().unwrap(),
-        "--run-fd",
-        &fd,
-        "--unit",
-        "build-X",
-        "--",
-    ]
-    .map(String::from)
-    .to_vec();
+    // The step words add --run-fd for the staging directory.
+    lean.build_prefix =
+        [super::DRIVER, "step", "--rw", build.to_str().unwrap(), "--unit", "build-X", "--"]
+            .map(String::from)
+            .to_vec();
     let (held, shown) = (staging.path().to_path_buf(), staging.shown().to_path_buf());
     let (moved, link_to) = (home.join("moved"), outside.clone());
     let racer = std::thread::spawn(move || {

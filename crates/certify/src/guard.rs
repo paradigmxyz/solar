@@ -1,15 +1,24 @@
 //! What surrounds Lean in a run: the clean build (`CERTIFY_CLEAN_BUILD`), the guarded proof (each
 //! build module through [`crate::step`], the package's build snapshotted before and checked after,
-//! as `tools/certify/guard_build.py` did), and the negative controls' table, which the run refuses:
-//! no negative control is credited yet, so a checkout that asks for them runs only with
-//! `--no-negatives` ([refuse_negatives_table]).
+//! as `tools/certify/guard_build.py` did), and the negative controls: each mutant of the run's
+//! stages ([`write_mutants`]) goes through Lean in its own directory, guarded as the run's builds
+//! are, and passes when a report of its parts or its final check refuses it with the class the
+//! mutant table expects, wherever it does ([`run_controls`], [`Control::passed`]).
 
 use crate::{
     Error, Result,
     lake::{self, Lean, Proved},
+    negatives::{self, EditError, Mutation, Table},
     run,
     sandbox::BuildSnapshot,
     util,
+};
+use solar_certify_schema::{
+    Body, Sha256,
+    lean::{LeanReport, TheoremStatus},
+    manifest::{StageKind, StageManifest},
+    request::CertifyRequest,
+    stage::Stage,
 };
 use std::{
     collections::BTreeSet,
@@ -18,33 +27,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where the Lean side keeps the negative controls' expected classes, in the pinned checkout.
-pub const NEGATIVES_TABLE: &str = "Certify/Negative/table.json";
-
 /// The caveat of a run with `--no-negatives`, in `scripts/certify`'s words.
 pub const NEGATIVES_SKIPPED: &str = "negative tests skipped";
-
-/// The caveat of a run whose checkout has no expected-class table.
-pub fn no_table_caveat() -> String {
-    format!(
-        "negatives: no expected-class table at {NEGATIVES_TABLE} in the solidity-lean checkout; no negative controls ran"
-    )
-}
-
-/// Refuses a run of the solidity-lean checkout `lean_dir` that has anything at [NEGATIVES_TABLE],
-/// a link included: the run credits no negative control, so a checkout that asks for them runs
-/// only with `--no-negatives`, whose caveat keeps the run below `CERTIFIED`. A place that cannot be
-/// read is refused too.
-pub fn refuse_negatives_table(lean_dir: &Path) -> Result<()> {
-    let path = lean_dir.join(NEGATIVES_TABLE);
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io(format!("reading {}", path.display()), e)),
-        Ok(_) => Err(Error::refused(format!(
-            "the solidity-lean checkout has a negative-control table at {NEGATIVES_TABLE}, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED"
-        ))),
-    }
-}
 
 /// What a clean build removes from the checkout's `.lake`, by name: lake's build and configuration
 /// cache, and the driver's caches (the frozen checker, the sysroot, the toolchain's receipts).
@@ -165,6 +149,15 @@ pub trait StepLean: Lean {
     fn read_report(&self, path: &Path) -> Result<String> {
         util::read_to_string(path)
     }
+
+    /// Makes the mutant's request at `request`, with the SHA-256 `digest`, the one the next
+    /// steps are about, and returns the path they take it at ([lake::LakeLean::enter_control]).
+    fn enter_control(&mut self, request: &Path, _digest: Sha256) -> Result<PathBuf> {
+        Ok(request.to_path_buf())
+    }
+
+    /// Puts back the run's own steps after a negative control.
+    fn leave_controls(&mut self) {}
 }
 
 impl StepLean for lake::LakeLean {
@@ -178,6 +171,14 @@ impl StepLean for lake::LakeLean {
 
     fn read_report(&self, path: &Path) -> Result<String> {
         Self::read_report(self, path)
+    }
+
+    fn enter_control(&mut self, request: &Path, digest: Sha256) -> Result<PathBuf> {
+        Self::enter_control(self, request, digest)
+    }
+
+    fn leave_controls(&mut self) {
+        Self::leave_controls(self)
     }
 }
 
@@ -224,6 +225,360 @@ pub fn prove_guarded(
     Ok(Proved { modules, built, replay, check_final })
 }
 
+/// What one negative control showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// The mutation's id.
+    pub id: String,
+    /// The class expected.
+    pub expected: String,
+    /// The classes the reports of its parts and its final check gave the theorems they refused,
+    /// none when Lean wrote no report.
+    pub got: Option<Vec<String>>,
+}
+
+impl Control {
+    /// Whether some report refused the mutant with the expected class, wherever it did.
+    pub fn passed(&self) -> bool {
+        self.got.as_ref().is_some_and(|g| g.contains(&self.expected))
+    }
+
+    /// The line the run records.
+    pub fn line(&self) -> String {
+        match &self.got {
+            Some(_) if self.passed() => {
+                format!("negative {}: refused as {}", self.id, self.expected)
+            }
+            Some(g) if g.is_empty() => {
+                format!("negative {}: NOT refused (expected {})", self.id, self.expected)
+            }
+            Some(g) => format!(
+                "negative {}: refused as {} (expected {})",
+                self.id,
+                g.join(", "),
+                self.expected
+            ),
+            None => {
+                format!("negative {}: Lean wrote no report (expected {})", self.id, self.expected)
+            }
+        }
+    }
+}
+
+/// Where the part `module` of the request at `path` (`request`) writes its report:
+/// `<module>.report.json` beside the request's report.
+pub fn part_report_path(path: &Path, request: &CertifyRequest, module: &str) -> PathBuf {
+    let report = path.parent().unwrap_or(Path::new("")).join(&request.report);
+    report.parent().unwrap_or(Path::new("")).join(format!("{module}.report.json"))
+}
+
+/// Where the final check of the request at `path` writes its report: `out/check_final.json`
+/// beside it.
+pub fn final_report_path(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new("")).join("out/check_final.json")
+}
+
+/// The classes of the refusals in the reports at `paths`, each read through `lean`
+/// ([StepLean::read_report]), in order and each class once; none when none of them was written.
+pub fn control_classes(lean: &dyn StepLean, paths: &[PathBuf]) -> Option<Vec<String>> {
+    let reports: Vec<LeanReport> =
+        paths.iter().filter_map(|p| LeanReport::read(&lean.read_report(p).ok()?).ok()).collect();
+    if reports.is_empty() {
+        return None;
+    }
+    let mut classes: Vec<String> = Vec::new();
+    for c in reports.iter().flat_map(refused_classes) {
+        if !classes.contains(&c) {
+            classes.push(c);
+        }
+    }
+    Some(classes)
+}
+
+/// The classes of the theorems a report did not accept.
+pub fn refused_classes(report: &LeanReport) -> Vec<String> {
+    let mut classes: Vec<String> = report
+        .theorems
+        .iter()
+        .filter(|t| t.status != TheoremStatus::Checked)
+        .map(|t| t.class.clone().unwrap_or_else(|| "unclassified".into()))
+        .collect();
+    classes.dedup();
+    classes
+}
+
+/// One mutant a run wrote: its request, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mutant {
+    /// The request's path.
+    pub path: PathBuf,
+    /// The request.
+    pub request: CertifyRequest,
+    /// The SHA-256 of the request the driver wrote at `path`, which it must still have before
+    /// each step that reads it.
+    pub sha256: Sha256,
+}
+
+/// The mutants of a run, and the mutations it skips.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mutants {
+    /// Each mutant, in the order of [`Mutation::ALL`].
+    pub written: Vec<Mutant>,
+    /// The mutations without a site, in the same order: an EVM IR mutation without one in the
+    /// final EVM IR, a MIR mutation without one in any lowered MIR stage. No control runs for
+    /// them.
+    pub skipped: Vec<Mutation>,
+}
+
+impl Mutants {
+    /// The line the run records for each skipped mutation.
+    pub fn skipped_lines(&self) -> Vec<String> {
+        self.skipped
+            .iter()
+            .map(|m| match m.is_mir() {
+                true => {
+                    format!("negative {}: skipped (no stage of the run has a site for it)", m.id())
+                }
+                false => format!("negative {}: skipped (no site in the final EVM IR)", m.id()),
+            })
+            .collect()
+    }
+}
+
+/// The mutants of a run: for each EVM IR mutation, the final EVM IR (the last stage of
+/// `manifest`, the run's stage manifest, that is not lowered MIR), and for each MIR mutation the
+/// first lowered MIR stage it has a site in, edited, each in its own directory under the run's
+/// directory `dir` ([`negatives::write_mutant`]), with its request written there as
+/// `negatives/<id>/certify_request.json`, and the mutations without such a site. An EVM IR
+/// mutation without a site in the final EVM IR is skipped, never applied to an earlier stage.
+/// The stages are read from `stages_dir`. The mutants an earlier run left (`negatives/`) are
+/// removed first, so no stale mutant's request or report is read as this run's. Refuses a run
+/// for which no mutation has a site, which would run no control, and, before writing any mutant,
+/// one two of whose mutation ids Lean names alike ([`negatives::check_module_ids`]).
+pub fn write_mutants(
+    dir: &Path,
+    stages_dir: &Path,
+    manifest: &StageManifest,
+    base: &CertifyRequest,
+    table: &Table,
+) -> Result<Mutants> {
+    let read = |file: &str| -> Result<Stage> {
+        let path = stages_dir.join(file);
+        Stage::read(&util::read_to_string(&path)?)
+            .map_err(|e| Error::refused(format!("{}: {e}", path.display())))
+    };
+    let negatives_dir = dir.join(negatives::NEGATIVES_DIR);
+    match std::fs::remove_dir_all(&negatives_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(format!("removing {}", negatives_dir.display()), e)),
+    }
+    let mut mutants = Mutants::default();
+    let mut planned = Vec::new();
+    let final_evm = manifest.stages.iter().rfind(|e| e.kind != StageKind::Mir);
+    for &mutation in Mutation::ALL {
+        let mut written = false;
+        // NOTE: an EVM IR mutation edits the final EVM IR only, as the mutant table's rows and
+        // Lean's stage plan say; with no site there it is skipped rather than moved earlier.
+        let stages: Vec<_> = match mutation.is_mir() {
+            true => manifest.stages.iter().filter(|e| e.kind == StageKind::Mir).collect(),
+            false => final_evm.into_iter().collect(),
+        };
+        for entry in stages {
+            let stage = read(&entry.file)?;
+            let input = match (&entry.previous, mutation.needs_input()) {
+                (Some(prev), true) => Some(read(prev)?),
+                _ => None,
+            };
+            match mutation.apply(&stage, input.as_ref()) {
+                Ok(edited) => {
+                    planned.push((mutation, entry.file.clone(), edited));
+                    written = true;
+                    break;
+                }
+                Err(
+                    EditError::NoSite(_) | EditError::WrongKind { .. } | EditError::NeedsInput(_),
+                ) => {}
+            }
+        }
+        if !written {
+            mutants.skipped.push(mutation);
+        }
+    }
+    // NOTE: at least one control: which mutations have a site depends on the contract's code, so
+    // a run may skip some of them, but a run that skips every one tested nothing.
+    if planned.is_empty() {
+        return Err(Error::refused(format!(
+            "no mutation has a site in the run's {} stages: no negative control can run",
+            manifest.stages.len()
+        )));
+    }
+    // NOTE: Lean writes a control's modules under `Certified/NAME/Negative/<id'>/`; two ids of
+    // one name would build into each other's modules, so none is written.
+    negatives::check_module_ids(planned.iter().map(|(m, _, _)| m.id()))?;
+    for (mutation, file, edited) in planned {
+        let request = negatives::write_mutant(dir, base, mutation, &file, &edited, table)?;
+        let path = negatives::mutant_request(dir, mutation);
+        let text = request.clone().write();
+        util::write(&path, &text)?;
+        let sha256 = util::sha256(text.as_bytes());
+        mutants.written.push(Mutant { path, request, sha256 });
+    }
+    Ok(mutants)
+}
+
+/// Removes the modules an earlier run's negative controls left in the solidity-lean checkout
+/// `project`, `Certified/<name>/Negative/` ([`negatives::NEGATIVE_MODULES_DIR`]), by name: a
+/// link there is removed, never followed, and a link at `Certified` or `Certified/<name>` is
+/// refused, since the path would lead outside the checkout.
+pub fn remove_negative_modules(project: &Path, name: &str) -> Result<()> {
+    let certified = project.join(lake::RUN_LIBRARY);
+    let run = certified.join(name);
+    let modules = run.join(negatives::NEGATIVE_MODULES_DIR);
+    for dir in [&certified, &run] {
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(Error::refused(format!(
+                    "{} is a link: the negative controls' modules are removed only inside the checkout",
+                    dir.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Error::io(format!("reading {}", dir.display()), e)),
+        }
+    }
+    let removed = match std::fs::symlink_metadata(&modules) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&modules),
+        Ok(_) => std::fs::remove_file(&modules),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => Err(e),
+    };
+    removed.map_err(|e| Error::io(format!("removing {}", modules.display()), e))
+}
+
+/// The negative controls' verdict on a run: at least one control ran, every mutant has its
+/// control's verdict, in order, and each refused its mutant with the expected class. Returns the
+/// first reason it fails.
+pub fn controls_verdict(
+    mutants: &Mutants,
+    controls: &[Control],
+) -> std::result::Result<(), String> {
+    if mutants.written.is_empty() || controls.is_empty() {
+        return Err("no negative control ran".to_string());
+    }
+    for (i, Mutant { request, .. }) in mutants.written.iter().enumerate() {
+        let id = request.negative.as_ref().map_or("?", |n| n.id.as_str());
+        match controls.get(i) {
+            Some(c) if c.id == id => {
+                if !c.passed() {
+                    return Err(c.line());
+                }
+            }
+            _ => return Err(format!("negative {id}: its control gave no verdict")),
+        }
+    }
+    if controls.len() != mutants.written.len() {
+        return Err(format!(
+            "{} verdicts for {} negative controls",
+            controls.len(),
+            mutants.written.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Runs each mutant through Lean in its own directory ([StepLean::enter_control]): its modules,
+/// then their builds, whose failure is expected, and the final check when every module built,
+/// and reads the classes from the reports its parts and the final check wrote
+/// ([`control_classes`]), never from the modules step's own report, which only plans. Each
+/// control's builds are guarded as the run's are ([`prove_guarded`]): the package's build under
+/// `lib` is snapshotted before them and checked after, allowing changes only to the modules of
+/// the control's own module list. A control whose builds changed any other olean, or whose step
+/// wrapper refused to start a build, fails the controls as the driver's failure, never as a
+/// control that passed or failed. After each control's builds the frozen checker is checked
+/// unchanged ([`StepLean::check_frozen`]); a change is the driver's failure. The run's own steps
+/// are put back after each control ([StepLean::leave_controls]), however it ends.
+pub fn run_controls(
+    lean: &mut dyn StepLean,
+    mutants: &[Mutant],
+    lib: &Path,
+    prefix: &dyn Fn(&str) -> Vec<String>,
+) -> Result<Vec<Control>> {
+    let mut controls = Vec::with_capacity(mutants.len());
+    for Mutant { path, request, sha256 } in mutants {
+        let negative = request
+            .negative
+            .clone()
+            .ok_or_else(|| Error::Other(format!("{} is no negative control", path.display())))?;
+        let got = match lean.enter_control(path, *sha256) {
+            Ok(held) => run_control(lean, &held, request, lib, &negative.id, prefix),
+            Err(e) => Err(e),
+        };
+        lean.leave_controls();
+        controls.push(Control { id: negative.id, expected: negative.expected_class, got: got? });
+    }
+    Ok(controls)
+}
+
+/// One negative control: the mutant's request at `path` (`request`) through Lean. Returns the
+/// classes its reports gave, none when Lean wrote none; or the guard's failure.
+fn run_control(
+    lean: &mut dyn StepLean,
+    path: &Path,
+    request: &CertifyRequest,
+    lib: &Path,
+    id: &str,
+    prefix: &dyn Fn(&str) -> Vec<String>,
+) -> Result<Option<Vec<String>>> {
+    let Ok(modules) = lean.modules(path) else { return Ok(None) };
+    let Ok(list) = lake::module_list(&modules) else { return Ok(None) };
+    util::create_dir(lib)?;
+    let snapshot = BuildSnapshot::take(lib)?;
+    let mut built = true;
+    let mut failure = None;
+    for module in &list {
+        lean.set_build_prefix(prefix(&format!("negative-{id}-{module}")));
+        match lean.build(std::slice::from_ref(module)) {
+            Ok(()) => {}
+            // A module that does not check is what a control expects.
+            Err(Error::NotChecked(_)) => {
+                built = false;
+                break;
+            }
+            Err(e) => {
+                failure = Some(Error::Other(format!("negative {id}: {e}")));
+                break;
+            }
+        }
+    }
+    lean.set_build_prefix(Vec::new());
+    let allowed: BTreeSet<String> = list.iter().cloned().collect();
+    snapshot.check(&allowed).map_err(|e| {
+        Error::Other(format!(
+            "negative {id}: a sandboxed build of the control changed oleans of modules outside its own (removed, rebuilt from source next run): {e}"
+        ))
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    if built {
+        // Every part accepted the mutant: the final check may still refuse it.
+        let _ = lean.check_final(path);
+    }
+    lean.check_frozen().map_err(|e| {
+        Error::Other(format!(
+            "negative {id}: the control's builds changed what the checker was frozen with: {e}"
+        ))
+    })?;
+    let reports: Vec<PathBuf> = list
+        .iter()
+        .map(|m| part_report_path(path, request, m))
+        .chain([final_report_path(path)])
+        .collect();
+    Ok(control_classes(lean, &reports))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,40 +590,6 @@ mod tests {
             .join("../certify-schema/tests/fixtures")
             .join(name);
         T::read(&std::fs::read_to_string(path).unwrap()).unwrap()
-    }
-
-    /// A checkout with anything at the table's place, a dangling link or a file, is refused; one
-    /// without it, or with only its directory, runs.
-    #[test]
-    fn a_negatives_table_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let table = root.join(NEGATIVES_TABLE);
-        let check = |case: &str| match refuse_negatives_table(root) {
-            Ok(()) => format!("{case}: runs"),
-            Err(e) => format!("{case}: {e}"),
-        };
-        let mut out = vec![check("no table")];
-        std::fs::create_dir_all(table.parent().unwrap()).unwrap();
-        out.push(check("its directory only"));
-        std::fs::create_dir(&table).unwrap();
-        out.push(check("a directory"));
-        std::fs::remove_dir(&table).unwrap();
-        std::os::unix::fs::symlink("missing.json", &table).unwrap();
-        out.push(check("dangling link"));
-        std::fs::remove_file(&table).unwrap();
-        util::write(&table, "{}\n").unwrap();
-        out.push(check("file"));
-        assert_data_eq!(
-            out.join("\n"),
-            str![[r#"
-no table: runs
-its directory only: runs
-a directory: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
-dangling link: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
-file: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
-"#]]
-        );
     }
 
     /// A clean build removes the builds and the caches it names, and keeps everything else in
@@ -383,6 +704,159 @@ vendor build: true
         assert_eq!(std::fs::read_dir(&build).unwrap().count(), 0);
         assert!(std::fs::symlink_metadata(root.join(".lake/certify-tool")).is_err());
         assert!(cache.join("lib/lean/Cached.olean").is_file());
+    }
+
+    fn control(id: &str, expected: &str, got: Option<&[&str]>) -> Control {
+        Control {
+            id: id.into(),
+            expected: expected.into(),
+            got: got.map(|g| g.iter().map(|c| c.to_string()).collect()),
+        }
+    }
+
+    /// A control passes when the expected class is among those refused, wherever it was.
+    #[test]
+    fn control_lines() {
+        let lines: Vec<String> = [
+            control("evm-add-sub", "stage_check", Some(&["budget", "stage_check"])),
+            control("evm-add-sub", "stage_check", Some(&[])),
+            control("evm-add-sub", "stage_check", Some(&["budget"])),
+            control("evm-add-sub", "stage_check", None),
+        ]
+        .iter()
+        .map(|c| format!("{}: {}", c.passed(), c.line()))
+        .collect();
+        assert_data_eq!(
+            lines.join(
+                "
+"
+            ),
+            str![[r#"
+true: negative evm-add-sub: refused as stage_check
+false: negative evm-add-sub: NOT refused (expected stage_check)
+false: negative evm-add-sub: refused as budget (expected stage_check)
+false: negative evm-add-sub: Lean wrote no report (expected stage_check)
+"#]]
+        );
+    }
+
+    /// The verdict needs a passing control for every mutant, in order.
+    #[test]
+    fn controls_verdicts() {
+        let base: CertifyRequest = fixture("certify_request.json");
+        let mutant = |id: &str| {
+            let mut request = base.clone();
+            request.negative = Some(solar_certify_schema::request::Negative {
+                id: id.into(),
+                expected_class: "stage_check".into(),
+            });
+            Mutant { path: PathBuf::from(id), request, sha256: util::sha256(id.as_bytes()) }
+        };
+        let mutants = Mutants { written: vec![mutant("a"), mutant("b")], skipped: Vec::new() };
+        let pass = |id: &str| control(id, "stage_check", Some(&["stage_check"]));
+        let cases = [
+            vec![pass("a"), pass("b")],
+            vec![pass("a")],
+            vec![pass("b"), pass("a")],
+            vec![pass("a"), control("b", "stage_check", Some(&[]))],
+            vec![pass("a"), pass("b"), pass("c")],
+            vec![],
+        ];
+        let lines: Vec<String> =
+            cases.iter().map(|c| format!("{:?}", controls_verdict(&mutants, c))).collect();
+        assert_data_eq!(
+            lines.join(
+                "
+"
+            ),
+            str![[r#"
+Ok(())
+Err("negative b: its control gave no verdict")
+Err("negative a: its control gave no verdict")
+Err("negative b: NOT refused (expected stage_check)")
+Err("3 verdicts for 2 negative controls")
+Err("no negative control ran")
+"#]]
+        );
+    }
+
+    #[test]
+    fn skipped_mutations() {
+        let mutants =
+            Mutants { written: Vec::new(), skipped: vec![Mutation::AddSub, Mutation::MirPhi] };
+        assert_data_eq!(
+            mutants.skipped_lines().join(
+                "
+"
+            ),
+            str![[r#"
+negative evm-add-sub: skipped (no site in the final EVM IR)
+negative mir-wrote-phi: skipped (no stage of the run has a site for it)
+"#]]
+        );
+    }
+
+    /// A part's report is beside the request's report; the final check's in `out` beside the
+    /// request.
+    #[test]
+    fn control_report_paths() {
+        let mut request: CertifyRequest = fixture("certify_request.json");
+        request.report = "out/lean_report.json".into();
+        let path = Path::new("/run/negatives/evm-add-sub/certify_request.json");
+        assert_data_eq!(
+            format!(
+                "{}
+{}",
+                part_report_path(path, &request, "Certified.r.Negative.evm_add_sub.Proofs")
+                    .display(),
+                final_report_path(path).display()
+            ),
+            str![[r#"
+/run/negatives/evm-add-sub/out/Certified.r.Negative.evm_add_sub.Proofs.report.json
+/run/negatives/evm-add-sub/out/check_final.json
+"#]]
+        );
+    }
+
+    /// An earlier run's control modules go, by name; a linked `Certified` or run library is
+    /// refused and what it points at stays.
+    #[test]
+    fn negative_modules_are_removed_in_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lean");
+        let modules = root.join("Certified/r/Negative/evm_add_sub");
+        std::fs::create_dir_all(&modules).unwrap();
+        util::write(&modules.join("Proofs.lean"), "-- mutant\n").unwrap();
+        util::write(&root.join("Certified/r/Proofs.lean"), "-- run\n").unwrap();
+        remove_negative_modules(&root, "r").unwrap();
+        let mut out = vec![format!(
+            "removed: {}, run kept: {}",
+            !root.join("Certified/r/Negative").exists(),
+            root.join("Certified/r/Proofs.lean").exists()
+        )];
+        out.push(format!("missing: {:?}", remove_negative_modules(&root, "s").map_err(|_| ())));
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("Negative")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("Certified/l")).unwrap();
+        out.push(
+            remove_negative_modules(&root, "l")
+                .unwrap_err()
+                .to_string()
+                .replace(dir.path().to_str().unwrap(), "<tmp>"),
+        );
+        out.push(format!("outside kept: {}", outside.join("Negative").exists()));
+        assert_data_eq!(
+            out.join(
+                "
+"
+            ),
+            str![[r#"
+removed: true, run kept: true
+missing: Ok(())
+<tmp>/lean/Certified/l is a link: the negative controls' modules are removed only inside the checkout
+outside kept: true
+"#]]
+        );
     }
 
     #[test]

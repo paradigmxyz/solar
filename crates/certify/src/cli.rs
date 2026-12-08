@@ -20,7 +20,7 @@ use crate::{
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use solar_certify_schema::{
-    Body,
+    Body, Kind,
     interface::Interface,
     lean::{LeanReport, TheoremStatus},
     request::{LeanOptions, Tier},
@@ -904,12 +904,6 @@ pub fn run_prepare(
     let solar_sha = solar_sha256.to_string();
     caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
     let _ = writeln!(out, "solar sha256 {solar_sha}");
-    // No negative control is credited yet: a checkout with their table runs only with
-    // --no-negatives, refused here before anything is compiled or built.
-    if !args.no_negatives {
-        guard::refuse_negatives_table(&lean_dir)?;
-    }
-
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
@@ -1081,9 +1075,10 @@ pub fn run_prepare(
             admission: cgroup_parent
                 .as_ref()
                 .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
-            run_fd: Some(staging.fd()),
-            // Each build's request and the output directories its steps hold, which the build
-            // puts in front of the wrapper's `--` (LakeLean::build_invocation).
+            // The run's directory, a negative control's own while it runs, each build's request
+            // and the output directories its steps hold, which the build puts in front of the
+            // wrapper's `--` (LakeLean::build_invocation).
+            run_fd: None,
             request: None,
             outputs: Vec::new(),
             ..Default::default()
@@ -1143,18 +1138,47 @@ pub fn run_prepare(
             Err(e) => return Err(e),
         };
 
-    // The negative controls: none runs or is credited yet (guard::refuse_negatives_table).
+    // The negative controls: each mutant of the run's stages through Lean in its own directory,
+    // passed when a report refuses it with the class the mutant table expects
+    // (guard::run_controls).
     let mut negatives = Vec::new();
     if status != Status::Rejected {
         let _ = writeln!(out, "== 5. negative controls");
-        if args.no_negatives {
+        let failed = if args.no_negatives {
             // The caveat is the run's already (argument_caveats).
             let _ = writeln!(out, "skipped (--no-negatives)");
             negatives.push(guard::NEGATIVES_SKIPPED.to_string());
+            None
         } else {
-            // Checked again after the builds: a table that appeared since is refused too.
-            guard::refuse_negatives_table(&lean_dir)?;
-            let caveat = guard::no_table_caveat();
+            let table = crate::negatives::Table::builtin()?;
+            guard::remove_negative_modules(&lean_dir, &request.name)?;
+            let manifest_doc = request
+                .documents
+                .iter()
+                .find(|d| d.kind == Kind::StageManifest)
+                .ok_or_else(|| Error::Other("the request names no stage manifest".into()))?;
+            let manifest_path = dir.join(&manifest_doc.path);
+            let stages_dir = manifest_path.parent().unwrap_or(dir);
+            // NOTE: a run whose mutants cannot be written (no mutation has a site, a closure
+            // run) ran no control: it stays below CERTIFIED rather than failing.
+            match guard::write_mutants(dir, stages_dir, &export.manifest, &request, &table) {
+                Ok(mutants) => {
+                    for line in mutants.skipped_lines() {
+                        let _ = writeln!(out, "{line}");
+                        negatives.push(line);
+                    }
+                    let controls = guard::run_controls(&mut lean, &mutants.written, &lib, &prefix)?;
+                    for c in &controls {
+                        let _ = writeln!(out, "{}", c.line());
+                        negatives.push(c.line());
+                    }
+                    guard::controls_verdict(&mutants, &controls).err()
+                }
+                Err(e) => Some(e.to_string()),
+            }
+        };
+        if let Some(why) = failed {
+            let caveat = format!("negatives: {why}");
             let _ = writeln!(out, "{caveat}");
             negatives.push(caveat.clone());
             caveats.push(caveat);
