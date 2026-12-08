@@ -33,9 +33,9 @@ UNFOLD = (
 
 
 def validate(mode: str | None, version: str) -> None:
-    if mode is not None and mode not in {"exact", "refine"}:
-        raise Unsupported("gas policy must be `exact` or `refine`")
-    if mode is not None and version not in VERSIONS:
+    if mode is not None and mode not in {"exact", "refine", "sufficient"}:
+        raise Unsupported("gas policy must be `exact`, `refine`, or `sufficient`")
+    if mode not in {None, "sufficient"} and version not in VERSIONS:
         raise Unsupported("unknown gas-audit EVM version")
 
 

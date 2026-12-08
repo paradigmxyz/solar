@@ -27,7 +27,9 @@ def translate(
     blocks: dict[str, list[str]] = {}
     heights = {}
     for line in lines(text):
-        if header := re.fullmatch(r"(bb\d+)(?: \[([^]]+)\])?:", line):
+        if header := re.fullmatch(
+            r"(bb\d+)(?: \[([^]]+)\])?(?: !metadata\([^)]*\))?:", line
+        ):
             label = header[1]
             if label in blocks:
                 raise Unsupported("duplicate EVM block")
@@ -80,9 +82,9 @@ def translate(
         jump = re.fullmatch(r"push (bb\d+)", target)
         if not jump or jump[1] == entry or jump[1] not in blocks:
             raise Unsupported("expected a valid static JUMPI destination")
-        terminal = (
-            f"(.branchStop {jump[1][2:]})" if scoped else f"(.branch {jump[1][2:]} 0)"
-        )
+        # An untaken JUMPI continues to the following STOP, in both scoped and
+        # standalone windows; it does not invent an edge to a label.
+        terminal = f"(.branchStop {jump[1][2:]})"
         estimate += 13
     elif terminal == "jump":
         target = body.pop() if body else ""
@@ -216,6 +218,9 @@ def translate(
         inputs.extend(mem.INPUTS)
     if gas is not None:
         inputs.append("gas")
+        # All nonzero assembled label offsets emit a one-byte PUSH and cost the same. The
+        # two possible classes are offset zero, which Shanghai encodes as PUSH0, and nonzero.
+        inputs.append("labelOffset")
     function = (
         "EVM.Gas.execute"
         if gas is not None
@@ -247,10 +252,12 @@ def translate(
         + ", ".join(stack)
         + "]"
         + (f" ({mem.INITIAL})" if memory else "")
-        # The window models an encoded transfer, whose nonzero label offset
-        # makes the assembler emit PUSH1 rather than the fork-dependent PUSH0.
-        + (f" gas.toNat (some 1) .{evm_version}" if gas is not None else ""),
-        (*((256,) * (2 + height)), *mem.WIDTHS, *((256,) if gas is not None else ()))
+        + (
+            f" gas.toNat (some labelOffset.toNat) .{evm_version}"
+            if gas is not None
+            else ""
+        ),
+        (*((256,) * (2 + height)), *mem.WIDTHS, *((256, 1) if gas is not None else ()))
         if memory
         else (),
         memory=memory,

@@ -133,6 +133,8 @@ class ReportingTests(unittest.TestCase):
             "solar path",
             "--timeout",
             "17",
+            "--gas",
+            "sufficient",
         ]
         self.assertEqual(
             command, "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)

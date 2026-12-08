@@ -50,7 +50,7 @@ def difference(before: str, after: str) -> str:
                         if old.get(slot, "0") != new.get(slot, "0"):
                             return f"{label} slot {slot} changed at account 0x{int(address):040x}"
             return "Account state changed"
-        except ValueError, TypeError, KeyError, IndexError:
+        except (ValueError, TypeError, KeyError, IndexError):  # fmt: skip
             pass
     if before.startswith('["') and after.startswith('["'):
         try:
@@ -187,6 +187,9 @@ def replay_command(
     replay: str | None = None,
     function: str | None = None,
     window: str | None = None,
+    region: str | None = None,
+    prefix: str | None = None,
+    prune: bool = False,
     stack_height: int | None = None,
     world: Path | None = None,
 ) -> str:
@@ -203,8 +206,7 @@ def replay_command(
     ]
     if world is not None:
         argv.extend(["--world", str(world.resolve())])
-    if gas is not None:
-        argv.extend(["--gas", gas])
+    argv.extend(["--gas", gas or "sufficient"])
     if evm_version is not None:
         argv.extend(["--evm-version", evm_version])
     if replay is not None:
@@ -215,6 +217,16 @@ def replay_command(
         argv.extend(["--window", window])
         if stack_height is not None:
             argv.extend(["--stack-height", str(stack_height)])
+    if region is not None:
+        argv.extend(["--region", region])
+        if stack_height is not None:
+            argv.extend(["--stack-height", str(stack_height)])
+    if prefix is not None:
+        argv.extend(["--prefix", prefix])
+        if stack_height is not None:
+            argv.extend(["--stack-height", str(stack_height)])
+    if prune:
+        argv.append("--prune")
     if sys.platform == "win32":
         argv = [sys.executable, *argv]
         return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)

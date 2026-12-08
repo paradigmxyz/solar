@@ -138,7 +138,7 @@ def check(
         file = Path(tmp) / "WorldPair.lean"
 
         def lean(text):
-            file.write_text(declarations + text)
+            file.write_text(declarations + text, encoding="utf-8")
             return run(
                 ["lake", "env", "lean", file],
                 Path(__file__).resolve().parents[1],
@@ -220,19 +220,28 @@ def check(
                 raise Inconclusive(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
-            independent = native.replay(
-                a, b, values, executable=replay_executable, timeout=timeout
-            )
+            native_outputs = None
             try:
-                native_outputs = [
-                    json.loads(line) for line in independent["observations"]
-                ]
-            except ValueError:
-                raise Inconclusive("invalid native world observations") from None
-            if outputs != native_outputs:
-                raise Inconclusive(
-                    f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
+                independent = native.replay(
+                    a, b, values, executable=replay_executable, timeout=timeout
                 )
+            except Unsupported as error:
+                # The Lean model defines direct MIR child messages; the native helper only
+                # carries the scalar host fragment. Keep the kernel result, without claiming
+                # an independent replay, instead of turning every such scenario inconclusive.
+                if "external messages are not modeled" not in str(error):
+                    raise
+            else:
+                try:
+                    native_outputs = [
+                        json.loads(line) for line in independent["observations"]
+                    ]
+                except ValueError:
+                    raise Inconclusive("invalid native world observations") from None
+                if outputs != native_outputs:
+                    raise Inconclusive(
+                        f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
+                    )
             if verified:
                 return audit.Result("verified", "verified\n", program=a, pair=(a, b))
             descriptions = [
@@ -248,7 +257,7 @@ def check(
                     descriptions[1],
                     replay_command,
                     verbose=verbose,
-                    native_checked=True,
+                    native_checked=native_outputs is not None,
                 ),
                 program=a,
                 pair=(a, b),

@@ -155,6 +155,8 @@ def operation(value, definitions):
                 "returndatacopy": "returnDataCopy",
             }[name]
             expression = f".memory .{tag}"
+            # MIR's semantic MCOPY is target-independent; only its lowering needs 0x5e.
+            return ("none" if name == "mcopy" else f"some {opcode}"), expression, args
         elif name in {
             "call",
             "callcode",
@@ -469,9 +471,13 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
     inputs = [*fixture["symbols"], *(f"arg{i}" for i in range(len(widths)))]
     names = iter(f"arg{i}" for i in range(len(widths)))
     arguments = "[" + ",".join(f"({argument_value(ty, names)})" for ty in params) + "]"
+    warm_addresses = ",".join(world.warm_addresses(fixture, version))
+    warm_slots = ",".join(
+        f"({a},{k.removeprefix('$')})" for a, k in fixture["warm_slots"]
+    )
     body = (
         f"let accounts : List Execution.Account := {world.accounts_expression(fixture)}\n"
-        f"let journal : Execution.Journal := ⟨accounts,accounts,[{','.join(world.warm_addresses(fixture, version))}],[{','.join(f'({a},{k.removeprefix("$")})' for a, k in fixture['warm_slots'])}],[],0⟩\n"
+        f"let journal : Execution.Journal := ⟨accounts,accounts,[{warm_addresses}],[{warm_slots}],[],0⟩\n"
         f"let memory : List Execution.Byte := {fixture['memory']['data']} ++ List.replicate {fixture['memory']['size'] - len(fixture['memory']['data'])} 0\n"
         f"MIR.State.execute {fixture['fuel']} mirWorldConfig {functions} {entry_id} ⟨journal,memory,{arguments},[],[],0⟩"
     )

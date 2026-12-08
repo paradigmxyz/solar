@@ -19,6 +19,7 @@ use strum::IntoEnumIterator;
 
 mod evm_model;
 mod mir_model;
+mod world;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +37,7 @@ struct Request {
     #[serde(default)]
     region: bool,
     #[serde(default)]
-    world: Option<serde_json::Value>,
+    world: Option<world::Input>,
 }
 
 fn main() {
@@ -74,7 +75,9 @@ fn read() -> Result<Request, String> {
         return Err("replay request exceeds 8 MiB".into());
     }
     let request: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let limit = if request.selector.is_some() { 1_048_576 } else { 131_072 };
+    // A scoped request forwards the compiler's canonical full module, which can grow past the
+    // raw input cap. The whole request already has an 8 MiB ceiling.
+    let limit = if request.selector.is_some() { 8_388_608 } else { 131_072 };
     if request.version != 1 || request.before.len() > limit || request.after.len() > limit {
         return Err("unsupported replay version or oversized IR".into());
     }
@@ -128,8 +131,8 @@ fn payload(kind: &str, data: &[u8]) -> String {
 }
 
 fn replay(request: &Request) -> Result<[String; 2], String> {
-    if request.world.is_some() {
-        return Err("world replay is outside the basic IR replay bridge".into());
+    if let Some(input) = &request.world {
+        return world::replay(request, input);
     }
     let version = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
     let run = |text: &str| -> Result<String, String> {
@@ -261,5 +264,27 @@ fn catalog() -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
-    json!({"version": 1, "mir": mir, "evmir": evmir, "precompiles": []})
+    json!({"version": 1, "mir": mir, "evmir": evmir, "precompiles": precompiles()})
+}
+
+/// Fork-indexed precompile activation, matching the EVM model's `precompile` predicate.
+fn precompiles() -> serde_json::Value {
+    let mut result = serde_json::Map::new();
+    for &version in EvmVersion::iter().collect::<Vec<_>>().iter() {
+        let mut addresses = (1..=17u64)
+            .filter(|&n| {
+                n <= 4
+                    || (version >= EvmVersion::Byzantium && n <= 8)
+                    || (version >= EvmVersion::Istanbul && n == 9)
+                    || (version >= EvmVersion::Cancun && n == 10)
+                    || (version >= EvmVersion::Prague && n <= 17)
+            })
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
+        if version >= EvmVersion::Osaka {
+            addresses.push("256".into());
+        }
+        result.insert(version.to_string(), json!(addresses));
+    }
+    result.into()
 }

@@ -14,6 +14,9 @@ from . import audit, evmir, gas, memory, mir, native, operations, regions, repor
 from .common import Inconclusive, Program, Unsupported
 
 ROOT = Path(__file__).resolve().parents[1]
+# Freeze the model identity before argument parsing and replay-command building. The importer
+# modules are loaded, so a later file replacement cannot be credited as the code that ran.
+INITIAL_MODEL = audit.semantics()
 PRELUDE = "import SolarTV\nopen SolarTV EvmRules\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxRecDepth 4096\nset_option exponentiation.threshold 1024\n"
 UNFOLD = (
     "before, after, MIR.eval, MIR.choose, MIR.phi, MIR.cast, MIR.compare, MIR.branch, MIR.guard, "
@@ -60,6 +63,20 @@ def run(args: list, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
                 ) from error
             raise
         return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
+def check_evm_fork(text: str, definitions: dict, version: str) -> None:
+    for raw in text.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if not line or line.startswith("@") or re.match(r"bb\d+\b", line):
+            continue
+        token = line.split(None, 1)[0]
+        entry = definitions.get(token)
+        if entry is None:
+            continue
+        fork = entry["forks"].get(version)
+        if fork is None or not fork["available"]:
+            raise Unsupported(f"EVM IR opcode `{token}` is unavailable on {version}")
 
 
 def load(
@@ -124,7 +141,7 @@ def load(
         projection, following = regions.window(projection, window, stack_height)
         with tempfile.TemporaryDirectory(prefix="solar-tv-window-") as directory:
             selected = Path(directory) / "window.evmir"
-            selected.write_text(projection)
+            selected.write_text(projection, encoding="utf-8")
             arguments = list(parsed.args)
             arguments[1] = selected
             checked = run(arguments, ROOT, timeout)
@@ -135,12 +152,10 @@ def load(
             projection = checked.stdout
     if len(projection.encode()) > 128 * 1024:
         raise Unsupported("selected region exceeds 128 KiB")
+    # The direct model and independent replay must use the same helper and fork.
+    catalog = native.catalog(replay_executable or native.default(solar), timeout)
+    definitions = {op["name"]: op for op in catalog["evmir"]}
     if kind == "mir":
-        # The direct opcode model and independent replay must use the same fork.
-        # Obtain availability from the opcode schema, rather than maintaining a
-        # second list of target-dependent operation classifications here.
-        catalog = native.catalog(native.default(solar), timeout)
-        definitions = {op["name"]: op for op in catalog["evmir"]}
         for name in re.findall(r"\bv\d+ = ([a-z_]+)\b", projection):
             if name in operations.UNARY | operations.BINARY | operations.TERNARY:
                 fork = definitions[name]["forks"].get(evm_version or "cancun")
@@ -148,6 +163,8 @@ def load(
                     raise Unsupported(
                         f"MIR opcode `{name}` is unavailable on {evm_version or 'cancun'}"
                     )
+    else:
+        check_evm_fork(projection, definitions, evm_version or "cancun")
     program = (
         mir.translate(projection)
         if kind == "mir"
@@ -319,7 +336,7 @@ def check(
         file = Path(directory) / "Pair.lean"
 
         def lean(body: str) -> subprocess.CompletedProcess:
-            file.write_text(definitions + body)
+            file.write_text(definitions + body, encoding="utf-8")
             return run(["lake", "env", "lean", file], ROOT, timeout)
 
         result = lean(statement + proof + "#print axioms pair_correct\n")
@@ -409,6 +426,13 @@ def check(
             assignments.extend(memory.witnesses(a.inputs))
         if a.gas is not None:
             assignments.extend(gas.witnesses(a.inputs, a.gas_cost, b.gas_cost))
+        if "labelOffset" in a.inputs:
+            # Rust's compact window places the outgoing label at a nonzero address. The
+            # universal proof covers zero too; witnesses use the nonzero PUSH1 class so the
+            # independent replay sees the same price.
+            offset = a.inputs.index("labelOffset")
+            for assignment in assignments:
+                assignment[offset] = 1
         for vals in assignments:
             inputs = " ".join(
                 f"{value}#{width}" for value, width in zip(vals, widths, strict=True)
@@ -499,9 +523,9 @@ def main() -> int:
     )
     parser.add_argument(
         "--gas",
-        choices=["exact", "refine"],
+        choices=["exact", "refine", "sufficient"],
         default=os.getenv("SOLAR_TV_GAS"),
-        help="audit exact gas behavior or resource refinement (EVM IR only)",
+        help="audit exact gas behavior, resource refinement, or gas-independent effects",
     )
     parser.add_argument(
         "--evm-version",
@@ -520,6 +544,15 @@ def main() -> int:
     selection.add_argument(
         "--window", help="check one complete EVM block by stable label"
     )
+    selection.add_argument(
+        "--region", help="check one complete EVM CFG from a stable entry label"
+    )
+    selection.add_argument(
+        "--prefix", help="prove an EVM block prefix for every incoming stack"
+    )
+    parser.add_argument(
+        "--prune", action="store_true", help="check a removed MIR function's callers"
+    )
     parser.add_argument(
         "--stack-height", type=int, help="fixed incoming EVM window height"
     )
@@ -529,6 +562,11 @@ def main() -> int:
         help="explicit initial-world fixture for complete-entry stateful checks",
     )
     args = parser.parse_args()
+    if args.stack_height is not None and not any(
+        (args.window, args.region, args.prefix)
+    ):
+        parser.error("--stack-height requires --window, --region, or --prefix")
+    gas_mode = None if args.gas == "sufficient" else args.gas
     version = args.evm_version or "cancun"
     replay = report.replay_command(
         args.ir,
@@ -541,13 +579,24 @@ def main() -> int:
         replay=args.replay,
         function=args.function,
         window=args.window,
+        region=args.region,
+        prefix=args.prefix,
+        prune=args.prune,
         stack_height=args.stack_height,
         world=args.world,
     )
     programs: list[Program] = []
-    model = audit.semantics()
+    model = INITIAL_MODEL
     try:
         gas.validate(args.gas, version or "cancun")
+        if args.region or args.prefix:
+            if args.stack_height is None:
+                raise Unsupported("incoming EVM stack height is unknown")
+            raise Unsupported(
+                "region and prefix proofs are not implemented in this checker"
+            )
+        if args.prune:
+            raise Unsupported("prune proofs are not implemented in this checker")
         solar = shutil.which(args.solar)
         if not solar or args.timeout <= 0:
             raise Unsupported(
@@ -566,6 +615,9 @@ def main() -> int:
             replay=rust_replay,
             function=args.function,
             window=args.window,
+            region=args.region,
+            prefix=args.prefix,
+            prune=args.prune,
             stack_height=args.stack_height,
             world=args.world,
         )
@@ -575,7 +627,7 @@ def main() -> int:
                 path,
                 solar,
                 args.timeout,
-                gas_mode=args.gas,
+                gas_mode=gas_mode,
                 evm_version=version,
                 function=args.function,
                 window=args.window,
@@ -610,7 +662,7 @@ def main() -> int:
             pair=(programs[0], programs[1]) if len(programs) == 2 else None,
         )
     try:
-        if audit.semantics() != model:
+        if audit.semantics() != INITIAL_MODEL:
             result = audit.Result(
                 "inconclusive",
                 stderr=report.inconclusive(
@@ -625,15 +677,23 @@ def main() -> int:
             result,
             layer=args.ir,
             target=version,
-            policy=args.gas,
+            policy=gas_mode,
             before=args.before,
             after=args.after,
             model=model,
         )
-        if args.function or args.window:
+        if args.function or args.window or args.region or args.prefix or args.prune:
             record["region"] = {
-                "kind": "function" if args.function else "window",
-                "name": args.function or args.window,
+                "kind": "function"
+                if args.function
+                else "window"
+                if args.window
+                else "region"
+                if args.region
+                else "prefix"
+                if args.prefix
+                else "prune",
+                "name": args.function or args.window or args.region or args.prefix,
                 "stack_height": args.stack_height,
             }
             record["whole_pass"] = False
