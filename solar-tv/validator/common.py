@@ -34,10 +34,13 @@ class Program:
     scope: str | None = None
     following: str | None = None
     world: dict | None = None
+    region_code: str = ""
     import_evidence: dict = field(default_factory=dict)
     symbolic_mir: dict | None = None
     import_certificate: str | None = None
     import_obligation: str | None = None
+    stack_peak: int = 0
+    stack_required: int = 0
 
 
 def lines(text: str) -> list[str]:

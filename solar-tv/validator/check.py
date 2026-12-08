@@ -737,16 +737,8 @@ def main() -> int:
     result = None
     try:
         gas.validate(args.gas, version or "cancun")
-        if args.prefix:
-            if args.stack_height is None:
-                raise Unsupported("incoming EVM stack height is unknown")
-            raise Unsupported("prefix proofs are not implemented in this checker")
         if args.prune:
             raise Unsupported("prune proofs are not implemented in this checker")
-        if args.stack_schedule:
-            raise Unsupported(
-                "stack-schedule certificates are not implemented in this checker"
-            )
         solar = shutil.which(args.solar)
         if not solar or args.timeout <= 0:
             raise Unsupported(
@@ -855,6 +847,31 @@ def main() -> int:
                 interactions=args.interaction_trace,
             )
             programs = list(result.pair)
+        elif args.stack_schedule:
+            if args.ir != "evmir" or args.world or args.gas or args.interaction_trace:
+                raise Unsupported("--stack-schedule requires an unpriced EVM IR pair")
+            if args.entry_stack and args.stack_height is not None:
+                raise Unsupported(
+                    "--entry-stack and --stack-height select different stack domains"
+                )
+            from . import evm_schedule
+
+            inputs = (
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.stack_schedule,
+                args.stack_height,
+            )
+            try:
+                result = evm_schedule.check(*inputs, from_entry=args.entry_stack)
+            except evm_schedule.ScheduleMismatch:
+                if args.entry_stack or args.stack_height is not None:
+                    raise
+                result = evm_schedule.check(*inputs, from_entry=True)
+            programs = list(result.pair)
         elif args.region:
             if args.ir != "evmir":
                 raise Unsupported("--region requires EVM IR")
@@ -877,6 +894,23 @@ def main() -> int:
                 args.region,
             )
             programs = list(result.pair)
+        elif args.prefix:
+            if args.ir != "evmir" or args.world or args.stack_height is not None:
+                raise Unsupported(
+                    "--prefix requires EVM IR without a world fixture or fixed height"
+                )
+            from . import prefix
+
+            result = prefix.check(
+                paths,
+                solar,
+                rust_replay,
+                args.timeout,
+                args.prefix,
+                version,
+                args.gas,
+            )
+            programs = list(result.pair)
         else:
             try:
                 programs = [
@@ -889,6 +923,7 @@ def main() -> int:
                         evm_version=version,
                         function=args.function,
                         window=args.window,
+                        region=args.region,
                         stack_height=args.stack_height,
                         world_path=args.world,
                         replay_executable=rust_replay,
