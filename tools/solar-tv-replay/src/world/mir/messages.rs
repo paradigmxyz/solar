@@ -550,10 +550,6 @@ impl<'a> Native<'a> {
         let slots = if keep_transient {
             warm_slots
                 .into_iter()
-                .filter(|(a, k)| {
-                    self.engine.state_mut().storage(a).expect("in-memory storage").is_warm(k)
-                        || self.engine.state().prewarm_set().is_storage_warm(a, k)
-                })
                 .map(|(a, k)| [super::super::number(a), k.to_string()])
                 .collect::<Vec<_>>()
         } else {
