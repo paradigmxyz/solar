@@ -299,6 +299,8 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
             "warm_addresses": warm_addresses.iter().map(U256::to_string).collect::<Vec<_>>(),
             "warm_slots": warm_slots.iter().map(|(a, k)| json!([a.to_string(), k.to_string()])).collect::<Vec<_>>(),
             "creation_index": 0,
+            "boundary_budgets": null,
+            "message_gas": [],
             "outcome": status,
             "values": values.iter().map(U256::to_string).collect::<Vec<_>>(),
             "data": data,

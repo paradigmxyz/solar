@@ -57,6 +57,17 @@ fn main() {
         println!("{output}");
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--mir-module-model") {
+        println!(
+            "{}",
+            json!({
+                "version": 1,
+                "status": "unsupported",
+                "reason": "structural whole-module export is not implemented in this helper"
+            })
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--catalog") {
         println!("{}", catalog());
         return;
@@ -286,5 +297,5 @@ fn precompiles() -> serde_json::Value {
         }
         result.insert(version.to_string(), json!(addresses));
     }
-    result.into()
+    serde_json::Value::Object(result)
 }

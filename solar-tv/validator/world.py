@@ -81,6 +81,7 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
             "warm_addresses",
             "memory",
             "creation_gas",
+            "message_gas",
         },
         "world",
     )
@@ -106,6 +107,14 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         raise Unsupported("creation child gas exceeds 30000000")
     if kind != "mir" and creation_gas:
         raise Unsupported("creation_gas is an explicit MIR boundary input")
+    message_gas = value.get("message_gas", [])
+    if not isinstance(message_gas, list) or len(message_gas) > 128:
+        raise Unsupported("message_gas requires up to 128 caller budgets")
+    message_gas = [int(_number(gas, 64)) for gas in message_gas]
+    if any(gas > 30_000_000 for gas in message_gas):
+        raise Unsupported("message child gas exceeds 30000000")
+    if kind != "mir" and message_gas:
+        raise Unsupported("message_gas is an explicit MIR boundary input")
     symbols = {}
 
     def word(value):
@@ -216,6 +225,7 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         "fuel": fuel,
         "memory": {"data": memory_data, "size": memory_size},
         "creation_gas": creation_gas,
+        "message_gas": message_gas,
     }
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return {
@@ -400,6 +410,7 @@ def replay_input(fixture: dict) -> dict:
         "warm_addresses",
         "memory",
         "creation_gas",
+        "message_gas",
     }
     return {key: value for key, value in fixture.items() if key in keys}
 

@@ -25,10 +25,13 @@ use std::{
 struct Input {
     version: u32,
     text: String,
-    entry: u32,
+    #[serde(default)]
+    entry: Option<u32>,
     evm_version: String,
     #[serde(default)]
     window: bool,
+    #[serde(default, rename = "labels")]
+    _labels: bool,
 }
 
 pub(super) fn export() -> Result<Value, String> {
@@ -53,11 +56,14 @@ pub(super) fn export() -> Result<Value, String> {
         if sess.dcx.has_errors().is_err() {
             return Err("invalid EVM model".into());
         }
-        let (entry, _) = module
-            .blocks
-            .iter_enumerated()
-            .find(|(_, b)| b.label == input.entry)
-            .ok_or("missing EVM model entry")?;
+        let (entry, _) = match input.entry {
+            Some(label) => module
+                .blocks
+                .iter_enumerated()
+                .find(|(_, b)| b.label == label)
+                .ok_or("missing EVM model entry")?,
+            None => module.blocks.iter_enumerated().next().ok_or("empty EVM model")?,
+        };
         if input.window { window(&module, entry) } else { graph(&module, entry) }
     })
 }

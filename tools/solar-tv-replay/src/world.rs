@@ -46,6 +46,8 @@ pub(super) struct Input {
     gas_policy: Option<String>,
     #[serde(default)]
     creation_gas: Vec<u64>,
+    #[serde(default, rename = "message_gas")]
+    _message_gas: Vec<u64>,
 }
 
 #[derive(Deserialize)]

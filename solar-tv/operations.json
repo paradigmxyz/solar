@@ -61,7 +61,7 @@
     "heap_floor": "direct_state",
     "alloc": "direct_state",
     "abi_encode": "direct_state",
-    "abi_decode": "direct_state",
+    "abi_decode": "missing",
     "mcopy": "direct_state",
     "calldatasize": "direct_state",
     "make_memory_slice": "direct_state",
