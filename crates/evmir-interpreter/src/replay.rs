@@ -282,6 +282,30 @@ bb0:
     }
 
     #[test]
+    fn exp_does_not_price_a_deferred_data_address() {
+        let text = "@module test
+@data
+  Child_0: creation_code \"a.sol:Child\"
+bb0:
+  push_data 0
+  push 2
+  exp
+  pop
+  stop
+";
+        let input = Input { gas: Some(U256::from(1_000_000)), ..Input::default() };
+        let execution = run_window(text, None, input, options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "observes a data address, which only assembly places"
+            ),
+            "{execution:?}"
+        );
+    }
+
+    #[test]
     fn deferred_data_address_is_not_a_live_out_word() {
         let text = "@module test
 @data
