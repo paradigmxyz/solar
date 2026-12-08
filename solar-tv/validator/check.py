@@ -18,7 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 # bytes before loading the MIR and EVM IR importers, whose snapshot this fingerprints.
 INITIAL_MODEL = audit.semantics(loaded=True)
 
-from . import evmir, gas, memory, mir, native, operations, regions, report, world
+from . import (
+    correspondence,
+    evmir,
+    gas,
+    memory,
+    mir,
+    native,
+    operations,
+    regions,
+    report,
+    world,
+)
 from .common import Inconclusive, Program, Unsupported
 
 PRELUDE = "import SolarTV\nopen SolarTV EvmRules\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxRecDepth 4096\nset_option exponentiation.threshold 1024\n"
@@ -173,10 +184,26 @@ def load(
                     )
     else:
         check_evm_fork(projection, definitions, evm_version or "cancun")
-    program = (
-        mir.translate(projection)
-        if kind == "mir"
-        else evmir.translate(
+    if kind == "mir":
+        try:
+            program = mir.translate(projection)
+        except Unsupported as error:
+            if str(error) != "expected one integer-returning MIR function":
+                raise
+            from . import mir_symbolic
+
+            names = re.findall(r"^fn @([^ (]+)\(", projection, re.MULTILINE)
+            if len(names) != 1:
+                raise Unsupported("select one MIR function") from None
+            return mir_symbolic.translate(
+                parsed.stdout,
+                function or names[0],
+                replay_executable or native.default(solar),
+                evm_version or "cancun",
+                timeout,
+            )
+    else:
+        program = evmir.translate(
             projection,
             gas=gas_mode,
             evm_version=evm_version or "cancun",
@@ -191,7 +218,6 @@ def load(
                 timeout,
             ),
         )
-    )
     program.canonical_ir = projection
     if function is not None or window is not None:
         program.replay_ir = parsed.stdout
@@ -199,6 +225,16 @@ def load(
         program.scope = "function" if function is not None else "window"
         program.following = following
     program.evm_version = evm_version or "cancun"
+    if kind == "mir":
+        names = re.findall(r"^fn @([^ (]+)\(", projection, re.MULTILINE)
+        if names != [program.interface[0]]:
+            raise Unsupported("MIR import changed the selected function identity")
+        correspondence.certify_scalar_mir(
+            program,
+            solar,
+            replay_executable or native.default(solar),
+            timeout,
+        )
     return program
 
 
@@ -209,7 +245,12 @@ def definition(name: str, program: Program) -> str:
         for arg, width in zip(program.inputs, widths, strict=True)
     )
     body = "\n".join("  " + line for line in program.body.splitlines())
-    return f"def {name} {args} : {program.result_type} :=\n{body}\n"
+    declaration = (
+        (program.import_certificate or "")
+        + f"def {name} {args} : {program.result_type} :=\n{body}\n"
+        + (program.import_obligation or "")
+    )
+    return declaration.replace("__IMPORT__", name)
 
 
 def build_model(timeout: int, module: str | None = None) -> subprocess.CompletedProcess:
@@ -244,6 +285,17 @@ def check(
     verbose: bool = False,
 ) -> audit.Result:
     native.validate_replay_size(a, b)
+    if a.symbolic_mir is not None or b.symbolic_mir is not None:
+        from . import mir_symbolic
+
+        return mir_symbolic.check(
+            a,
+            b,
+            timeout,
+            replay_command=replay_command,
+            replay_executable=replay_executable,
+            verbose=verbose,
+        )
     if a.world is not None or b.world is not None:
         from .world_check import check as check_world
 
@@ -357,6 +409,17 @@ def check(
             return run(["lake", "env", "lean", file], ROOT, timeout)
 
         result = lean(statement + proof + "#print axioms pair_correct\n")
+        if result.returncode and (a.import_obligation or b.import_obligation):
+            errors = re.finditer(
+                rf"(?m)^{re.escape(str(file))}:(\d+):\d+: error:",
+                result.stdout + result.stderr,
+            )
+            if any(int(error[1]) <= definitions.count("\n") for error in errors):
+                raise Inconclusive(
+                    "import correspondence certificate failed\n"
+                    + result.stdout
+                    + result.stderr
+                )
         proof_log = result.stdout + result.stderr
         query_only = False
         if result.returncode:
@@ -610,25 +673,18 @@ def main() -> int:
     )
     programs: list[Program] = []
     model = INITIAL_MODEL
+    result = None
     try:
         gas.validate(args.gas, version or "cancun")
-        if args.region or args.prefix:
+        if args.prefix:
             if args.stack_height is None:
                 raise Unsupported("incoming EVM stack height is unknown")
-            raise Unsupported(
-                "region and prefix proofs are not implemented in this checker"
-            )
+            raise Unsupported("prefix proofs are not implemented in this checker")
         if args.prune:
             raise Unsupported("prune proofs are not implemented in this checker")
-        if (
-            args.entry_trace
-            or args.interaction_trace
-            or args.valid_heap
-            or args.stack_schedule
-            or args.entry_stack
-        ):
+        if args.stack_schedule:
             raise Unsupported(
-                "CFG, trace and schedule certificates are not implemented in this checker"
+                "stack-schedule certificates are not implemented in this checker"
             )
         solar = shutil.which(args.solar)
         if not solar or args.timeout <= 0:
@@ -654,30 +710,163 @@ def main() -> int:
             stack_height=args.stack_height,
             world=args.world,
         )
-        programs = [
-            load(
-                args.ir,
-                path,
-                solar,
-                args.timeout,
-                gas_mode=gas_mode,
-                evm_version=version,
-                function=args.function,
-                window=args.window,
-                stack_height=args.stack_height,
-                world_path=args.world,
-                replay_executable=rust_replay,
+        paths = (args.before, args.after)
+        if args.entry_trace:
+            if (
+                args.ir != "evmir"
+                or args.gas is not None
+                or args.world is not None
+                or args.stack_height is not None
+                or args.interaction_trace
+            ):
+                raise Unsupported(
+                    "--entry-trace requires unpriced EVM IR from an empty entry stack"
+                )
+            from . import continuation_flow
+
+            result = continuation_flow.check_entry(
+                paths, solar, rust_replay, version, args.timeout
             )
-            for path in (args.before, args.after)
-        ]
-        result = check(
-            programs[0],
-            programs[1],
-            args.timeout,
-            replay_command=replay,
-            replay_executable=rust_replay,
-            verbose=args.verbose,
-        )
+            programs = list(result.pair)
+        elif args.interaction_trace and args.ir == "mir":
+            if (
+                not args.function
+                or args.gas is not None
+                or args.world is not None
+                or args.stack_height is not None
+                or args.valid_heap
+            ):
+                raise Unsupported(
+                    "--interaction-trace requires an unpriced MIR function"
+                )
+            from . import mir_effects
+
+            result = mir_effects.check_interactions(
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.function,
+            )
+            programs = list(result.pair)
+        elif args.interaction_trace:
+            if (
+                args.ir != "evmir"
+                or not args.region
+                or args.gas is not None
+                or args.world is not None
+                or args.stack_height is not None
+            ):
+                raise Unsupported(
+                    "--interaction-trace requires an unpriced EVM IR region"
+                )
+            from . import source_identity
+
+            result = source_identity.check(
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.region,
+                interactions=True,
+            )
+            programs = list(result.pair)
+        elif args.entry_stack:
+            if (
+                args.ir != "evmir"
+                or not args.region
+                or args.gas is not None
+                or args.world is not None
+                or args.stack_height is not None
+            ):
+                raise Unsupported("--entry-stack requires an unpriced EVM IR region")
+            from . import continuation_flow
+
+            result = continuation_flow.check_entry(
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                region=args.region,
+                interactions=args.interaction_trace,
+            )
+            programs = list(result.pair)
+        elif args.region:
+            if args.ir != "evmir":
+                raise Unsupported("--region requires EVM IR")
+            if args.before.resolve() == args.after.resolve():
+                raise Unsupported(
+                    "region and prefix proofs are not implemented in this checker"
+                )
+            from . import source_identity
+
+            result = source_identity.check(
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.region,
+            )
+            programs = list(result.pair)
+        else:
+            try:
+                programs = [
+                    load(
+                        args.ir,
+                        path,
+                        solar,
+                        args.timeout,
+                        gas_mode=gas_mode,
+                        evm_version=version,
+                        function=args.function,
+                        window=args.window,
+                        stack_height=args.stack_height,
+                        world_path=args.world,
+                        replay_executable=rust_replay,
+                    )
+                    for path in (args.before, args.after)
+                ]
+            except Unsupported as error:
+                if (
+                    args.ir != "mir"
+                    or not args.function
+                    or args.world is not None
+                    or args.gas is not None
+                    or str(error)
+                    not in {
+                        "cyclic MIR control flow",
+                        "MIR path expansion limit",
+                        "symbolic MIR cycles require an invariant",
+                        "recursive symbolic MIR calls require an invariant",
+                        "MIR source: GAS requires an isolated opcode window",
+                    }
+                ):
+                    raise
+                from . import mir_cfg
+
+                result = mir_cfg.check(
+                    paths,
+                    solar,
+                    rust_replay,
+                    version,
+                    args.timeout,
+                    args.function,
+                    valid_heap=args.valid_heap,
+                )
+                programs = list(result.pair)
+            if result is None:
+                result = check(
+                    programs[0],
+                    programs[1],
+                    args.timeout,
+                    replay_command=replay,
+                    replay_executable=rust_replay,
+                    verbose=args.verbose,
+                )
     except (Unsupported, OSError, subprocess.TimeoutExpired) as error:
         status = (
             "timeout"
@@ -717,6 +906,7 @@ def main() -> int:
         )
         if args.function or args.window or args.region or args.prefix or args.prune:
             record["region"] = {
+                **record.get("region", {}),
                 "kind": "function"
                 if args.function
                 else "window"

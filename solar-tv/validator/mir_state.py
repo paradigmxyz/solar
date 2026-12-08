@@ -374,7 +374,11 @@ def function_body(value, definitions):
     params = "[" + ",".join(f"({value_type(ty)})" for ty in value["params"]) + "]"
     returns = "[" + ",".join(f"({value_type(ty)})" for ty in value["returns"]) + "]"
     blocks = "[" + ",".join(block(b, definitions) for b in value["blocks"]) + "]"
-    return f"({number(value['id'])},⟨{params},{returns},{blocks},none⟩)"
+    name = value["return_buffer"]
+    if not isinstance(name, str) or not name:
+        raise Unsupported("MIR model lacks return-owner identity")
+    buffer = f"some {json.dumps(name)}"
+    return f"({number(value['id'])},⟨{params},{returns},{blocks},{buffer}⟩)"
 
 
 def translate(text, solar, version, fixture, timeout, function, replay=None):
