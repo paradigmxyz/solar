@@ -129,12 +129,7 @@ fn replay(
         } else {
             None
         };
-        Machine::new(&module, options.evm_version).replay(
-            input,
-            options.fuel,
-            selected,
-            region,
-        )
+        Machine::new(&module, options.evm_version).replay(input, options.fuel, selected, region)
     })
 }
 
@@ -237,6 +232,50 @@ bb0:
                 execution.outcome,
                 Outcome::Unsupported(ref reason)
                     if reason == "a result that depends on the code layout"
+            ),
+            "{execution:?}"
+        );
+    }
+
+    #[test]
+    fn compared_block_address_is_layout_dependent() {
+        let text = "@module test
+bb0:
+  push bb1
+  push 2
+  eq
+  stop
+bb1:
+  stop
+";
+        let execution = run_window(text, None, Input::default(), options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "observes a code label, which only assembly places"
+            ),
+            "{execution:?}"
+        );
+    }
+
+    #[test]
+    fn compared_data_address_is_layout_dependent() {
+        let text = "@module test
+@data
+  0: hex\"1122\"
+bb0:
+  push_data 0
+  push 0
+  eq
+  stop
+";
+        let execution = run_window(text, None, Input::default(), options()).unwrap();
+        assert!(
+            matches!(
+                execution.outcome,
+                Outcome::Unsupported(ref reason)
+                    if reason == "observes a data address, which only assembly places"
             ),
             "{execution:?}"
         );

@@ -41,7 +41,10 @@
 //! the data, which only jumps tell apart. The other starts the blocks past 1 MiB, yet short enough
 //! for a copy of the code size to fit in memory. This check detects differences between those
 //! layouts; agreement does not prove an arbitrary address-dependent expression independent of
-//! layout.
+//! layout. Pushed block and data addresses are therefore not ordinary words: the run tracks them
+//! through stack operations. A block address may feed a jump target or an order comparison against
+//! another block address, whose order every layout keeps. A data address may only be `CODECOPY`'s
+//! source. Every other consumer is unsupported.
 //!
 //! `CODESIZE` stays unknown: equality with the assembled size could be false on both layouts.
 //! The run tracks its unmodified value through stack operations. It may be discarded, or used
@@ -301,6 +304,8 @@ impl<'m> Machine<'m> {
             calldata,
             stack: Vec::new(),
             code_sizes: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            block_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            data_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
             memory: Memory::default(),
             effects: Effects::default(),
             fuel,
@@ -324,6 +329,22 @@ impl<'m> Machine<'m> {
     ) -> Result<crate::replay::Execution, String> {
         let compact = self.replay_on(&input, fuel, Layout::COMPACT, selected, region)?;
         let moved = self.replay_on(&input, fuel, Layout::MOVED, selected, region)?;
+        // Both layouts rejecting the same observation need no comparison: the reason names the
+        // forbidden operation, and the partial stack may legitimately depend on the layout.
+        if let (
+            crate::replay::Outcome::Unsupported(compact_reason),
+            crate::replay::Outcome::Unsupported(moved_reason),
+        ) = (&compact.outcome, &moved.outcome)
+            && compact_reason == moved_reason
+        {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(compact_reason.clone()),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
         if compact != moved {
             return Ok(crate::replay::Execution {
                 outcome: crate::replay::Outcome::Unsupported(
@@ -360,6 +381,8 @@ impl<'m> Machine<'m> {
             calldata: &[],
             stack: input.stack.iter().copied().rev().collect(),
             code_sizes: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            block_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            data_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
             memory: Memory(memory),
             effects: Effects::default(),
             fuel,
@@ -569,6 +592,15 @@ enum Effect {
     Jump(BlockId),
 }
 
+/// A pushed address that only assembly's final layout fixes.
+#[derive(Clone, Copy)]
+enum LayoutAddress {
+    /// A pushed block label, which a jump may consume.
+    Block,
+    /// A pushed data entry, which `CODECOPY` may read.
+    Data,
+}
+
 /// One transaction in progress.
 struct Run<'r, 'm> {
     machine: &'r Machine<'m>,
@@ -579,6 +611,10 @@ struct Run<'r, 'm> {
     stack: Vec<U256>,
     /// Stack slots holding an unmodified `CODESIZE`, which is unknown before assembly.
     code_sizes: DenseBitSet<usize>,
+    /// Stack slots holding a pushed block label, whose address only assembly fixes.
+    block_addresses: DenseBitSet<usize>,
+    /// Stack slots holding a pushed data address, whose address only assembly fixes.
+    data_addresses: DenseBitSet<usize>,
     memory: Memory,
     effects: Effects,
     fuel: u64,
@@ -637,7 +673,7 @@ impl<'m> Run<'_, 'm> {
             return Ok(None);
         }
         if inst.is_encoded_push() {
-            let value = self.pushed(inst)?;
+            let (value, layout) = self.pushed(inst)?;
             if self.gas.is_some() {
                 let opcode = if value.is_zero() && self.machine.evm_version.has_push0() {
                     op::PUSH0
@@ -649,26 +685,35 @@ impl<'m> Run<'_, 'm> {
                 ))?;
             }
             self.push(value)?;
+            match layout {
+                Some(LayoutAddress::Block) => {
+                    self.block_addresses.insert(self.stack.len() - 1);
+                }
+                Some(LayoutAddress::Data) => {
+                    self.data_addresses.insert(self.stack.len() - 1);
+                }
+                None => {}
+            }
             return Ok(None);
         }
         self.opcode(inst.opcode)
     }
 
-    /// Returns the word a push instruction pushes.
-    fn pushed(&self, inst: &Instruction) -> Result<U256, Outcome> {
+    /// Returns the word a push instruction pushes, and whether the layout fixes it.
+    fn pushed(&self, inst: &Instruction) -> Result<(U256, Option<LayoutAddress>), Outcome> {
         if inst.immutable_push().is_some() {
             return Err(unsupported("reads an immutable, which deployment sets"));
         }
         if let Some(value) = inst.concrete_immediate() {
-            return Ok(value);
+            return Ok((value, None));
         }
         if let Some(block) = inst.pushed_block() {
-            return Ok(self.image.block_address(block));
+            return Ok((self.image.block_address(block), Some(LayoutAddress::Block)));
         }
         if let Some(data) = inst.pushed_data() {
             let address =
                 self.image.data.get(data.id).ok_or_else(|| unsupported("unknown data"))?;
-            return Ok(U256::from(*address) + U256::from(data.offset));
+            return Ok((U256::from(*address) + U256::from(data.offset), Some(LayoutAddress::Data)));
         }
         if let Some(size) = inst.pushed_data_size() {
             let Some(DataBytes::Known(bytes)) =
@@ -676,7 +721,7 @@ impl<'m> Run<'_, 'm> {
             else {
                 return Err(unsupported("pushes the size of another contract's code"));
             };
-            return Ok(size.value(bytes.len()));
+            return Ok((size.value(bytes.len()), None));
         }
         if inst.pushed_library().is_some() {
             return Err(unsupported("pushes a library address, which linking sets"));
@@ -703,9 +748,17 @@ impl<'m> Run<'_, 'm> {
                 let source = depth - usize::from(n);
                 let value = self.stack[source];
                 let code_size = self.code_sizes.contains(source);
+                let block = self.block_addresses.contains(source);
+                let data = self.data_addresses.contains(source);
                 self.push(value)?;
                 if code_size {
                     self.code_sizes.insert(depth);
+                }
+                if block {
+                    self.block_addresses.insert(depth);
+                }
+                if data {
+                    self.data_addresses.insert(depth);
                 }
             }
             StackOp::Swap(n) => {
@@ -718,7 +771,7 @@ impl<'m> Run<'_, 'm> {
             }
             StackOp::Pop => {
                 self.stack.pop();
-                self.code_sizes.remove(top);
+                self.clear_taint(top);
             }
         }
         Ok(())
@@ -840,6 +893,36 @@ impl<'m> Run<'_, 'm> {
             return Err(Outcome::Halt(Halt::StackUnderflow));
         }
         let start = self.stack.len() - inputs;
+        let end = self.stack.len();
+        // Two synthetic layouts cannot decide an arbitrary function of a pushed address. A block
+        // label may feed a jump target, or a comparison against another label, whose order every
+        // layout keeps. A data address may only be `CODECOPY`'s source.
+        if self.block_addresses.contains_any(start..end) {
+            let both_labels = inputs == 2
+                && self.block_addresses.contains(start)
+                && self.block_addresses.contains(start + 1);
+            let allowed = match opcode {
+                op::JUMP => self.block_addresses.contains(start),
+                op::JUMPI => {
+                    self.block_addresses.contains(start + 1)
+                        && !self.block_addresses.contains(start)
+                }
+                op::EQ | op::LT | op::GT | op::SLT | op::SGT => both_labels,
+                _ => false,
+            };
+            if !allowed {
+                return Err(unsupported("observes a code label, which only assembly places"));
+            }
+        }
+        if self.data_addresses.contains_any(start..end) {
+            let allowed = opcode == op::CODECOPY
+                && self.data_addresses.contains(start + 1)
+                && !self.data_addresses.contains(start)
+                && !self.data_addresses.contains(start + 2);
+            if !allowed {
+                return Err(unsupported("observes a data address, which only assembly places"));
+            }
+        }
         if self.code_sizes.contains_any(start..self.stack.len()) {
             // NOTE: Agreement between two layouts cannot prove a size comparison or arithmetic
             // independent of assembly. Only using an unmodified size as CODECOPY's source is
@@ -852,6 +935,9 @@ impl<'m> Run<'_, 'm> {
                 return Err(unsupported("observes the code size, which only assembly decides"));
             }
             self.code_sizes.remove(start + 1);
+        }
+        for slot in start..end {
+            self.clear_taint(slot);
         }
         // Operands in pop order: the top of the stack first.
         let operands =
@@ -1025,11 +1111,18 @@ impl<'m> Run<'_, 'm> {
             .ok_or_else(|| unsupported("jumps to an address that no pushed block has"))
     }
 
-    /// Pops the top of the stack, which must not hold the code size.
+    /// Pops the top of the stack, which must not hold a layout-dependent word.
     fn pop(&mut self) -> Result<U256, Outcome> {
         let value = self.stack.pop().ok_or(Outcome::Halt(Halt::StackUnderflow))?;
-        if self.code_sizes.remove(self.stack.len()) {
+        let slot = self.stack.len();
+        if self.code_sizes.remove(slot) {
             return Err(unsupported("observes the code size, which only assembly decides"));
+        }
+        if self.block_addresses.remove(slot) {
+            return Err(unsupported("observes a code label, which only assembly places"));
+        }
+        if self.data_addresses.remove(slot) {
+            return Err(unsupported("observes a data address, which only assembly places"));
         }
         Ok(value)
     }
@@ -1039,9 +1132,16 @@ impl<'m> Run<'_, 'm> {
         if self.stack.len() == MAX_STACK_DEPTH {
             return Err(Outcome::Halt(Halt::StackOverflow));
         }
-        self.code_sizes.remove(self.stack.len());
+        self.clear_taint(self.stack.len());
         self.stack.push(value);
         Ok(())
+    }
+
+    /// Clears the layout-dependent state of a stack slot.
+    fn clear_taint(&mut self, slot: usize) {
+        self.code_sizes.remove(slot);
+        self.block_addresses.remove(slot);
+        self.data_addresses.remove(slot);
     }
 
     /// Spends `units` of fuel.
@@ -1050,17 +1150,24 @@ impl<'m> Run<'_, 'm> {
         Ok(())
     }
 
-    /// Exchanges two stack slots, retaining whether they hold the code size.
+    /// Exchanges two stack slots, retaining their layout-dependent state.
     fn swap(&mut self, first: usize, second: usize) {
         self.stack.swap(first, second);
-        let first_size = self.code_sizes.remove(first);
-        let second_size = self.code_sizes.remove(second);
-        if first_size {
-            self.code_sizes.insert(second);
-        }
-        if second_size {
-            self.code_sizes.insert(first);
-        }
+        swap_taint(&mut self.code_sizes, first, second);
+        swap_taint(&mut self.block_addresses, first, second);
+        swap_taint(&mut self.data_addresses, first, second);
+    }
+}
+
+/// Exchanges two bits of a stack-slot set.
+fn swap_taint(set: &mut DenseBitSet<usize>, first: usize, second: usize) {
+    let first_set = set.remove(first);
+    let second_set = set.remove(second);
+    if first_set {
+        set.insert(second);
+    }
+    if second_set {
+        set.insert(first);
     }
 }
 
