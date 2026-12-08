@@ -347,6 +347,9 @@ def translate(
         return value.removeprefix("$")
 
     warm = warm_addresses(fixture, version)
+    # EIP-2929 access-list slots also warm their owning account. evm2's slot prewarming does
+    # this, so include the owners in the Lean fixture as well.
+    warm.extend(address for address, _ in fixture["warm_slots"])
     warm_slots = (
         "["
         + ", ".join(

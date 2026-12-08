@@ -243,7 +243,13 @@ def check(
                         f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
                     )
             if verified:
-                return audit.Result("verified", "verified\n", program=a, pair=(a, b))
+                return audit.Result(
+                    "verified",
+                    "verified\n",
+                    program=a,
+                    pair=(a, b),
+                    native_samples=1 if native_outputs is not None else 0,
+                )
             descriptions = [
                 json.dumps(value, separators=(",", ":")) for value in outputs
             ]
@@ -261,6 +267,7 @@ def check(
                 ),
                 program=a,
                 pair=(a, b),
+                native_samples=1 if native_outputs is not None else 0,
                 witness={
                     "inputs": dict(zip(a.inputs, map(str, values), strict=True)),
                     "observations": outputs,

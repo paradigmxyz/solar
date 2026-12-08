@@ -71,7 +71,7 @@ impl Host for Context {
     }
 
     fn transient(&mut self, slot: U256) -> U256 {
-        self.warm_slots.push((self.owner, slot));
+        // EIP-1153 transient storage is not part of the persistent access list.
         self.transient.get(&slot).copied().unwrap_or_default()
     }
 
@@ -100,7 +100,6 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
         })
         || input.block.hashes.len() > 256
         || input.blob_hashes.len() > 64
-        || !input.creation_gas.is_empty()
     {
         return Err("direct MIR replay input limit".into());
     }
@@ -219,9 +218,6 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
             StateOutcome::Unsupported(reason) => return Err(reason),
         };
         for &(key, _) in &execution.storage {
-            context.warm_slots.push((owner, key));
-        }
-        for &(key, _) in &execution.transient {
             context.warm_slots.push((owner, key));
         }
         let mut storage = context.storage;
