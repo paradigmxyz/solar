@@ -221,11 +221,14 @@ def check_case(args, case, name, index, edge):
     emitted = []
     for side, entry in zip(("before", "after"), capture["inputs"], strict=True):
         path = Path(entry["path"])
-        assert digest(path.read_bytes()) == entry["capture_sha256"]
+        entry_proof.require(
+            digest(path.read_bytes()) == entry["capture_sha256"],
+            "compiled source does not match its audited capture",
+        )
         destination = directory / side
         destination.mkdir(exist_ok=True)
         emitted.append(emit(path, destination, args.compiler))
-    assert emitted[1] == expected
+    entry_proof.require(emitted[1] == expected, "rebuilt after-side differs from baseline")
     images = [runtime for _, runtime in emitted]
     fixture = world.read(args.worlds / case / "world.json", str(args.compiler), "exact")
     if case == "solady-weth":

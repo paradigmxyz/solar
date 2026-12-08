@@ -91,11 +91,13 @@ def read(
     *,
     kind: str = "evmir",
     side: str = "before",
+    raw: bytes | None = None,
 ) -> dict:
-    if path.stat().st_size > 262144:
+    data = path.read_bytes() if raw is None else raw
+    if len(data) > 262144:
         raise Unsupported("world fixture exceeds 256 KiB")
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(data)
     except (ValueError, RecursionError) as error:
         raise Unsupported("invalid world fixture JSON") from error
     _keys(

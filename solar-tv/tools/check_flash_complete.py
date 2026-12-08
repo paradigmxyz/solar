@@ -213,11 +213,20 @@ def main():
         "Morpho"
     ]
     image = bytes.fromhex(baseline["evm"]["deployedBytecode"]["object"])
-    assert report["status"] == "verified" and report["runtime_sha256"] == digest(image)
+    entry_proof.require(
+        report["status"] == "verified" and report["runtime_sha256"] == digest(image),
+        "flash receipt does not match the baseline image",
+    )
     replay = str(args.replay.resolve())
-    assert report["replay_sha256"] == digest(args.replay.read_bytes())
+    entry_proof.require(
+        report["replay_sha256"] == digest(args.replay.read_bytes()),
+        "flash receipt does not match the replay binary",
+    )
     base = directory / f"{BASE}.lean"
-    assert report["call_proof_sha256"] == digest(base.read_bytes())
+    entry_proof.require(
+        report["call_proof_sha256"] == digest(base.read_bytes()),
+        "flash receipt does not match the base proof",
+    )
     verdict = entry_proof.lean(directory, BASE, base.read_text(), TIMEOUT, module=True)
     entry_proof.check_axioms(entry_proof.success(verdict, BASE).splitlines(), 16)
     fixture = world.read(args.world, str(args.compiler.resolve()), "exact")

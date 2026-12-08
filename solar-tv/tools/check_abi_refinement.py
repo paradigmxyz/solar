@@ -508,7 +508,10 @@ def run_case(args, contract, entry, guard):
     output = args.output / contract
     output.mkdir(exist_ok=True)
     manifest = json.loads((directory / "physical-calls.json").read_text())
-    fixture = world.read(directory / "world.json", str(args.compiler), "exact")
+    world_bytes = (directory / "world.json").read_bytes()
+    fixture = world.read(
+        directory / "world.json", str(args.compiler), "exact", raw=world_bytes
+    )
     images = []
     source = HEADER + world.configuration(
         str(args.compiler), FORK, fixture, 30, args.replay
@@ -653,7 +656,7 @@ def run_case(args, contract, entry, guard):
     guard = guard_proof(args, output, header, images, guard_state, guard_results, guard)
     report = {
         "runtime_sha256": [digest(image) for image in images],
-        "world_sha256": digest((directory / "world.json").read_bytes()),
+        "world_sha256": digest(world_bytes),
         "routes_sha256": digest(source.encode()),
         "soundness_axioms": checked_axioms,
         "guard": guard,
@@ -674,7 +677,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     semantics = audit.semantics()
-    entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
+    entry_proof.success(build_model(TIMEOUT, "SolarTV"), "SolarTV")
     cases = {
         contract: run_case(args, contract, entry, guard)
         for contract, entry, guard in (
