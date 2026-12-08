@@ -1,0 +1,62 @@
+@module PairDispatch
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v1 = calldataload 32
+    v2 = calldataload 64
+    v3 = icall @pick, v0, v1, v2
+    mstore 0, v3
+    jump bb1
+  bb1:
+    v4 = mload 32
+    v5 = add v4, 32
+    v6 = mload v5
+    mstore 32, v6
+    returndata 0, 64
+}
+
+fn @pick(arg0: i256, arg1: i256, arg2: i256) [function_pointer_dispatcher, return_abi=[i256, i256]] {
+  bb0:
+    switch arg0, default bb3, [1 => bb1, 2 => bb2]
+  bb1:
+    v0 = icall @plain, arg1
+    v1 = mload 32
+    v2 = add v1, 32
+    v3 = mload v2
+    ret v0, v3
+  bb2:
+    v4 = icall @recursive, arg1, arg2
+    v5 = mload 32
+    v6 = add v5, 32
+    v7 = mload v6
+    ret v4, v7
+  bb3 [cold]:
+    revert 0, 0
+}
+
+fn @plain(arg0: i256) [return_abi=[i256, i256]] {
+  bb0:
+    v0 = xor arg0, 17
+    v1 = xor arg0, 19
+    ret v0, v1
+}
+
+fn @recursive(arg0: i256, arg1: i256) [return_abi=[i256, i256]] {
+  bb0:
+    v0 = ne arg1, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = sub arg1, 1
+    v2 = icall @recursive, arg0, v1
+    v3 = mload 32
+    v4 = add v3, 32
+    v5 = mload v4
+    v6 = add v2, 1
+    ret v6, v5
+  bb2:
+    v7 = xor arg0, 23
+    v8 = xor arg0, 29
+    ret v7, v8
+}
