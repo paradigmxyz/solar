@@ -41,11 +41,19 @@ def check_pins(bundle, proposal, checkout, archive, old, replay, timeout):
         or receipt["compiler_path"] != LAYOUT
     ):
         raise ValueError("proposal does not bind the archived obligation and patch")
+    hidden = [
+        line[2:]
+        for line in git(checkout, "ls-files", "-v").decode().splitlines()
+        if line[:1] == "S" or line[:1].islower()
+    ]
     if (
         git(checkout, "rev-parse", "HEAD").decode().strip() != mint.REVISION
-        or git(checkout, "status", "--porcelain").decode().splitlines()
+        or git(checkout, "status", "--porcelain", "--untracked-files=all")
+        .decode()
+        .splitlines()
         != [f" M {LAYOUT}"]
-        or git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--", LAYOUT)
+        or hidden
+        or git(checkout, "diff", "HEAD", "--no-ext-diff", "--no-textconv")
         != patch.read_bytes()
     ):
         raise ValueError(
@@ -317,6 +325,9 @@ def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
     verdict["candidate_compiler"] = mint.tools(archive, compiler, replay, timeout)[
         "compiler"
     ]
+    private_compiler = directory / "candidate-solar"
+    shutil.copyfile(compiler, private_compiler)
+    compiler = private_compiler
 
     verdict["stage"] = "capture"
     captured = directory / "mint"
@@ -325,6 +336,12 @@ def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
     for key in ("module", "pass", "region", "input_sha256", "manifest_sha256"):
         if verdict["capture"][key] != prior["capture"][key]:
             raise ValueError(f"recapture changed the pinned {key}")
+    if (
+        "before.evmir" in prior["files"]
+        and mint.fingerprint(captured / "before.evmir")
+        != prior["files"]["before.evmir"]
+    ):
+        raise ValueError("candidate capture changed the archived before.evmir")
     images = assemble(captured, compiler, min(timeout, remaining()))
     shutil.copyfile(bundle / "world.json", captured / "world.json")
     check_mint_fixture(captured / "world.json", prior["files"]["world.json"])
