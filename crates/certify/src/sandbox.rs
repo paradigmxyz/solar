@@ -1181,12 +1181,15 @@ impl BuildSnapshot {
         if bad.is_empty() {
             return Ok(());
         }
-        let message = bad
+        let mut named: Vec<String> = bad
             .iter()
             .take(NAMED)
             .map(|p| format!("guard_build: changed outside the modules this step may build: {p}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
+        if bad.len() > NAMED {
+            named.push(format!("guard_build: and {} more files", bad.len() - NAMED));
+        }
+        let message = named.join("\n");
         for p in &bad {
             let p = Path::new(p);
             let name = p.file_name().map(OsStr::to_string_lossy).unwrap_or_default();

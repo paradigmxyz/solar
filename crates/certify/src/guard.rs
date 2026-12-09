@@ -261,8 +261,10 @@ impl RunImports {
 
     /// Refuses an import of `imports` the list does not name, then a listed module whose source in
     /// `project` (opened without following a link) is missing or has another SHA-256 than the
-    /// list's.
-    pub fn verify(&self, project: &Path, imports: &BTreeSet<String>) -> Result<()> {
+    /// list's, then a module of `project` that the listed ones reached from `imports` import but
+    /// that the list does not name and that has no olean under `lib`: building it would change
+    /// the oleans of a module the step may not build.
+    pub fn verify(&self, project: &Path, lib: &Path, imports: &BTreeSet<String>) -> Result<()> {
         let unlisted: Vec<&str> =
             imports.iter().filter(|m| !self.modules.contains_key(*m)).map(String::as_str).collect();
         if !unlisted.is_empty() {
@@ -271,6 +273,7 @@ impl RunImports {
                 unlisted.join(" ")
             )));
         }
+        let mut sources = BTreeMap::new();
         for (module, digest) in &self.modules {
             let path = lake::library_source(project, module);
             let Some(text) = lake::read_run_source(&path)? else {
@@ -286,6 +289,29 @@ impl RunImports {
                     path.display()
                 )));
             }
+            sources.insert(module.as_str(), text);
+        }
+        let mut seen: BTreeSet<&str> = imports.iter().map(String::as_str).collect();
+        let mut todo: Vec<&str> = seen.iter().copied().collect();
+        let mut unbuilt = BTreeSet::new();
+        while let Some(module) = todo.pop() {
+            for import in lake::header_imports(&sources[module]) {
+                if let Some((listed, _)) = self.modules.get_key_value(&import) {
+                    if seen.insert(listed) {
+                        todo.push(listed);
+                    }
+                } else if lake::read_run_source(&lake::library_source(project, &import))?.is_some()
+                    && !lib.join(format!("{}.olean", import.replace('.', "/"))).is_file()
+                {
+                    unbuilt.insert(import);
+                }
+            }
+        }
+        if !unbuilt.is_empty() {
+            return Err(Error::refused(format!(
+                "the run's imports build through modules {RUN_IMPORTS_PATH} does not list and the package has not built: {}",
+                unbuilt.into_iter().collect::<Vec<_>>().join(" ")
+            )));
         }
         Ok(())
     }
@@ -347,7 +373,7 @@ pub fn prove_guarded(
         None => BTreeSet::new(),
     };
     if let (Some(project), false) = (lean.project(), deps.is_empty()) {
-        imports.verify(project, &deps)?;
+        imports.verify(project, lib, &deps)?;
     }
     util::create_dir(lib)?;
     let snapshot = BuildSnapshot::take(lib)?;
@@ -1139,9 +1165,10 @@ replay req.json
     /// A run module that imports library modules outside the certify executable's closure: each
     /// listed one builds after the snapshot, through the step wrapper as the run's modules do, and
     /// the guard allows them. An import the list does not name, a listed source that is not the
-    /// pin's, and a library module built through a listed one but not listed itself are refused;
-    /// and without a project to read the imports from, the run's builds write their oleans and the
-    /// guard refuses them.
+    /// pin's, and a library module built through a listed one but neither listed nor built yet are
+    /// refused before any build; one built before the step is not rebuilt and passes; and without
+    /// a project to read the imports from, the run's builds write their oleans and the guard
+    /// refuses them.
     #[test]
     fn guarded_prove_builds_the_pinned_imports_in_the_step() {
         let dir = tempfile::tempdir().unwrap();
@@ -1161,9 +1188,13 @@ replay req.json
             ("unexpected import", &unlisted, true),
             ("unverified pin", &moved, true),
             ("unlisted dependency", &shallow, true),
+            ("unlisted dependency built before", &shallow, true),
             ("no project", &listed, false),
         ] {
             let _ = std::fs::remove_dir_all(&lib);
+            if case == "unlisted dependency built before" {
+                util::write(&lib.join("Lib/Deep.olean"), "Lib.Deep").unwrap();
+            }
             let mut lean = lake::ScriptedLean {
                 modules: Some(modules.clone()),
                 replay: Some(fixture("replay_receipt.json")),
@@ -1207,6 +1238,10 @@ the source of Lib.Deep at <tmp>/lean/Lib/Deep.lean is not the pin's: its SHA-256
 
 unlisted dependency:
 modules req.json
+the run's imports build through modules tools/certify/run_imports.json does not list and the package has not built: Lib.Deep
+
+unlisted dependency built before:
+modules req.json
 prefix step build-import-Lib.Base
 build Lib.Base
 prefix step build-import-Lib.Extra
@@ -1215,7 +1250,8 @@ prefix step build-r.Gen
 build r.Gen
 prefix step build-r.Proofs
 build r.Proofs
-a sandboxed step changed oleans of modules it may not build (removed, rebuilt from source next run): guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Deep.olean
+replay req.json
+the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504
 
 no project:
 modules req.json

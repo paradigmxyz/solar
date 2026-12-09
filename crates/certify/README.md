@@ -270,7 +270,9 @@ is still admitted.
   lake, so they need no such cgroup. The library modules the run's modules import outside the
   run (read from their headers) must each be listed in `tools/certify/run_imports.json`, which
   holds the SHA-256 of every module's source at the solidity-lean pin it names, and every listed
-  source must be the pin's (`guard::RunImports`); anything else fails the run before any build.
+  source must be the pin's (`guard::RunImports`). So must every module of the package that the
+  listed ones import, directly or through one another, unless the package has built it already
+  (the certify executable's closure); anything else fails the run before any build.
   The package's oleans are then snapshotted, those library modules built, each through the step
   wrapper as the run's modules are, then the module list Lean's report names, and any change
   outside that list and the listed library modules fails the run (`guard_build.py`).
