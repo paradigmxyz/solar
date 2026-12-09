@@ -3998,6 +3998,34 @@ impl<'p, 'a> Vc<'p, 'a> {
             if self.calls_out(owner, f.item, &mut FxHashSet::default()) {
                 out.insert("__staticcalls".to_string());
             }
+            // Its `@custom:ghost` updates, and those of the functions it calls, still write
+            // ghosts, which a summary of the call must forget as well.
+            let key = format!("{}.{}/{}", f.contract, f.name, f.params.len());
+            if seen.insert(key) {
+                let mut w = BTreeSet::new();
+                // calls out write no state of ours from a view: only the ghosts above count
+                let mut all = false;
+                for s in self.fn_stmts(f) {
+                    walk::all_stmts(s, &mut |s| {
+                        walk::stmt_exprs(s, &mut |e| {
+                            walk::sub_exprs(e, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            })
+                        });
+                        for g in self.stmt_specs(s, "ghost") {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            });
+                        }
+                    });
+                }
+                let ghost = |n: &String| {
+                    [self.c, self.host]
+                        .iter()
+                        .any(|c| c.state.iter().any(|s| s.ghost && s.name == *n))
+                };
+                out.extend(w.into_iter().filter(ghost));
+            }
             return Some(out);
         }
         let key = format!("{}.{}/{}", f.contract, f.name, f.params.len());
