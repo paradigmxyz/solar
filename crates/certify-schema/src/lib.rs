@@ -246,7 +246,7 @@ macro_rules! documents {
             );
             let variants: Vec<serde_json::Value> = vec![$({
                 let body = generator.subschema_for::<$ty>();
-                serde_json::json!({
+                let mut variant = serde_json::json!({
                     "type": "object",
                     "properties": {
                         "schema": { "const": SCHEMA_ID },
@@ -255,7 +255,11 @@ macro_rules! documents {
                         "body": body,
                     },
                     "additionalProperties": false,
-                })
+                });
+                if let Some(rules) = variant_rules(Kind::$variant) {
+                    variant["allOf"] = serde_json::json!([rules]);
+                }
+                variant
             },)*];
             let mut root = schemars::json_schema!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -343,6 +347,27 @@ fn written_versions(kind: Kind) -> Vec<String> {
     match kind {
         Kind::CreationCode => vec![V2_7.to_string()],
         _ => vec![BASE_VERSION.to_string(), V2_7.to_string()],
+    }
+}
+
+/// What a kind's documents must also hold that its body's type does not state, as JSON Schema:
+/// a `certify_request` names at most one `creation_code`, and none at [`BASE_VERSION`], before
+/// 2.7 adds the kind (as [`refuse_creation_code`] and [`rules`] refuse them).
+#[cfg(feature = "schema")]
+fn variant_rules(kind: Kind) -> Option<serde_json::Value> {
+    let creation =
+        serde_json::json!({ "properties": { "kind": { "const": Kind::CreationCode.name() } } });
+    match kind {
+        Kind::CertifyRequest => Some(serde_json::json!({
+            "properties": { "body": { "properties": { "documents": {
+                "contains": creation, "minContains": 0, "maxContains": 1,
+            } } } },
+            "if": { "properties": { "version": { "const": BASE_VERSION.to_string() } } },
+            "then": { "properties": { "body": { "properties": { "documents": {
+                "not": { "contains": creation },
+            } } } } },
+        })),
+        _ => None,
     }
 }
 

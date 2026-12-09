@@ -9889,6 +9889,74 @@
     },
     {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version": {
+                "const": "2.6"
+              }
+            },
+            "required": [
+              "version"
+            ]
+          },
+          "properties": {
+            "body": {
+              "properties": {
+                "documents": {
+                  "contains": {
+                    "properties": {
+                      "kind": {
+                        "const": "creation_code"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "maxContains": 1,
+                  "minContains": 0
+                }
+              },
+              "required": [
+                "documents"
+              ]
+            }
+          },
+          "required": [
+            "body"
+          ],
+          "then": {
+            "properties": {
+              "body": {
+                "properties": {
+                  "documents": {
+                    "not": {
+                      "contains": {
+                        "properties": {
+                          "kind": {
+                            "const": "creation_code"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "documents"
+                ]
+              }
+            },
+            "required": [
+              "body"
+            ]
+          }
+        }
+      ],
       "properties": {
         "body": {
           "$ref": "#/$defs/CertifyRequest"
