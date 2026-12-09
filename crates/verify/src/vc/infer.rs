@@ -160,9 +160,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let (entry_guard, entry_env) = (self.guard.clone(), self.env.clone());
         self.mem_call_writes.borrow_mut().clear();
-        let targets = self.loop_targets(body, next);
+        let target_paths = self.loop_target_paths(body, next);
+        let targets: BTreeSet<String> = target_paths.keys().cloned().collect();
         if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() && self.trial == 0 {
-            eprintln!("infer: loop writes {targets:?}");
+            eprintln!("infer: loop writes {target_paths:?}");
         }
         // NOTE: a call in the body that writes a memory array passed to it havocs that array at
         // the head, but the frame of what the call leaves unchanged is then quantified, and the
@@ -195,10 +196,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         let ncands = cands.len();
-        for t in &targets {
-            let ty = self.env[t].ty.clone();
-            let v = self.fresh_var(t, &ty);
-            self.env.insert(t.clone(), v);
+        for (t, flds) in &target_paths {
+            self.havoc_var(t, t, flds.as_ref());
         }
         let (head_guard, head_env) = (self.guard.clone(), self.env.clone());
         let mut measure = None;

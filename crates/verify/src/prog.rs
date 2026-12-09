@@ -38,6 +38,9 @@ pub(crate) struct Func<'a> {
     /// `@custom:succeeds_if P`: from a pre-state where P (and the requires) hold, the function
     /// returns normally.
     pub succeeds: Vec<Spec<'a>>,
+    /// `@custom:modifies p1, p2`: storage paths the function may write; every other storage
+    /// location (and untouched mapping keys / struct fields) is proved unchanged on normal return.
+    pub modifies: Vec<Spec<'a>>,
     pub params: Vec<(String, Ty)>,
     pub rets: Vec<(String, Ty)>,
     /// `@custom:spec` / pure-or-view single-expression body: usable inside specs.
@@ -79,6 +82,7 @@ impl Func<'_> {
         !self.requires.is_empty()
             || !self.ensures.is_empty()
             || !self.succeeds.is_empty()
+            || !self.modifies.is_empty()
             || self.item.body.is_none()
             || self.trusted
     }
@@ -560,6 +564,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut requires = vec![];
         let mut ensures = vec![];
         let mut succeeds = vec![];
+        let mut modifies = vec![];
         let mut trusted = false;
         let mut is_spec = false;
         let mut checks = vec![];
@@ -589,6 +594,20 @@ impl<'s, 'a> Builder<'s, 'a> {
                 "requires" => requires.extend(self.parse_spec(&content, span)),
                 "ensures" => ensures.extend(self.parse_spec(&content, span)),
                 "succeeds_if" | "succeeds-if" => succeeds.extend(self.parse_spec(&content, span)),
+                "modifies" => {
+                    let terms: Vec<Spec<'a>> = crate::spec::split_top(&content, ",")
+                        .into_iter()
+                        .filter_map(|t| {
+                            let t = t.trim();
+                            (!t.is_empty()).then(|| self.parse_spec(t, span)).flatten()
+                        })
+                        .collect();
+                    if terms.is_empty() {
+                        self.errors.push((span, "@custom:modifies needs a storage path".into()));
+                    } else {
+                        modifies.extend(terms);
+                    }
+                }
                 "trusted" | "external_body" => trusted = true,
                 "check" => {
                     if executable(&content) {
@@ -682,6 +701,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             requires,
             ensures,
             succeeds,
+            modifies,
             params,
             rets,
             spec_body,
@@ -1316,6 +1336,7 @@ pub(crate) fn build<'a>(
                     requires: vec![],
                     ensures: vec![],
                     succeeds: vec![],
+                    modifies: vec![],
                     params: vec![],
                     rets: vec![],
                     spec_body: None,
@@ -1497,7 +1518,7 @@ pub(crate) fn build<'a>(
             }
         }
     }
-    collect_constant_slot_vars(&mut contracts, arena, &mut b.errors);
+    collect_constant_slot_vars(&mut contracts, &structs, arena, &mut b.errors);
     let mut program = Program {
         contracts,
         quants: b.quants,
@@ -1750,6 +1771,7 @@ pub(crate) fn extract_lib_slot_accessor<'a>(f: &Func<'a>) -> Option<(usize, Ty)>
 /// uses it, and sets `spec_body` on pure ERC-7201 getters so specs can call them directly.
 fn collect_constant_slot_vars<'a>(
     contracts: &mut [Contract<'a>],
+    structs: &[(String, Vec<(String, Ty)>)],
     arena: &'a ast::Arena,
     errors: &mut Vec<(Span, String)>,
 ) {
@@ -1828,8 +1850,9 @@ fn collect_constant_slot_vars<'a>(
                 if let Some(ds) = lib_slots.get(dep) {
                     let cur = lib_slots.get(lib);
                     for item in ds {
-                        if !cur.is_some_and(|v| v.iter().any(|(val, _, _)| val == &item.0))
-                            && !add.iter().any(|(val, _, _)| val == &item.0)
+                        if !cur.is_some_and(|v| {
+                            v.iter().any(|(val, t, _)| val == &item.0 && t == &item.1)
+                        }) && !add.iter().any(|(val, t, _)| val == &item.0 && t == &item.1)
                         {
                             add.push(item.clone());
                         }
@@ -1916,6 +1939,21 @@ fn collect_constant_slot_vars<'a>(
         }
     }
 
+    fn slot_span(ty: &Ty, structs: &[(String, Vec<(String, Ty)>)]) -> BigInt {
+        match ty {
+            Ty::Struct(sn) => structs
+                .iter()
+                .find(|(n, _)| n == sn)
+                .map(|(_, fs)| {
+                    let sum: BigInt = fs.iter().map(|(_, t)| slot_span(t, structs)).sum();
+                    if sum == BigInt::from(0) { BigInt::from(1) } else { sum }
+                })
+                .unwrap_or_else(|| BigInt::from(1)),
+            Ty::Arr(elem, Some(n)) => slot_span(elem, structs) * BigInt::from(*n),
+            _ => BigInt::from(1),
+        }
+    }
+
     // 4. Register synthetic StateVars and attach `spec_body` to pure ERC-7201 getters.
     for d in all_disc {
         let c = &mut contracts[d.ci];
@@ -1934,6 +1972,17 @@ fn collect_constant_slot_vars<'a>(
                         ),
                     ));
                 }
+                continue;
+            }
+            let end = &val + slot_span(&ty, structs);
+            if let Some((other_val, _)) = c.slot_vars.iter().find(|(ov, (_, oty, _))| {
+                let oend = *ov + slot_span(oty, structs);
+                val < oend && **ov < end
+            }) {
+                errors.push((
+                    sp,
+                    format!("storage slot 0x{val:x} overlaps fixed storage slot 0x{other_val:x}"),
+                ));
                 continue;
             }
             let sv_name = format!("__erc7201_{val:x}");

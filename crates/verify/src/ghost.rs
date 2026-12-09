@@ -196,7 +196,14 @@ impl<'p, 'a> Cx<'p, 'a> {
             sc.func = Some(format!("{}.{}", c.name, f.name));
             sc.locals = self.locals(f.item, &sc);
             let triggers = f.triggers.iter().flatten();
-            for s in f.requires.iter().chain(&f.ensures).chain(&f.succeeds).chain(triggers) {
+            for s in f
+                .requires
+                .iter()
+                .chain(&f.ensures)
+                .chain(&f.succeeds)
+                .chain(&f.modifies)
+                .chain(triggers)
+            {
                 self.spec(c, s, &sc, Mode::Spec);
             }
             if f.broadcast {

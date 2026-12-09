@@ -493,7 +493,8 @@ fn collect<'a>(sess: &Session, unit: &'a ast::SourceUnit<'a>, ops: u8, funcs: &m
                 });
             }
             let tags = custom_tags(&sub.docs);
-            let own_specs = tags.iter().any(|(t, ..)| t == "requires" || t == "ensures");
+            let own_specs =
+                tags.iter().any(|(t, ..)| t == "requires" || t == "ensures" || t == "modifies");
             let trusted = tags.iter().any(|(t, ..)| t == "trusted" || t == "external_body");
             let live = tags.iter().any(|(t, ..)| t == "succeeds_if" || t == "succeeds-if");
             let internal =
@@ -503,7 +504,7 @@ fn collect<'a>(sess: &Session, unit: &'a ast::SourceUnit<'a>, ops: u8, funcs: &m
                 span: f.header.name.map_or(f.header.span, |n| n.span),
                 internal: is_modifier || internal,
                 body_start: off(body.span.lo()) + 1,
-                has_spec: own_specs || asserts || (contract_invs && !is_modifier),
+                has_spec: own_specs || live || asserts || (contract_invs && !is_modifier),
                 inlinable: internal && !is_modifier && !(own_specs || live || trusted),
                 callees,
                 is_modifier,

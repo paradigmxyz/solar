@@ -759,9 +759,16 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             if f.requires.is_empty()
                 && f.ensures.is_empty()
                 && f.succeeds.is_empty()
+                && f.modifies.is_empty()
                 && invs.is_empty()
             {
                 continue;
+            }
+            if !f.modifies.is_empty() {
+                return Err((
+                    f.modifies[0].span,
+                    "@custom:modifies is not exported to Lean".into(),
+                ));
             }
             let mut params = vec![];
             for (i, v) in f.item.header.parameters.vars.iter().enumerate() {

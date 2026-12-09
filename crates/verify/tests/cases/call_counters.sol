@@ -223,3 +223,65 @@ contract LibraryCallCounters {
         return PullLib.peekQuiet(t);
     }
 }
+
+// Nested library calls (`C -> OuterLib -> PullLib`), inline library call counter syncing,
+// host-state shadowing of library locals, assembly staticcall, and quantified spec-side calls.
+library OuterLib {
+    function forwardPull(IPull t, uint256 x) internal returns (uint256) {
+        PullLib.pullSpec(t, x);
+        /// @custom:assert __calls[address(t)] == old(__calls[address(t)]) + 1
+        return x;
+    }
+
+    function inlinePullCheck(IPull t, uint256 v) internal {
+        t.pull(address(this), v);
+        /// @custom:assert __calls[address(t)] == old(__calls[address(t)]) + 1
+        return;
+    }
+
+    /// @custom:ensures true
+    function asmStatic(address t) internal view returns (bool ok) {
+        assembly {
+            ok := staticcall(gas(), t, 0, 0, 0, 0)
+        }
+    }
+}
+
+contract NestedLibAndStaticCounters {
+    uint256 public x;
+
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)]) + 1
+    /// @custom:ensures result == v
+    function ok_nested_lib_counts_and_param(IPull t, uint256 v) external returns (uint256) {
+        return OuterLib.forwardPull(t, v);
+    }
+
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)])
+    function bad_nested_lib_no_call(IPull t, uint256 v) external {
+        OuterLib.forwardPull(t, v);
+    }
+
+    /// @custom:ensures __calls[address(t)] == old(__calls[address(t)]) + 1
+    function ok_inline_lib_counter_sync(IPull t, uint256 v) external {
+        OuterLib.inlinePullCheck(t, v);
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_asm_staticcall_summary(address t) external view returns (bool) {
+        return OuterLib.asmStatic(t);
+    }
+
+    /// @custom:ensures true
+    function _nonViewPeek(IPull t) internal returns (uint256) {
+        x = 1;
+        return t.peek();
+    }
+
+    /// @custom:ensures forall address a :: __staticcalls[a] == old(__staticcalls[a])
+    function bad_nonview_summary_staticcall(IPull t) external returns (uint256) {
+        return _nonViewPeek(t);
+    }
+
+    /// @custom:ensures forall uint256 a :: a > 0 ==> IAnswer(t).f() >= 0
+    function ok_quant_spec_cond_call(address t) external view {}
+}

@@ -2686,6 +2686,9 @@ pub(super) fn asm_effects(
                 "tstore" => {
                     out.insert("__traw".into());
                 }
+                "staticcall" => {
+                    out.insert("__staticcalls".into());
+                }
                 // under a held reentrancy lock a call or creation reaches only the entry points
                 // still open, whose writes the caller adds (modset_under_lock)
                 "call" if lock => {}
@@ -2867,8 +2870,6 @@ pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
     out
 }
 
-/// Whether an assembly block may remove its contract's code or run other code in its place
-/// (`selfdestruct`, `delegatecall`, `callcode`).
 /// Whether an assembly block may write memory or make a Solidity name point elsewhere: a store or
 /// copy into memory, a call (whose output lands in memory), or an assignment to an outer name,
 /// which may move `n` or make another name alias it for the Solidity code after. A block that

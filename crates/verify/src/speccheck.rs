@@ -367,8 +367,10 @@ fn writable(
                 })
             };
             let nested = |c: &String| ast_contract(items, c).is_some_and(|c| declares(c.body));
-            if program.contract(&from.name).is_some_and(|from| from.lin.iter().any(nested)) {
-                return true;
+            if let Some(fc) = program.contract(&from.name)
+                && fc.lin.iter().any(nested)
+            {
+                return !host.lin.iter().any(|c| !fc.lin.contains(c) && nested(c));
             }
             if host.lin.iter().any(nested) {
                 return false;
@@ -393,7 +395,10 @@ fn deployable(c: &Contract<'_>) -> bool {
 }
 
 fn has_specs(f: &Func<'_>) -> bool {
-    !f.requires.is_empty() || !f.ensures.is_empty() || !f.succeeds.is_empty()
+    !f.requires.is_empty()
+        || !f.ensures.is_empty()
+        || !f.succeeds.is_empty()
+        || !f.modifies.is_empty()
 }
 
 /// The trusted contracts of `program` that have code in the file or in a file it imports.

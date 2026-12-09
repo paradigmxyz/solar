@@ -47,3 +47,71 @@ contract RefuteFrame {
         }
     }
 }
+
+// Refutation under quantified frames over nested mappings of structs and unchanged sibling fields.
+contract RefuteNestedStructFrame {
+    struct Bucket {
+        mapping(address => uint256) bal;
+        uint256 tot;
+    }
+
+    struct Entry {
+        uint256 count;
+        address tag;
+    }
+
+    mapping(uint256 => mapping(uint256 => Bucket)) buckets;
+    mapping(uint256 => Entry) entries;
+
+    /// @custom:ensures buckets[s][c].bal[o] == old(buckets[s][c].bal[o]) + a
+    /// @custom:ensures buckets[s][c].tot == old(buckets[s][c].tot) + a
+    /// @custom:ensures forall uint256 _s, uint256 _c, address _o :: (_s != s || _c != c || _o != o) ==> buckets[_s][_c].bal[_o] == old(buckets[_s][_c].bal[_o])
+    /// @custom:ensures forall uint256 _s, uint256 _c :: (_s != s || _c != c) ==> buckets[_s][_c].tot == old(buckets[_s][_c].tot)
+    function _add(uint256 s, uint256 c, address o, uint256 a) internal {
+        buckets[s][c].bal[o] += a;
+        buckets[s][c].tot += a;
+    }
+
+    // expect: counterexample
+    /// @custom:ensures false
+    function probe_nested(uint256 s, uint256 c, address o, uint256 a) public {
+        _add(s, c, o, a);
+    }
+
+    // expect: counterexample
+    /// @custom:ensures buckets[s][c].bal[o2] == old(buckets[s][c].bal[o2]) + 1
+    function wrong_nested(uint256 s, uint256 c, address o, address o2, uint256 a) public {
+        _add(s, c, o, a);
+    }
+
+    /// @custom:ensures buckets[s][c].bal[o] == old(buckets[s][c].bal[o]) + a
+    /// @custom:ensures buckets[s][c].tot == old(buckets[s][c].tot) + a
+    function ok_nested(uint256 s, uint256 c, address o, uint256 a) public {
+        _add(s, c, o, a);
+    }
+
+    /// @custom:ensures entries[id].count == old(entries[id].count) + 1
+    /// @custom:ensures forall uint256 _i :: _i != id ==> entries[_i].count == old(entries[_i].count)
+    /// @custom:ensures forall uint256 _i :: entries[_i].tag == old(entries[_i].tag)
+    function _bump(uint256 id) internal {
+        entries[id].count += 1;
+    }
+
+    // expect: counterexample
+    /// @custom:ensures false
+    function probe_sibling(uint256 id) public {
+        _bump(id);
+    }
+
+    // expect: counterexample
+    /// @custom:ensures entries[id].tag == msg.sender
+    function wrong_sibling(uint256 id) public {
+        _bump(id);
+    }
+
+    /// @custom:ensures entries[id].count == old(entries[id].count) + 1
+    /// @custom:ensures entries[id].tag == old(entries[id].tag)
+    function ok_sibling(uint256 id) public {
+        _bump(id);
+    }
+}

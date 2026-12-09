@@ -589,7 +589,21 @@ fn ghost() {
 
 #[test]
 fn liveness() {
-    check("tests/cases/liveness.sol")
+    check("tests/cases/liveness.sol");
+    let out = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/liveness.sol"]);
+    let st = statuses(&out.stdout);
+    // LiveValueCtor has a non-payable constructor claiming `succeeds-if true` (must fail),
+    // while LiveValuePayableCtor's payable constructor verifies.
+    let ctors = st.get("constructor").cloned().unwrap_or_default();
+    assert!(
+        ctors.iter().any(|s| s == "failed") && ctors.iter().any(|s| s == "verified"),
+        "expected both failed (non-payable) and verified (payable) constructors, got {ctors:?}"
+    );
+    assert!(
+        out.stderr.contains("LiveValueCtor.constructor"),
+        "expected LiveValueCtor.constructor failure in stderr:\n{}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -1366,6 +1380,11 @@ fn erc7201_advanced() {
 #[test]
 fn scoped_types() {
     check("tests/cases/scoped_types.sol")
+}
+
+#[test]
+fn modifies() {
+    check("tests/cases/modifies.sol")
 }
 
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
