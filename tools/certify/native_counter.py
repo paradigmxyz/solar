@@ -35,6 +35,65 @@ def command(argv, cwd, env, *, capture=False):
     ).stdout
 
 
+def pinned_checkout(lean_dir, pin, env):
+    """Authenticate the checkout as the pinned commit, without replacement objects,
+    grafts, or index flags that can hide edits from `git diff`."""
+    env = {
+        k: v for k, v in env.items() if not k.startswith("GIT_")
+    }
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+
+    def git(*argv):
+        return subprocess.run(
+            ["git", "-C", str(lean_dir), *argv],
+            env=env,
+            check=True,
+            timeout=1800,
+            stdout=subprocess.PIPE,
+        ).stdout
+
+    if git("rev-parse", "HEAD").decode().strip() != pin:
+        raise ValueError("solidity-lean HEAD differs from the certification pin")
+    if git("for-each-ref", "refs/replace/").strip():
+        raise ValueError("solidity-lean has Git replacement refs")
+    common = git("rev-parse", "--git-common-dir").decode().strip()
+    common = Path(common) if Path(common).is_absolute() else lean_dir / common
+    if (common / "info" / "grafts").exists():
+        raise ValueError("solidity-lean has a Git grafts file")
+    hidden = [
+        line[2:]
+        for line in git("ls-files", "-v").decode().splitlines()
+        if line[:1].islower() or line[:1] == "S"
+    ]
+    if hidden:
+        raise ValueError(
+            "solidity-lean has index-hidden edits: " + ", ".join(hidden[:5])
+        )
+    git("diff", "--quiet", "HEAD", "--")
+
+
+def copy_build_cache(cache, checkout, out, env):
+    """Seed a fresh checkout from `cache`, then drop the checker's cached artifacts so
+    Lake rebuilds them from the pinned source instead of importing an unauthenticated
+    cache."""
+    command(["cp", "-cR", str(cache / ".lake"), str(checkout / ".lake")], out, env)
+    for package in ("vendor/evmyul", "vendor/evm-interaction"):
+        build = cache / package / ".lake"
+        if build.is_dir():
+            command(
+                ["cp", "-cR", str(build), str(checkout / package / ".lake")], out, env
+            )
+    for stale in (
+        checkout / ".lake/build/lib/lean/Certify",
+        checkout / ".lake/build/lib/lean/Certify.olean",
+    ):
+        if stale.is_dir():
+            shutil.rmtree(stale)
+        elif stale.exists():
+            stale.unlink()
+
+
 def replay(args):
     if sys.platform != "darwin":
         raise ValueError("native Counter replay requires macOS Seatbelt")
@@ -42,18 +101,17 @@ def replay(args):
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("CERTIFY_", "DYLD_", "LEAN_"))
+        if not k.startswith(("CERTIFY_", "DYLD_", "LEAN_", "GIT_"))
     }
     env["LEAN_NUM_THREADS"] = "1"
     env["CERTIFY_LAKE_JOBS"] = "1"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    head = (HERE / "solidity-lean.rev").read_text().strip()
+    pinned_checkout(lean_dir, head, env)
 
     def git(*argv):
         return command(["git", *argv], lean_dir, env, capture=True)
 
-    head = git("rev-parse", "HEAD").decode().strip()
-    if head != (HERE / "solidity-lean.rev").read_text().strip():
-        raise ValueError("solidity-lean HEAD differs from the certification pin")
-    git("diff", "--quiet", "HEAD", "--")
     # Read the Solidity and audited theorem recipe from the pinned tree.
     source = git("show", "HEAD:Certified/counter/counter.sol")
     shape = json.loads(git("show", "HEAD:Certified/counter/shape.json"))

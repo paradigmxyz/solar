@@ -14,7 +14,14 @@ import loop_final
 import shape_blocks
 import shape_gen
 import spec_connect
-from native_counter import HERE, command, sha, sha_file
+from native_counter import (
+    HERE,
+    command,
+    copy_build_cache,
+    pinned_checkout,
+    sha,
+    sha_file,
+)
 from native_while_sum import NativeAudit
 
 HEARTBEATS = {"Events": 2_000_000, "Bank": 8_000_000}
@@ -297,13 +304,6 @@ def certify(args):
         raise ValueError("native runtime replay requires macOS Seatbelt")
     pin = (HERE / "solidity-lean.rev").read_text().strip()
     base = args.lean_dir
-    if generic.git(base, "rev-parse", "HEAD") != pin:
-        raise ValueError("solidity-lean HEAD differs from the certification pin")
-    generic.git(base, "diff", "--quiet", "HEAD", "--")
-    solc = spec_connect.pinned_solc(base, str(args.solc))
-    if isinstance(solc, str):
-        raise ValueError(solc)
-
     env = dict(
         os.environ,
         LEAN_NUM_THREADS="1",
@@ -311,17 +311,22 @@ def certify(args):
         SOLAR_VERIFY_Z3=str(args.z3),
         CONTEST_DISABLE_CACHE="1",
     )
+    pinned_checkout(base, pin, env)
+    solc = spec_connect.pinned_solc(base, str(args.solc))
+    if isinstance(solc, str):
+        raise ValueError(solc)
     out = args.out
     out.mkdir(parents=True)
     checkout = out / "solidity-lean"
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(checkout))
     generic.git(checkout, "checkout", "--quiet", "--detach", pin)
     cache = args.cache or base
-    command(["cp", "-cR", cache / ".lake", checkout / ".lake"], out, env)
-    for package in ("vendor/evmyul", "vendor/evm-interaction"):
-        build_cache = cache / package / ".lake"
-        if build_cache.is_dir():
-            command(["cp", "-cR", build_cache, checkout / package / ".lake"], out, env)
+    copy_build_cache(cache, checkout, out, env)
+    command(
+        ["lake", "-R", f"-KleanMemory={args.memory_mb}", "build", "+Certify.Audit:olean"],
+        checkout,
+        env,
+    )
     certified = checkout / "Certified"
     pinned = certified / slug
     root = certified / name
@@ -409,6 +414,8 @@ def certify(args):
         "runtime_bytes": len(plain) // 2,
         "runtime_sha256": runtime_sha,
         "manifest_sha256": sha_file(gen / "manifest.json"),
+        "cache": str(cache),
+        "cache_checker": "Certify rebuilt from the pinned source",
         "stages": manifest["stages"],
         "proof": proof,
         "replay": replay,
