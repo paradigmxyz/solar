@@ -7,6 +7,7 @@ mod creation;
 mod differential;
 mod differential_sweep;
 mod examples;
+mod invariant_deployment;
 mod known_contexts;
 mod library_pins;
 mod loops;

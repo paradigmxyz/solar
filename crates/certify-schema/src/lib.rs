@@ -53,6 +53,7 @@ pub mod creation;
 pub mod differential;
 pub mod interface;
 pub mod invariant;
+pub mod invariant_deployment;
 pub mod lean;
 pub mod library_pins;
 pub mod loops;
