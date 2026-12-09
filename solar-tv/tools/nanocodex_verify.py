@@ -342,7 +342,9 @@ def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
         != prior["files"]["before.evmir"]
     ):
         raise ValueError("candidate capture changed the archived before.evmir")
-    images = assemble(captured, compiler, min(timeout, remaining()))
+    # Assemble with the pinned base-revision compiler: the candidate only
+    # supplies the captured EVM IR, never the bytecode that is checked.
+    images = assemble(captured, old, min(timeout, remaining()))
     shutil.copyfile(bundle / "world.json", captured / "world.json")
     check_mint_fixture(captured / "world.json", prior["files"]["world.json"])
     verdict["artifacts"] = {
@@ -351,7 +353,7 @@ def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
     }
     verdict["stage"] = "archived-mint-replay"
     verdict["mint_boundary_replay_sha256"] = check_mint_replay(
-        captured, bundle, images, compiler, replay, timeout, remaining
+        captured, bundle, images, old, replay, timeout, remaining
     )
 
     verdict["stage"] = "lean-and-rust"
