@@ -254,6 +254,17 @@ is still admitted.
   directory and must still have them. The verdict is written
   last, by an atomic rename, as is `PREPARED`'s, only after the request, its source and every
   document it names pass the same check; a refused run leaves no verdict.
+- The kernel replay runs in its own step cgroup, `certify-replay-PID` in
+  `CERTIFY_CGROUP_PARENT`, capped at `CERTIFY_REPLAY_SHARDS * CERTIFY_REPLAY_MEMORY` MiB plus
+  1024 MiB for its coordinator and lake, without swap, and made as `admit.sh replay` makes it.
+  The replay is the first process of its own PID namespace and moves itself into the step once
+  the process that waits for it has forked off, so the driver and that process stay in the
+  driver's cgroup and the step holds only processes the replay can move. The replay then
+  delegates in the step (solidity-lean's `Certify/Audit/Cgroup.lean`): its processes into
+  `certify-replay-N-coordinator`, and each shard into `certify-replay-N-shard-K`, capped at
+  `CERTIFY_REPLAY_MEMORY` MiB without swap. However the replay ends, the step is killed and
+  removed with the cgroups made in it. A run without `CERTIFY_CGROUP_PARENT` refuses the
+  replay.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
   mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at

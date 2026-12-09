@@ -243,6 +243,9 @@ struct Plan {
     /// that the new mount namespace gives it back as the current directory, which is then mounted
     /// or copied from.
     held: Option<RawFd>,
+    /// An open `cgroup.procs` the command moves itself into once it is in the namespaces
+    /// ([sandboxed_into]).
+    cgroup: Option<RawFd>,
 }
 
 /// A path as a C string.
@@ -341,6 +344,7 @@ impl Plan {
             cwd: c_path(&cwd)?,
             pid_namespace: cfg.pid_namespace,
             held,
+            cgroup: None,
         })
     }
 }
@@ -582,6 +586,11 @@ fn enter(plan: &Plan) -> io::Result<()> {
     if plan.pid_namespace {
         fork_into_pid_namespace()?;
     }
+    // NOTE: after the fork, so that the process that waits for the command stays in the caller's
+    // cgroup and only the command and what it starts are in this one.
+    if let Some(fd) = plan.cgroup {
+        move_into(fd)?;
+    }
     for m in &plan.mounts {
         match m {
             Prepared::Bind { path, remount } => {
@@ -786,12 +795,35 @@ pub fn check_userns() -> Result<()> {
 /// the mounts before it executes. Everything the hook needs is prepared here, before the fork.
 /// Register a cgroup move ([`crate::resources::StepCgroup::attach`]) before this.
 pub fn sandboxed(cmd: &mut Command, cfg: &SandboxConfig) -> Result<()> {
-    let plan = Plan::new(cfg, cmd)?;
+    sandboxed_into(cmd, cfg, None)
+}
+
+/// [sandboxed], with the command moving itself into the cgroup whose `cgroup.procs` is open
+/// for writing at `cgroup`, when given, once it is in the namespaces: in its own PID namespace,
+/// the first process there moves after the fork, so the process that waits for it outside stays
+/// in the caller's cgroup, and the cgroup holds only processes of the namespace, which the
+/// command can move again (the kernel replay delegates in its own cgroup). The descriptor was
+/// opened by the caller, whose credentials the kernel checks the move against; it must stay open
+/// until the command starts.
+pub fn sandboxed_into(cmd: &mut Command, cfg: &SandboxConfig, cgroup: Option<RawFd>) -> Result<()> {
+    let mut plan = Plan::new(cfg, cmd)?;
+    plan.cgroup = cgroup;
     // SAFETY: the hook allocates nothing and makes only async-signal-safe calls.
     unsafe {
         cmd.pre_exec(move || enter(&plan));
     }
     Ok(())
+}
+
+/// Moves the calling process into the cgroup whose `cgroup.procs` is open at `fd`, by
+/// writing `0` there. Async-signal-safe.
+pub fn move_into(fd: RawFd) -> io::Result<()> {
+    // SAFETY: write from a valid one-byte buffer.
+    if unsafe { libc::write(fd, b"0".as_ptr().cast(), 1) } == 1 {
+        Ok(())
+    } else {
+        Err(last_error())
+    }
 }
 
 /// [`spawn`], with the process that runs `cmd`, once in the sandbox, opening the file at `path`
@@ -1447,6 +1479,37 @@ a link to a directory: ok
         // The command is the first process of its PID namespace, with its own /proc.
         let out = Command::new("readlink").arg("/proc/self").output_sandboxed(&cfg);
         assert_eq!(out.trim(), "1");
+    }
+
+    #[test]
+    fn the_command_moves_itself_after_the_fork() {
+        if !userns() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // A pipe stands in for the cgroup's procs file: the command writes 0 to it once, and the
+        // process that waits for it outside never does.
+        let (mut rx, tx) = std::io::pipe().unwrap();
+        let mut moves = vec![];
+        for pid_namespace in [true, false] {
+            let cfg = SandboxConfig {
+                mounts: vec![Mount::Bind {
+                    path: tmp.path().to_owned(),
+                    writable: false,
+                    hardened: false,
+                }],
+                pid_namespace,
+                cwd: None,
+            };
+            let mut cmd = Command::new("true");
+            check_userns().unwrap();
+            sandboxed_into(&mut cmd, &cfg, Some(tx.as_raw_fd())).unwrap();
+            assert!(cmd.status().unwrap().success());
+            let mut buf = [0u8; 8];
+            let n = std::io::Read::read(&mut rx, &mut buf).unwrap();
+            moves.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+        }
+        assert_eq!(moves, ["0", "0"]);
     }
 
     #[test]

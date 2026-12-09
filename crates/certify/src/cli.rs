@@ -1104,6 +1104,8 @@ pub fn run_prepare(
         step_prefix(&exe, &step)
     };
     let mut lean = run_lake(&args.lake, &lean_dir, &settings, log);
+    // The kernel replay's step cgroup is made there, as admit.sh replay makes it.
+    lean.cgroup_parent = cgroup_parent.clone();
     // The checker: the toolchain tools/certify/toolchain.sha256 records, and the package's certify
     // executable frozen outside its build directory before any module of the run builds.
     let receipts = env

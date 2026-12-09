@@ -46,6 +46,7 @@
 
 use crate::{
     Error, Result, negatives,
+    resources::{Roots, StepCgroup},
     run::{self, Published},
     sandbox::{self, RUN_MOUNT, RUN_OUTPUTS, SandboxConfig},
     step,
@@ -62,7 +63,7 @@ use std::{
     fmt,
     fs::{File, OpenOptions},
     os::{
-        fd::RawFd,
+        fd::{AsRawFd, RawFd},
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
     path::{Component, Path, PathBuf},
@@ -282,15 +283,31 @@ impl Invocation {
     /// Runs it to completion, its output appended to `log`; its exit status, or none when a
     /// signal ended it.
     pub fn run(&self, log: &Log) -> Result<Option<i32>> {
-        self.run_in(log, None)
+        self.run_in(log, None, None)
     }
 
-    /// [Self::run], in the sandbox `cfg` describes when there is one ([sandbox::sandboxed]).
-    pub fn run_in(&self, log: &Log, cfg: Option<&SandboxConfig>) -> Result<Option<i32>> {
+    /// [Self::run], in the sandbox `cfg` describes when there is one ([sandbox::sandboxed]), and
+    /// moved into the cgroup whose `cgroup.procs` is open at `cgroup` when given: once in the
+    /// sandbox's namespaces ([sandbox::sandboxed_into]), else before it executes.
+    pub fn run_in(
+        &self,
+        log: &Log,
+        cfg: Option<&SandboxConfig>,
+        cgroup: Option<RawFd>,
+    ) -> Result<Option<i32>> {
         let mut cmd = self.command(log)?;
-        if let Some(cfg) = cfg {
-            sandbox::check_userns()?;
-            sandbox::sandboxed(&mut cmd, cfg)?;
+        match (cfg, cgroup) {
+            (Some(cfg), cgroup) => {
+                sandbox::check_userns()?;
+                sandbox::sandboxed_into(&mut cmd, cfg, cgroup)?;
+            }
+            (None, Some(fd)) => {
+                // SAFETY: the hook only writes to a descriptor and allocates nothing.
+                unsafe {
+                    cmd.pre_exec(move || sandbox::move_into(fd));
+                }
+            }
+            (None, None) => {}
         }
         let status = cmd.status().map_err(|e| Error::io(format!("running {}", self.argv[0]), e))?;
         Ok(status.code())
@@ -329,6 +346,10 @@ pub struct LakeLean {
     pub check_final_report: Option<PathBuf>,
     /// The frozen checker every certify step runs; none refuses them.
     pub checker: Option<Checker>,
+    /// `CERTIFY_CGROUP_PARENT`: the delegated cgroup the kernel replay's step cgroup is made in
+    /// (`LakeLean::replay`). None runs the replay in the driver's own cgroup, which a run with
+    /// a directory ([Self::staging]) refuses.
+    pub cgroup_parent: Option<String>,
     /// The sysroot every build runs lake from, whose lean is the further sandbox; none refuses
     /// the builds.
     pub iso: Option<IsoLean>,
@@ -551,6 +572,7 @@ impl LakeLean {
             replay_receipt: None,
             check_final_report: None,
             checker: None,
+            cgroup_parent: None,
             iso: None,
             staging: None,
             requests: BTreeMap::new(),
@@ -955,6 +977,29 @@ impl LakeLean {
         Ok(Some(cfg.with_run_sealed(staging.fd(), files, &writable)))
     }
 
+    /// The kernel replay's step cgroup, as `admit.sh replay` makes it: `certify-replay-PID` in
+    /// [Self::cgroup_parent] ([Roots::create_step]), capped at [replay_cgroup_bytes] without swap.
+    /// The replay runs as the first process of its own PID namespace and moves itself there once
+    /// the process that waits for it forked off, which stays in the driver's cgroup
+    /// ([sandbox::sandboxed_into]); so the step holds only processes the replay can move, and it
+    /// delegates in it (solidity-lean's Certify/Audit/Cgroup.lean): every process into
+    /// `certify-replay-N-coordinator` and each shard into `certify-replay-N-shard-K`, capped
+    /// at `CERTIFY_REPLAY_MEMORY` MB. None without a parent, which a run with a directory
+    /// ([Self::staging]) refuses: there the replay's cgroup would be the driver's own, which also
+    /// holds the driver and the waiting process, neither of which the replay can move.
+    fn replay_cgroup(&self) -> Result<Option<StepCgroup>> {
+        let Some(parent) = &self.cgroup_parent else {
+            if self.staging.is_some() {
+                return Err(Error::refused(
+                    "the kernel replay runs only in a step cgroup of the delegated CERTIFY_CGROUP_PARENT, which is not set",
+                ));
+            }
+            return Ok(None);
+        };
+        let name = format!("certify-replay-{}", std::process::id());
+        Roots::system().create_step(parent, &name, replay_cgroup_bytes(&self.settings)).map(Some)
+    }
+
     fn replay_receipt_path(&self, request: &Path) -> PathBuf {
         self.replay_receipt.clone().unwrap_or_else(|| beside(request, "out/replay_receipt.json"))
     }
@@ -1028,6 +1073,7 @@ impl LakeLean {
     /// mounts writable ([Self::step_sandbox]) and reads the new one; the directory must still have
     /// its name once the step ends. The bytes read are kept ([Self::output]). Only the modules
     /// step (`modules`) may write the run's library.
+    #[allow(clippy::too_many_arguments)]
     fn answer<T: Body>(
         &mut self,
         request: &Path,
@@ -1036,6 +1082,7 @@ impl LakeLean {
         what: &str,
         fresh: bool,
         modules: bool,
+        cgroup: Option<RawFd>,
     ) -> Result<T> {
         // The output directories, held, and which of them holds out under what name.
         let rel = match &self.staging {
@@ -1065,7 +1112,7 @@ impl LakeLean {
             Some((outputs, i, file)) => outputs[*i].1.remove(file)?,
             None => remove_stale(out)?,
         }
-        let status = inv.run_in(&self.log, cfg.as_ref())?;
+        let status = inv.run_in(&self.log, cfg.as_ref(), cgroup)?;
         if let Some(staging) = &self.staging {
             staging.check_named()?;
         }
@@ -1110,7 +1157,7 @@ impl Lean for LakeLean {
         let out = Self::report_path(request)?;
         let inv = self.modules_invocation(&self.handed(request)?);
         self.current = Some(request.to_path_buf());
-        self.answer(request, &inv, &out, &certify_step("modules"), true, true)
+        self.answer(request, &inv, &out, &certify_step("modules"), true, true, None)
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
@@ -1155,7 +1202,18 @@ impl Lean for LakeLean {
         no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
         let inv = self.replay_invocation(&self.handed(request)?, &self.handed(&out)?);
-        self.answer(request, &inv, &out, &certify_step("replay"), false, false)
+        let cgroup = self.replay_cgroup()?;
+        let answered = match &cgroup {
+            Some(cg) => cg.open_procs().and_then(|procs| {
+                let fd = Some(procs.as_raw_fd());
+                self.answer(request, &inv, &out, &certify_step("replay"), false, false, fd)
+            }),
+            None => self.answer(request, &inv, &out, &certify_step("replay"), false, false, None),
+        };
+        let released = cgroup.map_or(Ok(()), StepCgroup::release);
+        let receipt = answered?;
+        released?;
+        Ok(receipt)
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
@@ -1171,8 +1229,23 @@ impl Lean for LakeLean {
         }
         let args = self.final_args(request)?;
         let inv = self.check_final_invocation(&handed, &args, &self.handed(&out)?);
-        self.answer(request, &inv, &out, &certify_step("check-final"), false, false)
+        self.answer(request, &inv, &out, &certify_step("check-final"), false, false, None)
     }
+}
+
+/// The room of the kernel replay's coordinator and its launcher (lake) in its step cgroup, beside
+/// its shards, in MiB, as `admit.sh replay` gives them.
+pub const REPLAY_COORDINATOR_MIB: u64 = 1024;
+
+/// The `memory.max` of the kernel replay's step cgroup (`LakeLean::replay`):
+/// `CERTIFY_REPLAY_SHARDS` x `CERTIFY_REPLAY_MEMORY` MiB, which the replay requires of its
+/// cgroup, plus [REPLAY_COORDINATOR_MIB].
+pub fn replay_cgroup_bytes(settings: &LakeSettings) -> u64 {
+    settings
+        .replay_shards
+        .saturating_mul(settings.replay_memory_mb)
+        .saturating_add(REPLAY_COORDINATOR_MIB)
+        .saturating_mul(1_048_576)
 }
 
 /// Where `rel`, a path below the run's directory, is among its [RUN_OUTPUTS]: the index of its
@@ -2963,6 +3036,32 @@ unbuilt: the final check's proof module entry_f4f02513.Negative.stage_opcode.Sha
 built: entry_f4f02513.Negative.stage_opcode.Shape
 changed: <tmp>/gen/Entry/stages.json is not the file the run wrote: its contents changed
 "#]]
+        );
+    }
+
+    #[test]
+    fn the_replay_gets_its_own_step_cgroup() {
+        let mib = |shards, mb| {
+            let settings =
+                LakeSettings { replay_shards: shards, replay_memory_mb: mb, ..Default::default() };
+            replay_cgroup_bytes(&settings) / 1_048_576
+        };
+        assert_eq!((mib(1, 3000), mib(2, 8000), mib(4, 32000)), (4024, 17024, 129024));
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let t = tempfile::tempdir_in(target).unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let mut lean = LakeLean::new(
+            "lake".into(),
+            root.clone(),
+            LakeSettings::default(),
+            root.join("lake.log"),
+        );
+        assert!(lean.replay_cgroup().unwrap().is_none());
+        lean.staging =
+            Some(Arc::new(util::private_run_dir(&root, Path::new("runs"), "r").unwrap()));
+        assert_eq!(
+            refusal(lean.replay_cgroup()),
+            "the kernel replay runs only in a step cgroup of the delegated CERTIFY_CGROUP_PARENT, which is not set"
         );
     }
 }

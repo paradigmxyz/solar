@@ -479,6 +479,17 @@ impl StepCgroup {
         }
     }
 
+    /// Its `cgroup.procs`, opened for writing (and closed on exec), for a process that moves
+    /// itself into the cgroup later ([crate::sandbox::sandboxed_into]): the kernel checks the move
+    /// against the credentials of the process that opened it.
+    pub fn open_procs(&self) -> Result<std::fs::File> {
+        let path = self.dir.join("cgroup.procs");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .map_err(|e| Error::io(format!("opening {}", path.display()), e))
+    }
+
     /// What `memory.peak` reads, or `None` when the kernel does not have it.
     pub fn memory_peak(&self) -> Option<u64> {
         read_value(&self.dir.join("memory.peak"))?.trim().parse().ok()
