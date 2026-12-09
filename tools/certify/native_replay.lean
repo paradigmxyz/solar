@@ -121,8 +121,26 @@ private def replayERC20Mock (hex : String) (symbolic : Bool) (source : Bool := f
     unless used.contains runtimeBytes && used.contains `SolarTV.ERC20MockPaths.agrees &&
         used.contains `SolarTV.ERC20MockPaths.target do
       return ← refuse "native-replay" "the statement does not bind the ERC20Mock executions"
+  -- The same axiom and module-axiom gates the generic final check runs, which this
+  -- path must not skip just because its statement and final modules have other names.
+  let fenv ← importEnv #[finalMod]
+  let (axs, _) ← (Lean.collectAxioms theoremName : CoreM (Array Name)).toIO
+    { fileName := "native-replay", fileMap := default } { env := fenv }
+  let axList := JVal.strs (axs.toList.map toString)
+  let bad := axs.toList.filter (fun a => !allowedAxioms.contains a)
+  unless bad.isEmpty do
+    return ← refuse "native-replay"
+      s!"{theoremName} depends on axioms beyond propext, Classical.choice and Quot.sound: {bad}"
+  let (mods, decls, offenders) := guardModules fenv (·.getRoot == lib.getRoot) false
+  unless offenders.isEmpty do
+    return ← refuse "native-replay"
+      s!"module axioms: {offenders.size} declaration(s) of {lib} are not kernel-checked"
+  let guard := JVal.obj #[("root", .str lib.toString), ("modules", .ofNat mods),
+    ("declarations", .ofNat decls), ("offenders", .arr (offenders.map (·.toJson)))]
   replayNative finalMod theoremName stmt #[
-    ("fresh", .str s!"FRESH {bytes} = the {expected.length} bytes this run emitted")]
+    ("fresh", .str s!"FRESH {bytes} = the {expected.length} bytes this run emitted"),
+    ("axioms", axList),
+    ("module_axioms", guard)]
 
 /-- Audit the freshly bound statement and replay its closure in one native worker. The witness
 route replays a separate, exactly named theorem that is outside the final's closure. -/

@@ -16,7 +16,14 @@ import gen_ctxgas
 import generic
 import loop_cuts
 import spec_connect
-from native_counter import HERE, command, sha, sha_file
+from native_counter import (
+    HERE,
+    command,
+    copy_build_cache,
+    pinned_checkout,
+    sha,
+    sha_file,
+)
 from native_while_sum import NativeAudit
 
 NAME = "erc20_mock_paths"
@@ -63,18 +70,18 @@ def extract(project):
 def setup(args, env, name):
     base = args.lean_dir
     pin = (HERE / "solidity-lean.rev").read_text().strip()
-    if generic.git(base, "rev-parse", "HEAD") != pin:
-        raise ValueError("solidity-lean HEAD differs from the certification pin")
-    generic.git(base, "diff", "--quiet", "HEAD", "--")
+    pinned_checkout(base, pin, env)
     args.out.mkdir(parents=True)
     checkout = args.out / "solidity-lean"
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(checkout))
     generic.git(checkout, "checkout", "--quiet", "--detach", pin)
     cache = args.cache or base
-    for folder in (".", "vendor/evmyul", "vendor/evm-interaction"):
-        build = cache / folder / ".lake"
-        if build.is_dir():
-            command(["cp", "-cR", build, checkout / folder / ".lake"], args.out, env)
+    copy_build_cache(cache, checkout, args.out, env)
+    command(
+        ["lake", "-R", f"-KleanMemory={args.memory_mb}", "build", "+Certify.Audit:olean"],
+        checkout,
+        env,
+    )
     root = checkout / "Certified" / name
     root.mkdir()
     generic.declare_lean_lib(
@@ -87,11 +94,40 @@ def setup(args, env, name):
     return checkout, root, pin
 
 
+def solc_runtime(solc, unit, cwd, env):
+    """The deployed runtime solc emits for `unit` under the pin's Cancun settings."""
+    output = command(
+        [
+            solc,
+            "--combined-json",
+            "bin-runtime",
+            "--metadata-hash",
+            "none",
+            "--evm-version",
+            "osaka",
+            unit,
+        ],
+        cwd,
+        env,
+        capture=True,
+    )
+    contracts = json.loads(output)["contracts"]
+    key = next(key for key in contracts if key.endswith(":" + CONTRACT))
+    return contracts[key]["bin-runtime"]
+
+
 def cross_check(args, checkout, solc_sha, env):
     project = args.out / "openzeppelin"
     files = extract(project)
     flat = args.out / "ERC20Mock.flattened.sol"
     flat.write_bytes(command(["forge", "flatten", UNIT], project, env, capture=True))
+    # The provenance checks cover the pinned project, but the proofs read forge's
+    # flattened output. Compile both with the pinned solc and require the same runtime,
+    # so a mis-flattened or substituted artifact cannot certify other source.
+    project_runtime = solc_runtime(args.solc, UNIT, project, env)
+    flat_runtime = solc_runtime(args.solc, flat.name, args.out, env)
+    if project_runtime != flat_runtime:
+        raise ValueError("forge flatten output is not the pinned ERC20Mock project")
     export = []
     mode = "--erc20-mock-paths"
     if args.symbolic_backend or args.symbolic_source:
@@ -652,6 +688,7 @@ def certify(args):
         "archive_sha256": PIN,
         "source_files": files,
         "solidcore_source_sha256": sha_file(flat),
+        "flattened_source_matches_project": True,
         "solidity_lean": pin,
         "solar_sha256": sha_file(args.solar),
         "solc_sha256": solc[2],
