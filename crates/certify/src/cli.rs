@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, guard,
+    Error, Result, diff, guard,
     lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -205,7 +205,7 @@ pub struct RunArgs {
     /// The tier to ask for.
     #[arg(long, value_enum, default_value = "certified")]
     pub tier: TierArg,
-    /// Stops after the request: prints the PREPARED line, runs no proof.
+    /// Stops after preparing the request and any requested differential check.
     #[arg(long)]
     pub prepare_only: bool,
     /// Skips the negative controls, a caveat that keeps the run below CERTIFIED.
@@ -214,6 +214,15 @@ pub struct RunArgs {
     /// The lake program.
     #[arg(long, default_value = "lake")]
     pub lake: PathBuf,
+    /// Run the source-model cross-check on the requested runtime before proof replay.
+    #[arg(long, requires = "diff_solc", value_name = "BIN")]
+    pub diff_tool: Option<PathBuf>,
+    /// Path to solc for the cross-check.
+    #[arg(long, requires = "diff_tool", value_name = "BIN")]
+    pub diff_solc: Option<PathBuf>,
+    /// SHA-256 of a local solc build for development checks in --prepare-only mode.
+    #[arg(long, requires_all = ["prepare_only", "diff_solc"], value_name = "HEX")]
+    pub diff_solc_sha256: Option<solar_certify_schema::Sha256>,
     /// solar's options; default: the run's options file, else -Ogas --evm-version osaka.
     #[arg(last = true, allow_hyphen_values = true)]
     pub options: Vec<String>,
@@ -313,7 +322,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
 }
 
 /// Step 2: the solar binary (`SOLAR`, else this checkout's `target/debug/solar`, built unless
-/// `CERTIFY_SKIP_BUILD`), an ELF executable whose commit's compiler sources are this checkout's
+/// `CERTIFY_SKIP_BUILD`), a native executable whose commit's compiler sources are this checkout's
 /// committed ones unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`. Returns the binary, its commit and the
 /// caveats.
 pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<String>)> {
@@ -384,7 +393,7 @@ pub fn is_run_output(path: &str) -> bool {
         ]
         .iter()
         .any(|f| file == f.as_str())
-        || ["pins.json", "check_final.json"].contains(&file)
+        || ["pins.json", "check_final.json", diff::RECEIPT].contains(&file)
         || [layout.facts_dir.as_str(), "admission"]
             .iter()
             .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
@@ -429,6 +438,46 @@ pub fn provenance_caveats(
         env.get("CERTIFY_SOLAR_SHA256"),
     ));
     Ok(caveats)
+}
+
+/// Run the optional differential cross-check. The tool elaborates Lean derived from
+/// the run's source, so a full run calls this only after its checker is frozen and a
+/// clean build has removed any untrusted artifacts.
+#[allow(clippy::too_many_arguments)]
+fn run_diff(
+    dir: &Path,
+    args: &RunArgs,
+    source: &Path,
+    source_bytes: &[u8],
+    lean_dir: &Path,
+    solar_path: &Path,
+    solc_sha256: solar_certify_schema::Sha256,
+    options: &[String],
+    export: &run::Export,
+    memory_mb: Option<u64>,
+    out: &mut dyn std::io::Write,
+) -> Result<bool> {
+    let (Some(tool), Some(solc)) = (&args.diff_tool, &args.diff_solc) else {
+        return Ok(false);
+    };
+    let compared = diff::run(
+        dir,
+        &diff::Check {
+            tool,
+            source,
+            source_sha256: util::sha256(source_bytes),
+            lean_dir,
+            lake: &args.lake,
+            lean_memory_mb: memory_mb,
+            solar: solar_path,
+            solc,
+            solc_sha256,
+            options,
+            export,
+        },
+    )?;
+    let _ = writeln!(out, "DIFF-AGREE {}: {compared} calls", export.contract);
+    Ok(true)
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
@@ -546,7 +595,8 @@ pub fn run_prepare(
     // The pins travel with the request, so Lean checks the same inputs the driver did.
     let pins_path = root.join(pins::PINS_PATH);
     let pins_text = util::read_to_string(&pins_path)?;
-    pins::check_agrees(&pins::read_pins(&pins_path)?, root)?;
+    let pins = pins::read_pins(&pins_path)?;
+    pins::check_agrees(&pins, root)?;
     util::write(&dir.join("pins.json"), &pins_text)?;
     let pins_sha = util::sha256(pins_text.as_bytes());
     let request = run::request(
@@ -565,6 +615,18 @@ pub fn run_prepare(
     );
     let (request_path, _) = run::write_request(&dir, &layout, &request)?;
     let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
+    let settings = if args.prepare_only {
+        None
+    } else {
+        if !cfg!(target_os = "linux") {
+            return Err(crate::linux_required());
+        }
+        let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+        crate::resources::Roots::system()
+            .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())?;
+        Some(settings)
+    };
+    let solc_sha256 = args.diff_solc_sha256.unwrap_or(pins.solc.sha256);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
         name: name.clone(),
@@ -572,23 +634,29 @@ pub fn run_prepare(
         record,
         ..Default::default()
     };
-    if args.prepare_only {
+    let Some(settings) = settings else {
+        run_diff(
+            &dir,
+            args,
+            &source,
+            &source_bytes,
+            &lean_dir,
+            &solar_path,
+            solc_sha256,
+            &options,
+            &export,
+            None,
+            out,
+        )?;
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
-    }
+    };
 
     let _ = writeln!(out, "== 4. Lean");
     caveats.extend(argument_caveats(args));
-    let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
-    // NOTE: no lake process starts before its builds are admitted: CERTIFY_LAKE_JOBS Lean processes
-    // of LEAN_MEMORY MB must fit the run's own capped cgroup without swap, one job included
-    // (admit.sh JOBS MB). The refusals before Lean and --prepare-only start none, so they run
-    // outside such a cgroup.
-    crate::resources::Roots::system()
-        .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())?;
     let penv = pins::Env::new(env.0.clone());
     if penv.is_one("CERTIFY_CLEAN_BUILD") {
         guard::clean_build(&lean_dir)?;
@@ -634,6 +702,19 @@ pub fn run_prepare(
         crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
+    let diff_ran = run_diff(
+        &dir,
+        args,
+        &source,
+        &source_bytes,
+        &lean_dir,
+        &solar_path,
+        solc_sha256,
+        &options,
+        &export,
+        Some(settings.memory_mb),
+        out,
+    )?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
@@ -698,6 +779,9 @@ pub fn run_prepare(
     let record = run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     let mut receipts = vec![layout.request.clone()];
+    if diff_ran {
+        receipts.push(diff::RECEIPT.to_string());
+    }
     if dir.join(&layout.replay).is_file() {
         receipts.push(layout.replay.clone());
     }

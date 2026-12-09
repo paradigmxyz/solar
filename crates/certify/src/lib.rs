@@ -13,7 +13,7 @@
 #![allow(clippy::disallowed_methods)]
 
 #[cfg(test)]
-use {snapbox as _, tempfile as _};
+use snapbox as _;
 
 pub mod cli;
 pub mod error;
@@ -32,4 +32,13 @@ pub mod step;
 pub mod util;
 pub mod verdict;
 
+mod diff;
+
 pub use error::{Error, Result};
+
+/// Preparation is portable. Proof admission and replay still use the Linux worker.
+fn linux_required() -> Error {
+    Error::refused(
+        "full certification requires a Linux worker with the certification sandbox and cgroups; use --prepare-only for native preparation",
+    )
+}

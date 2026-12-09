@@ -849,14 +849,49 @@ def pinned_solc(cwd, given=None):
     import os
 
     gen = pathlib.Path(cwd) / "scripts/refinement/gen.sh"
-    if not gen.is_file():
+    # Read the recipe from HEAD, never the mutable working tree: after the checkout's
+    # HEAD check a writer can edit gen.sh and choose a different expected digest.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_GRAFT_FILE",
+    ):
+        env.pop(key, None)
+    try:
+        committed = subprocess.run(
+            ["git", "-C", str(cwd), "show", "HEAD:scripts/refinement/gen.sh"],
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        committed = None
+    if committed is not None and committed.returncode == 0:
+        text = committed.stdout.decode()
+    elif gen.is_file():
+        text = gen.read_text()
+    else:
         return f"{gen} is missing, so the pinned solc is not known"
-    text = gen.read_text()
     ver = re.search(r"^solc_version=(\S+)$", text, re.MULTILINE)
     sha = re.search(r"^solc_sha256=([0-9a-f]{64})$", text, re.MULTILINE)
     if not ver or not sha:
         return f"cannot read the pinned solc from {gen}"
     ver = ver.group(1)
+    # The upstream universal macOS release of the same compiler version.
+    expected = sha.group(1)
+    if (
+        sys.platform == "darwin"
+        and ver == "0.8.35"
+        and expected
+        == "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4"
+    ):
+        expected = "6e432580d973cae74c869ef4f737529e73fec5b200dce3c08d5e76c4a6b19159"
     cands = (
         [given, os.environ.get("SOLC")]
         if given or os.environ.get("SOLC")
@@ -868,7 +903,7 @@ def pinned_solc(cwd, given=None):
     for c in cands:
         if c and pathlib.Path(c).is_file():
             got = hashlib.sha256(pathlib.Path(c).read_bytes()).hexdigest()
-            if got != sha.group(1):
+            if got != expected:
                 return f"{c} is not the pinned solc {ver} (SHA-256 {got})"
             return (str(c), ver, got)
     return f"no solc {ver} (set SOLC)"
@@ -1603,13 +1638,22 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
     ]
 
 
-def succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle):
+def succeeds_block(
+    fid, n, hyp, proof, lits, nests, meets, mod, bundle, bank_proof=False
+):
     """A function with succeeds-if conditions: the spec without them (the same tactic, with the
     conditions removed by FnSpec.noSucc), the conditions apart (TreeSucceeds), and both put
     together (Verify/Spec/TreeSucceeds.lean)."""
-    ds = f"{fid}_tree, {fid}_spec, {mod}.spec, {bundle}, {mod}.ctx"
+    spec_simp = (
+        f"{fid}_spec_at" if bank_proof and fid == "depositFor" else f"{fid}_spec"
+    )
+    ds = f"{fid}_tree, {spec_simp}, {mod}.spec, {bundle}, {mod}.ctx"
+    get_spec = ", List.getD_cons_zero, List.getD_cons_succ" if bank_proof else ""
+    ds += get_spec
     use = " hsep" if hyp else ""
-    if nests:
+    if bank_proof and fid == "balanceOf":
+        sproof = tree_succeeds_tolerant(ds)
+    elif nests:
         sproof = f"  have hsep' := NestedSlotsSeparated.map hsep\n  tree_succeeds_map [{ds}] hsep'"
     elif lits:
         sproof = f"  tree_succeeds_map [{ds}] hsep"
@@ -1619,9 +1663,11 @@ def succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle):
         # tree_meets_map', which tolerates simplification steps that change nothing (a spec
         # with no invariants); with no mapping, from the separation of no slots.
         sep = "hsep" if lits else "SolidCore.Spec.mapSlotsSeparated_nil"
-        ds0 = f"{fid}_tree, {fid}_spec, SolidCore.Spec.FnSpec.noSucc, {mod}.spec, {bundle}, {mod}.ctx"
+        ds0 = f"{fid}_tree, {spec_simp}, SolidCore.Spec.FnSpec.noSucc, {mod}.spec, {bundle}, {mod}.ctx{get_spec}"
         proof0 = f"  tree_meets_map' [{ds0}] {sep}"
-        if not lits:
+        if bank_proof:
+            proof0 = f"  bank_meets_word {n} [{ds0}] {sep}"
+        elif not lits:
             # With no mapping slots, the tactics of a function without succeeds-if conditions:
             # tree_meets_fixed, then its packed variant. tree_meets_map' has no slots to map here,
             # leaves a tree with no branch nothing to split, and on some trees with branches (a bool
@@ -1827,6 +1873,11 @@ def main():
         "(TreeMeetsFixed), and take that of the ghost step as a premise of _holds",
     )
     ap.add_argument(
+        "--bank-proof",
+        action="store_true",
+        help="use the pinned Bank proof tactics for word returns and mapping slots",
+    )
+    ap.add_argument(
         "--only",
         default="",
         help="comma-separated spec function names (such as Token.transfer) to connect; default all",
@@ -1909,6 +1960,10 @@ def main():
         help="write only the trees, their erasure checks and the specs (no _meets, no _holds)",
     )
     args = ap.parse_args()
+    if args.bank_proof and (
+        not args.ghost_fixed or args.bundle.rsplit(".", 1)[-1] != "Bank"
+    ):
+        ap.error("--bank-proof requires the Bank bundle and --ghost-fixed")
     only = {x for x in args.only.split(",") if x}
     if not args.ctor_args:
         # generic.py's lowering for a constructor with word parameters defines ctorWidths and
@@ -2311,6 +2366,7 @@ def main():
                 if source_def is not None
                 else []
             ),
+            *(["set_option Elab.async false", ""] if args.bank_proof else []),
             f"namespace {args.module_name}",
             "",
             "open SolidCore.Spec SolidCore.Refinement SolidCore.Refinement.Generic",
@@ -2513,6 +2569,13 @@ def main():
                 f"def {fid}_spec : FnSpec := spec.spec.specs[{i}]'(by decide)",
                 "",
             ]
+            if args.bank_proof and fid == "depositFor":
+                # Preserve the indexed spec for composition. Simplify with a checked
+                # non-dependent projection so the storage proof can reduce its fields.
+                out += [
+                    f"theorem {fid}_spec_at : {fid}_spec = spec.spec.specs.getD {i} default := rfl",
+                    "",
+                ]
             if fid in attempt:
                 for c in attempt[fid]:
                     out += refutation_block(fid, n, nsi, c, mod, bundle_ref)
@@ -2542,7 +2605,18 @@ def main():
                     ]
                 continue
             out += (
-                succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle_ref)
+                succeeds_block(
+                    fid,
+                    n,
+                    hyp,
+                    proof,
+                    lits,
+                    nests,
+                    meets,
+                    mod,
+                    bundle_ref,
+                    args.bank_proof,
+                )
                 if nsi
                 else [
                     f"/-- `{name}`'s spec holds of its erased tree. -/",
