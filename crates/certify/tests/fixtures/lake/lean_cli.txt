@@ -1,0 +1,32 @@
+# The lines of solidity-lean's command line that the driver's argv must parse under, verbatim
+# from the pin (tools/certify/solidity-lean.rev, 898c36d28be45fdc4b3e009f904af6f8a4d0cf1c).
+# Each block is "== FILE SHA256", SHA256 the file's at the pin, then its lines in file order.
+== Certify/Cli.lean fbbc02ca355651f1170d1e286b787af4b8aef7d9c431c1dcf1ed9da274eb40c0
+  { name := "modules", usage := "REQUEST", run := Certify.Modules.main },
+  { name := "replay", usage := Certify.Audit.Replay.replayUsage,
+  { name := "check-final", usage := Certify.Audit.CheckFinal.usageText,
+== Certify/Modules.lean 6463c0b764547bc3fc1a4cc1efafb4183488b6acf1e3d291fe7db9e549cd87a0
+  let [reqPath] := args
+== Certify/Audit/Common.lean a06783b5cfabd55f3ec42e0f45fe6667606e0fb6fee3ba36bca39d6f66952a0b
+      if a.startsWith "-" then
+        | none => .error s!"unknown option {a}"
+          if acc.contains a then .error s!"{a} is given twice"
+            if vals.length < k then .error s!"{a} takes {k} value(s), got {vals.length}"
+            else match vals.find? (·.startsWith "--") with
+      else go rest acc (pos.push a)
+== Certify/Audit/Replay.lean 64921d5a2683fd35dc81eefec8cd49f7a09bbf5690f98ce192ab504820a48ec6
+  "REQUEST --memory MB [--shards N] | MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR --memory MB [--shards N] [--document FILE]"
+  [("--receipt", 1), ("--document", 1), ("--toolchain", 1), ("--shards", 1), ("--memory", 1),
+   ("--tamper", 2), ("--omit", 1)]
+  let (o, pos) ← match parseArgs replaySpec args with
+    | #[req] =>
+  let #[modS, thmS, stmtS, pre] := pos | usage cmd replayUsage
+    | some s => match positive? s with
+  let some mbS := optVal o "--memory" | usage cmd "--memory MB (each shard's memory cap) is required"
+  let some mb := positive? mbS | usage cmd s!"--memory {mbS} is not a positive number"
+== Certify/Audit/CheckFinal.lean 0bdaf870000ed2bcbb360fab228c9bed33d896edbda54f99710e3771191fb2a3
+  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST"
+  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0)] args with
+    | none, r :: rest => if r.endsWith ".json" then (some r, rest) else (none, r :: rest)
+    | none, [n, p] | some n, [p] => pure (n, p, none)
+    | none, [n, p, h] | some n, [p, h] => pure (n, p, some h)

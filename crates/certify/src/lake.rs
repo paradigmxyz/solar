@@ -12,8 +12,14 @@
 //!   ([library_imports]), each listed with its source's SHA-256 at the pin
 //!   ([crate::guard::RunImports]), before them and through the step wrapper as they are;
 //! - `lake build MODULE`, once per module of that list, one module at a time;
-//! - `lake env CERTIFY replay REQUEST --toolchain DIR`: writes a `replay_receipt`;
-//! - `lake env CERTIFY check-final REQUEST`: writes the final check's `lean_report`.
+//! - `lake env CERTIFY replay REQUEST --memory MB --shards N --toolchain DIR --document OUT`:
+//!   writes a `replay_receipt`;
+//! - `lake env CERTIFY check-final REQUEST PROOF_MODULE HEX --report OUT`: writes the final check's
+//!   `lean_report` ([FinalArgs]).
+//!
+//! Each argv is one the pinned checkout's command line parses (`Certify/Cli.lean`,
+//! `Certify/Modules.lean`, `Certify/Audit/Replay.lean`, `Certify/Audit/CheckFinal.lean`);
+//! the tests check them against the copy of those lines in `tests/fixtures/lake/lean_cli.txt`.
 //!
 //! The certify executable is never the one in the package's build directory, which a proof's
 //! build can write: [`LakeLean::freeze_checker`] builds it from the pinned checkout before any
@@ -46,9 +52,10 @@ use crate::{
     util::{self, HeldDir},
 };
 use solar_certify_schema::{
-    Body, Sha256,
+    Body, Kind, Sha256,
     lean::{LeanReport, ReplayReceipt, TheoremStatus},
-    request::CertifyRequest,
+    manifest::StageManifest,
+    request::{CertifyRequest, Tier},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -348,6 +355,9 @@ pub struct LakeLean {
     /// The run's own directory and its steps' state while a negative control's steps run in
     /// the mutant's directory ([Self::enter_control]), put back by [Self::leave_controls].
     saved_run: Option<SavedRun>,
+    /// The modules built since the last modules step, in order: the final check's proof module
+    /// must be one of them ([Self::final_args]).
+    built: Vec<String>,
 }
 
 /// The run's [RUN_OUTPUTS], in that order, each opened once below the run's directory without
@@ -362,6 +372,7 @@ struct SavedRun {
     check_final_report: Option<PathBuf>,
     current: Option<PathBuf>,
     held_outputs: Option<(PathBuf, HeldOutputs)>,
+    built: Vec<String>,
 }
 
 /// The directory of the Lean project under which the modules step writes each run's library,
@@ -547,6 +558,7 @@ impl LakeLean {
             outputs: BTreeMap::new(),
             held_outputs: None,
             saved_run: None,
+            built: Vec::new(),
         }
     }
 
@@ -661,11 +673,13 @@ impl LakeLean {
                 check_final_report: self.check_final_report.take(),
                 current: self.current.take(),
                 held_outputs: self.held_outputs.take(),
+                built: std::mem::take(&mut self.built),
             });
         }
         self.staging = Some(Arc::new(mutant));
         self.current = None;
         self.held_outputs = None;
+        self.built.clear();
         self.requests.insert(path.clone(), digest);
         Ok(path)
     }
@@ -679,6 +693,7 @@ impl LakeLean {
         self.check_final_report = saved.check_final_report;
         self.current = saved.current;
         self.held_outputs = saved.held_outputs;
+        self.built = saved.built;
     }
 
     /// Builds the package's certify executable (`lake build certify`, through `CERTIFY_WRAP`,
@@ -835,26 +850,38 @@ impl LakeLean {
         (words, fds)
     }
 
-    /// `lake env CERTIFY replay REQUEST --toolchain DIR --document OUT`, never through
-    /// `CERTIFY_WRAP`, with the replay's cap and shard count: DIR is the frozen checker's
-    /// toolchain, whose `bin/lean` the replay checks its kernel against, and OUT where it writes
-    /// its receipt.
+    /// `lake env CERTIFY replay REQUEST --memory MB --shards N --toolchain DIR --document OUT`,
+    /// never through `CERTIFY_WRAP`: MB is each shard's cap (`CERTIFY_REPLAY_MEMORY`), N the
+    /// shard count (`CERTIFY_REPLAY_SHARDS`), DIR the frozen checker's toolchain, whose
+    /// `bin/lean` the replay checks its kernel against, and OUT where it writes its receipt. The
+    /// replay reads its settings only from its arguments.
     pub fn replay_invocation(&self, request: &Path, out: &Path) -> Invocation {
         let s = &self.settings;
-        let mut env = s.env();
-        env.push(("CERTIFY_REPLAY_MEMORY".into(), s.replay_memory_mb.to_string()));
-        env.push(("CERTIFY_REPLAY_SHARDS".into(), s.replay_shards.to_string()));
         let mut argv = self.certify(false, "replay", request);
+        argv.extend([
+            "--memory".into(),
+            s.replay_memory_mb.to_string(),
+            "--shards".into(),
+            s.replay_shards.to_string(),
+        ]);
         if let Some(c) = &self.checker {
             argv.extend(["--toolchain".into(), c.toolchain.display().to_string()]);
         }
         argv.extend(["--document".into(), out.display().to_string()]);
-        Invocation { argv, env, dir: self.project.clone(), keep_fds: Vec::new() }
+        Invocation { argv, env: s.env(), dir: self.project.clone(), keep_fds: Vec::new() }
     }
 
-    /// `lake env CERTIFY check-final REQUEST --report OUT`, never through `CERTIFY_WRAP`.
-    pub fn check_final_invocation(&self, request: &Path, out: &Path) -> Invocation {
+    /// `lake env CERTIFY check-final REQUEST PROOF_MODULE HEX --report OUT`, never through
+    /// `CERTIFY_WRAP` ([FinalArgs]). REQUEST must end in `.json`, which is how the checker tells
+    /// it from a run's name.
+    pub fn check_final_invocation(
+        &self,
+        request: &Path,
+        args: &FinalArgs,
+        out: &Path,
+    ) -> Invocation {
         let mut argv = self.certify(false, "check-final", request);
+        argv.extend([args.proof_module.clone(), args.hex.clone()]);
         argv.extend(["--report".into(), out.display().to_string()]);
         Invocation {
             argv,
@@ -934,6 +961,63 @@ impl LakeLean {
 
     fn check_final_path(&self, request: &Path) -> PathBuf {
         self.check_final_report.clone().unwrap_or_else(|| beside(request, "out/check_final.json"))
+    }
+
+    /// The bytes of `path`, read through [Self::staging]'s handle without following a link when
+    /// there is one, else as it is; refused unless their SHA-256 is `digest`, when given.
+    fn read_checked(&self, path: &Path, digest: Option<&Sha256>) -> Result<Vec<u8>> {
+        let bytes = match &self.staging {
+            Some(staging) => staging.read(&staging.below(path)?)?,
+            None => util::read(path)?,
+        };
+        if let Some(digest) = digest
+            && util::sha256(&bytes) != *digest
+        {
+            return Err(Error::refused(format!(
+                "{} is not the file the run wrote: its contents changed",
+                path.display()
+            )));
+        }
+        Ok(bytes)
+    }
+
+    /// What the final check of `request` is told besides it ([final_args]): the request read
+    /// through the run's handle and checked against the digest the run took, and its one stage
+    /// manifest checked against the digest the request records. Refused unless the proof module
+    /// is one the run built since its modules step.
+    fn final_args(&self, request: &Path) -> Result<FinalArgs> {
+        let digest = match &self.staging {
+            Some(_) => Some(self.requests.get(request).ok_or_else(|| {
+                Error::refused(format!("{} is not a request the run wrote", request.display()))
+            })?),
+            None => None,
+        };
+        let text = |bytes: Vec<u8>, path: &Path| {
+            String::from_utf8(bytes)
+                .map_err(|_| Error::refused(format!("{}: not UTF-8", path.display())))
+        };
+        let req = CertifyRequest::read(&text(self.read_checked(request, digest)?, request)?)
+            .map_err(|e| Error::refused(format!("{}: {e}", request.display())))?;
+        let docs: Vec<_> = req.documents.iter().filter(|d| d.kind == Kind::StageManifest).collect();
+        let [doc] = docs.as_slice() else {
+            return Err(Error::refused(format!(
+                "{} names {} stage manifests, not one",
+                request.display(),
+                docs.len()
+            )));
+        };
+        let path = beside(request, &doc.path);
+        let manifest =
+            StageManifest::read(&text(self.read_checked(&path, Some(&doc.sha256))?, &path)?)
+                .map_err(|e| Error::refused(format!("{}: {e}", path.display())))?;
+        let args = final_args(&req, &manifest)?;
+        if !self.built.contains(&args.proof_module) {
+            return Err(Error::refused(format!(
+                "the final check's proof module {} is not a module the run built",
+                args.proof_module
+            )));
+        }
+        Ok(args)
     }
 
     /// Runs `inv`, about `request`, after removing a stale `out`, then reads the document it
@@ -1022,6 +1106,7 @@ impl LakeLean {
 impl Lean for LakeLean {
     fn modules(&mut self, request: &Path) -> Result<LeanReport> {
         self.frozen()?;
+        self.built.clear();
         let out = Self::report_path(request)?;
         let inv = self.modules_invocation(&self.handed(request)?);
         self.current = Some(request.to_path_buf());
@@ -1045,7 +1130,7 @@ impl Lean for LakeLean {
             // Only a build that ran and failed is a module that does not check; the step wrapper
             // refusing to start it is not.
             match self.build_invocation(module).run(&self.log)? {
-                Some(0) => {}
+                Some(0) => self.built.push(module.clone()),
                 Some(step::REFUSED) => {
                     return Err(Error::refused(format!(
                         "{module} was not built: its step refused to start it (exit status {}; see {})",
@@ -1077,7 +1162,15 @@ impl Lean for LakeLean {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
-        let inv = self.check_final_invocation(&self.handed(request)?, &self.handed(&out)?);
+        let handed = self.handed(request)?;
+        if handed.extension().and_then(|e| e.to_str()) != Some("json") {
+            return Err(Error::refused(format!(
+                "the final check reads {} as a run's name: a request's path must end in .json",
+                handed.display()
+            )));
+        }
+        let args = self.final_args(request)?;
+        let inv = self.check_final_invocation(&handed, &args, &self.handed(&out)?);
         self.answer(request, &inv, &out, &certify_step("check-final"), false, false)
     }
 }
@@ -1180,6 +1273,52 @@ pub fn check_final_report(report: &LeanReport) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// The root of a request's module names, as Lean's `CertifyRequest.moduleRoot` gives it: the
+/// run's name, or for a negative control `<name>.Negative.<id'>` ([negatives::module_id]).
+pub fn module_root(request: &CertifyRequest) -> String {
+    match &request.negative {
+        None => request.name.clone(),
+        Some(n) => format!(
+            "{}.{}.{}",
+            request.name,
+            negatives::NEGATIVE_MODULES_DIR,
+            negatives::module_id(&n.id)
+        ),
+    }
+}
+
+/// What `check-final REQUEST PROOF_MODULE HEX` is told besides the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalArgs {
+    /// The module whose proofs the final rests on, as Lean's statement config names it
+    /// (`Certify/Statement/Request.lean`, `configOfRequest`): `<root>.CallProof` for
+    /// `open_functional`, else `<root>.Shape`, `<root>` the request's [module_root].
+    pub proof_module: String,
+    /// The runtime bytecode the published statement must be of (the fresh-byte gate), as the
+    /// request's stage manifest records it.
+    pub hex: String,
+}
+
+/// The [FinalArgs] of `request`, whose stage manifest is `manifest`: refused when the manifest
+/// has no bytecode or bytes other than its own digest's.
+pub fn final_args(request: &CertifyRequest, manifest: &StageManifest) -> Result<FinalArgs> {
+    let root = module_root(request);
+    let proof_module = match request.tier {
+        Tier::OpenFunctional => format!("{root}.CallProof"),
+        _ => format!("{root}.Shape"),
+    };
+    let bytecode = &manifest.bytecode;
+    if bytecode.hex.0.is_empty() {
+        return Err(Error::refused("the stage manifest has no runtime bytecode"));
+    }
+    if util::sha256(&bytecode.hex.0) != bytecode.sha256 {
+        return Err(Error::refused(
+            "the stage manifest's runtime bytecode is not the bytes its digest names",
+        ));
+    }
+    Ok(FinalArgs { proof_module, hex: bytecode.hex.to_string() })
 }
 
 /// What Lean answered for a request.
@@ -1614,7 +1753,11 @@ mod tests {
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
             l.replay_invocation(req, Path::new("/work/run/out/replay_receipt.json")),
-            l.check_final_invocation(req, Path::new("/work/run/out/check_final.json")),
+            l.check_final_invocation(
+                req,
+                &final_args_example(),
+                Path::new("/work/run/out/check_final.json"),
+            ),
         ]
         .map(|i| i.to_string())
         .join("\n\n");
@@ -1640,16 +1783,14 @@ LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-CERTIFY_REPLAY_MEMORY=8000
-CERTIFY_REPLAY_SHARDS=1
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean --document /work/run/out/replay_receipt.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --memory 8000 --shards 1 --toolchain /opt/lean --document /work/run/out/replay_receipt.json
 
 cd /work/lean
 LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json --report /work/run/out/check_final.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json r.Shape 6001 --report /work/run/out/check_final.json
 "#]]
         );
     }
@@ -2021,7 +2162,7 @@ planted, check-final: the checkout has executables lake env would run before the
 changed <tmp>/lean/.lake/certify-tool/certify: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/driver: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/lean/lakefile.lean: building the proof changed the toolchain, the frozen checker or the driver
-built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provenance/toolchain --document <tmp>/lean/run/out/replay_receipt.json
+built replay <tmp>/lean/run/request.json --memory 3000 --shards 1 --toolchain [..]/tests/fixtures/provenance/toolchain --document <tmp>/lean/run/out/replay_receipt.json
 
 "#]]
         );
@@ -2522,6 +2663,305 @@ no sysroot: the certify executable builds only from the sysroot whose lean sandb
 frozen: true
 sysroot lake -KleanMemory=3000 build certify (CERTIFY_REAL_LEAN=[..]/tests/fixtures/provenance/toolchain/bin/lean)
 
+"#]]
+        );
+    }
+
+    /// The SHA-256 of `tests/fixtures/lake/lean_cli.txt`, the copy of the pinned checkout's
+    /// command line lines the argv tests read: a pin that changes them fails until the copy and
+    /// this digest are taken from the new pin (`CERTIFY_LEAN_CHECKOUT`, below).
+    const LEAN_CLI_SHA256: &str =
+        "fc5b5fd4c04657e0d9ab34c31022d3f19eb76dd386a7ef49beea35cbca1f80bc";
+
+    /// The copy's blocks: each file, its SHA-256 at the pin and its lines, in order.
+    fn lean_cli() -> Vec<(String, String, Vec<String>)> {
+        let text = util::read_to_string(&fixture("lean_cli.txt")).unwrap();
+        assert_eq!(util::sha256_hex(text.as_bytes()), LEAN_CLI_SHA256);
+        let mut blocks: Vec<(String, String, Vec<String>)> = Vec::new();
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            match line.strip_prefix("== ") {
+                Some(head) => {
+                    let (file, sha) = head.split_once(' ').unwrap();
+                    blocks.push((file.into(), sha.into(), Vec::new()));
+                }
+                None => blocks.last_mut().unwrap().2.push(line.into()),
+            }
+        }
+        blocks
+    }
+
+    /// The lines of `file` in the copy.
+    fn cli_lines(file: &str) -> Vec<String> {
+        lean_cli().into_iter().find(|(f, ..)| f == file).unwrap().2
+    }
+
+    /// The options a Lean spec, `("--opt", n)` each, in `lines` lists, with their counts.
+    fn spec_of(lines: &[String]) -> Vec<(String, usize)> {
+        let text = lines.concat();
+        text.split("(\"--")
+            .skip(1)
+            .map(|rest| {
+                let (name, rest) = rest.split_once("\", ").unwrap();
+                let n = rest[..rest.find(')').unwrap()].parse().unwrap();
+                (format!("--{name}"), n)
+            })
+            .collect()
+    }
+
+    /// Options by name, and the positional words, as `parse_args` splits them.
+    type Parsed = (BTreeMap<String, Vec<String>>, Vec<String>);
+
+    /// Lean's `Certify.Audit.parseArgs`, as the copy's `Certify/Audit/Common.lean` lines read: a
+    /// word that starts with `-` is an option of `spec`, given once, taking its count of
+    /// values, none of them a word that starts with `--`; every other word is positional.
+    fn parse_args(
+        spec: &[(String, usize)],
+        args: &[String],
+    ) -> std::result::Result<Parsed, String> {
+        let (mut opts, mut pos) = (BTreeMap::new(), Vec::new());
+        let mut rest = args;
+        while let [a, tail @ ..] = rest {
+            rest = tail;
+            if !a.starts_with('-') {
+                pos.push(a.clone());
+                continue;
+            }
+            let Some((_, k)) = spec.iter().find(|(o, _)| o == a) else {
+                return Err(format!("unknown option {a}"));
+            };
+            if opts.contains_key(a) {
+                return Err(format!("{a} is given twice"));
+            }
+            if rest.len() < *k {
+                return Err(format!("{a} takes {k} value(s), got {}", rest.len()));
+            }
+            let (vals, tail) = rest.split_at(*k);
+            if let Some(v) = vals.iter().find(|v| v.starts_with("--")) {
+                return Err(format!("{a} takes {k} value(s), got the option {v}"));
+            }
+            opts.insert(a.clone(), vals.to_vec());
+            rest = tail;
+        }
+        Ok((opts, pos))
+    }
+
+    /// The words after the verb of `inv`, which must run `lake env CERTIFY VERB`, CERTIFY the
+    /// frozen checker.
+    fn certify_words(l: &LakeLean, inv: &Invocation, verb: &str) -> Vec<String> {
+        let certify = frozen_certify(&l.project).display().to_string();
+        let head = [l.lake(), "env".into(), certify, verb.into()];
+        let at = inv.argv.windows(4).position(|w| w == head).expect("lake env CERTIFY VERB");
+        inv.argv[at + 4..].to_vec()
+    }
+
+    /// Lean's Replay.lean, the copy's lines: the options of `replaySpec`, then the form
+    /// `REQUEST` (one positional word) and `--memory` a positive number, `--shards` one when
+    /// given.
+    fn replay_accepts(args: &[String]) -> std::result::Result<(), String> {
+        let lines = cli_lines("Certify/Audit/Replay.lean");
+        let spec = spec_of(&lines[1..3]);
+        let (o, pos) = parse_args(&spec, args)?;
+        assert!(lines.iter().any(|l| l == "    | #[req] =>"));
+        if pos.len() != 1 {
+            return Err(format!("not the REQUEST form: {pos:?}"));
+        }
+        let positive = |v: &str| v.parse::<u64>().is_ok_and(|n| n > 0);
+        let Some([mb]) = o.get("--memory").map(Vec::as_slice) else {
+            return Err("--memory MB (each shard's memory cap) is required".into());
+        };
+        if !positive(mb) {
+            return Err(format!("--memory {mb} is not a positive number"));
+        }
+        if let Some([n]) = o.get("--shards").map(Vec::as_slice)
+            && !positive(n)
+        {
+            return Err(format!("--shards {n} is not a positive number"));
+        }
+        Ok(())
+    }
+
+    /// Lean's CheckFinal.lean, the copy's lines: the options of its spec, then the form
+    /// `REQUEST PROOF_MODULE [HEX]`, REQUEST a word ending in `.json`.
+    fn check_final_accepts(args: &[String]) -> std::result::Result<(), String> {
+        let lines = cli_lines("Certify/Audit/CheckFinal.lean");
+        let spec = spec_of(&lines[1..2]);
+        let (o, pos) = parse_args(&spec, args)?;
+        if o.contains_key("--closure") || o.contains_key("--request") {
+            return Err("not the REQUEST form".into());
+        }
+        let Some((req, rest)) = pos.split_first() else { return Err("no REQUEST".into()) };
+        if !req.ends_with(".json") {
+            return Err(format!("{req} is read as a run's name"));
+        }
+        match rest {
+            [p] | [p, _] if is_module_name(p) => {}
+            _ => return Err("PROOF_MODULE is required".into()),
+        }
+        if let [_, hex] = rest
+            && (hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(format!("{hex} is not hex"));
+        }
+        Ok(())
+    }
+
+    fn final_args_example() -> FinalArgs {
+        FinalArgs { proof_module: "r.Shape".into(), hex: "6001".into() }
+    }
+
+    /// Every certify step's argv is one the pinned checkout's command line parses, read from the
+    /// copy of its lines; the argvs the driver passed before (no `--memory`, no PROOF_MODULE) are
+    /// not, nor is a word the spec does not list.
+    #[test]
+    fn invocations_parse_under_the_pinned_cli() {
+        let l = lake();
+        let req = Path::new("/run/certify_request.json");
+        let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let cli = cli_lines("Certify/Cli.lean");
+        assert!(cli[0].contains("name := \"modules\", usage := \"REQUEST\""));
+        assert_eq!(cli_lines("Certify/Modules.lean"), ["  let [reqPath] := args"]);
+        let modules = certify_words(&l, &l.modules_invocation(req), "modules");
+        assert_eq!(modules, [req.display().to_string()]);
+
+        let replay = l.replay_invocation(req, Path::new("/run/out/replay_receipt.json"));
+        let replay = certify_words(&l, &replay, "replay");
+        let check = l.check_final_invocation(
+            req,
+            &final_args_example(),
+            Path::new("/run/out/check_final.json"),
+        );
+        let check = certify_words(&l, &check, "check-final");
+        let before_replay =
+            words("/run/certify_request.json --toolchain /opt/lean --document /run/out/r.json");
+        let lines = [
+            format!("replay {}: {:?}", replay.join(" "), replay_accepts(&replay)),
+            format!("check-final {}: {:?}", check.join(" "), check_final_accepts(&check)),
+            format!("before: replay: {:?}", replay_accepts(&before_replay)),
+            format!(
+                "before: check-final: {:?}",
+                check_final_accepts(&words("/run/certify_request.json --report /run/out/c.json"))
+            ),
+            format!(
+                "unknown option: {:?}",
+                replay_accepts(&words("/run/certify_request.json --memory 8 --cap 1"))
+            ),
+            format!(
+                "a name for REQUEST: {:?}",
+                check_final_accepts(&words("/run/request r.Shape 6001"))
+            ),
+        ];
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+replay /run/certify_request.json --memory 8000 --shards 1 --toolchain /opt/lean --document /run/out/replay_receipt.json: Ok(())
+check-final /run/certify_request.json r.Shape 6001 --report /run/out/check_final.json: Ok(())
+before: replay: Err("--memory MB (each shard's memory cap) is required")
+before: check-final: Err("PROOF_MODULE is required")
+unknown option: Err("unknown option --cap")
+a name for REQUEST: Err("/run/request is read as a run's name")
+"#]]
+        );
+    }
+
+    /// With `CERTIFY_LEAN_CHECKOUT` set to a solidity-lean checkout, each file the copy quotes
+    /// has the SHA-256 the copy records and holds its lines in order.
+    #[test]
+    fn lean_cli_copy_is_the_checkouts() {
+        let Some(checkout) = std::env::var_os("CERTIFY_LEAN_CHECKOUT") else { return };
+        for (file, sha, lines) in lean_cli() {
+            let bytes = std::fs::read(Path::new(&checkout).join(&file)).unwrap();
+            assert_eq!(util::sha256_hex(&bytes), sha, "{file}");
+            let text = String::from_utf8(bytes).unwrap();
+            let all: Vec<&str> = text.lines().collect();
+            let at: Vec<usize> = lines
+                .iter()
+                .map(|l| all.iter().position(|a| a == l).unwrap_or_else(|| panic!("{file}: {l}")))
+                .collect();
+            assert!(at.is_sorted(), "{file}: {at:?}");
+        }
+    }
+
+    /// The final check's proof module and bytecode, from the request and its stage manifest: the
+    /// run's own modules or a negative control's, `CallProof` for `open_functional`, and a
+    /// manifest whose bytes are not its digest's refused.
+    #[test]
+    fn final_args_name_the_proof_module() {
+        let schema = |name: &str| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../certify-schema/tests/fixtures")
+                .join(name)
+        };
+        let mut request =
+            CertifyRequest::read(&util::read_to_string(&schema("certify_request.json")).unwrap())
+                .unwrap();
+        let manifest =
+            StageManifest::read(&util::read_to_string(&schema("stage_manifest.json")).unwrap())
+                .unwrap();
+        let mut out = Vec::new();
+        let mut show = |what: &str, r: Result<FinalArgs>| {
+            out.push(match r {
+                Ok(a) => format!("{what}: {} {}", a.proof_module, a.hex),
+                Err(e) => format!("{what}: {e}"),
+            })
+        };
+        show("negative", final_args(&request, &manifest));
+        request.tier = Tier::OpenFunctional;
+        show("open", final_args(&request, &manifest));
+        request.tier = Tier::Compiled;
+        request.negative = None;
+        show("run", final_args(&request, &manifest));
+        let mut stale = manifest.clone();
+        stale.bytecode.hex.0.push(0);
+        show("stale", final_args(&request, &stale));
+        let mut empty = manifest;
+        empty.bytecode.hex.0.clear();
+        show("empty", final_args(&request, &empty));
+        assert_data_eq!(
+            out.join("\n"),
+            str![[r#"
+negative: entry_f4f02513.Negative.stage_opcode.Shape 346031575f3560e01c80638f51edf8036031576044361060016004351117603157600435156031576024355f5260205ff35b5f5ffd
+open: entry_f4f02513.Negative.stage_opcode.CallProof 346031575f3560e01c80638f51edf8036031576044361060016004351117603157600435156031576024355f5260205ff35b5f5ffd
+run: entry_f4f02513.Shape 346031575f3560e01c80638f51edf8036031576044361060016004351117603157600435156031576024355f5260205ff35b5f5ffd
+stale: the stage manifest's runtime bytecode is not the bytes its digest names
+empty: the stage manifest has no runtime bytecode
+"#]]
+        );
+    }
+
+    /// The final check reads its arguments from the request on disk: the stage manifest must
+    /// have the digest the request records, and the proof module must be one the run built.
+    #[test]
+    fn check_final_args_are_read_from_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = |name: &str| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../certify-schema/tests/fixtures")
+                .join(name)
+        };
+        let manifest = util::read(&schema("stage_manifest.json")).unwrap();
+        let path = dir.path().join("gen/Entry/stages.json");
+        util::write(&path, &manifest).unwrap();
+        let mut request =
+            CertifyRequest::read(&util::read_to_string(&schema("certify_request.json")).unwrap())
+                .unwrap();
+        for d in request.documents.iter_mut().filter(|d| d.kind == Kind::StageManifest) {
+            d.sha256 = util::sha256(&manifest);
+        }
+        let req = dir.path().join("certify_request.json");
+        util::write(&req, request.write()).unwrap();
+        let mut l = lake();
+        let mut out = vec![format!("unbuilt: {}", refusal(l.final_args(&req)))];
+        l.built = vec!["entry_f4f02513.Negative.stage_opcode.Shape".into()];
+        out.push(format!("built: {}", l.final_args(&req).unwrap().proof_module));
+        util::write(&path, b"{}").unwrap();
+        out.push(format!("changed: {}", refusal(l.final_args(&req))));
+        let out = out.join("\n").replace(dir.path().to_str().unwrap(), "<tmp>");
+        assert_data_eq!(
+            out,
+            str![[r#"
+unbuilt: the final check's proof module entry_f4f02513.Negative.stage_opcode.Shape is not a module the run built
+built: entry_f4f02513.Negative.stage_opcode.Shape
+changed: <tmp>/gen/Entry/stages.json is not the file the run wrote: its contents changed
 "#]]
         );
     }
