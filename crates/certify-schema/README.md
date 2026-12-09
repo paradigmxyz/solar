@@ -236,9 +236,12 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   code without constructor arguments (`init_hex`, lowercase hex without `0x`, never empty), its
   SHA-256 (`init_sha256`) and the constructor arguments appended at deployment (`args_hex`:
   exactly the request's `constructor_args` as 32-byte big-endian words, `""` when none). It reads
-  only at 2.7, and `CreationCode::read_for` refuses one whose digest is not its bytes', about
-  another contract or with other arguments. A 2.7 request names at most one; a 2.0 to 2.6 request
-  that names one is refused. Every other kind's 2.6 shape is its 2.7 shape, so writers write a
+  only at 2.7, and `CreationCode::read_for` reads one only for the request that names it: it
+  refuses one unless the request lists exactly one `creation_code` reference and the document's
+  raw bytes are the SHA-256 that reference lists, and then one whose digest is not its bytes',
+  about another contract or with other arguments. A 2.7 request names at most one; a 2.0 to 2.6
+  request that names one is refused, by the reader and by the JSON Schema. Every other kind's 2.6
+  shape is its 2.7 shape, so writers write a
   document at 2.7 only when it is a `creation_code` or a request that names one, and every other
   document at 2.6 (`BASE_VERSION`, `Document::version`), which a reader of 2.6 still reads.
 
