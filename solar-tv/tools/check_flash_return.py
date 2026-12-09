@@ -505,8 +505,13 @@ def main():
     ]
     image = bytes.fromhex(baseline["evm"]["deployedBytecode"]["object"])
     prior = json.loads(args.prior_receipt.read_text())
-    entry_proof.require(prior["status"] == "verified", "prior flash receipt is not verified")
-    entry_proof.require(prior["runtime_sha256"] == digest(image), "prior flash receipt does not match the image")
+    entry_proof.require(
+        prior["status"] == "verified", "prior flash receipt is not verified"
+    )
+    entry_proof.require(
+        prior["runtime_sha256"] == digest(image),
+        "prior flash receipt does not match the image",
+    )
     entry_proof.require(
         prior["source_sha256"] == digest(args.prior_proof.read_bytes()),
         "prior flash receipt does not match the proof source",

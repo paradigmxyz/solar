@@ -228,7 +228,9 @@ def check_case(args, case, name, index, edge):
         destination = directory / side
         destination.mkdir(exist_ok=True)
         emitted.append(emit(path, destination, args.compiler))
-    entry_proof.require(emitted[1] == expected, "rebuilt after-side differs from baseline")
+    entry_proof.require(
+        emitted[1] == expected, "rebuilt after-side differs from baseline"
+    )
     images = [runtime for _, runtime in emitted]
     fixture = world.read(args.worlds / case / "world.json", str(args.compiler), "exact")
     if case == "solady-weth":

@@ -85,7 +85,10 @@ def bufferAt (points : List Point) (order : List Nat) : Option (Nat × Nat) := d
   let point ← points.find? fun point =>
     (point.facts.results .buffer (order.map Atom.input)).isSome
   let base ← (point.facts.lookup (.spill 32)) >>= Atom.constant
-  return (point.pc,base.toNat)
+  let states := statesAt points point.pc
+  if states.all (fun state => (state.facts.results .buffer (order.map Atom.input)).isSome) then
+    return (point.pc,base.toNat)
+  else none
 
 structure Route where
   site : CallSite

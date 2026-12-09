@@ -233,7 +233,15 @@ set_option maxHeartbeats 12000000
         compiled = bytes.fromhex(linked["LinkedCaller"]["evm"][field]["object"])
         compiled_offset = emitted_library_site(compiled)
         source += certificate(role, baseline, patched, offsets, ADDRESS)
-        source += compiled_site_proof(role, compiled, compiled_offset)
+        compiled_template = bytearray(compiled)
+        compiled_template[compiled_offset : compiled_offset + 20] = b"\x00" * 20
+        source += certificate(
+            role + "Compiled",
+            bytes(compiled_template),
+            compiled,
+            [(compiled_offset, 20)],
+            ADDRESS,
+        )
         linked_bytes[role] = {"assembly_linked": patched, "compiler_linked": compiled}
         images[role] = {
             "template_sha256": digest(baseline),
@@ -269,7 +277,7 @@ set_option maxHeartbeats 12000000
     )
     deployed_bytes = bytes(deployed[1])
     source += certificate("immutable", baseline, deployed_bytes, offsets, VALUE)
-    axioms = checked_module(args.output, "EmittedRelocations", source, 11)
+    axioms = checked_module(args.output, "EmittedRelocations", source, 15)
 
     selector = constant["methodIdentifiers"]["read()"]
     state.write_text(
