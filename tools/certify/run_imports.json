@@ -22,6 +22,20 @@
     "Certify.Statement.Companion": "dddd8f98827f31f3d04088c8abb98ab10fd15b059e5281a319fa8efc851d65d3",
     "Certify.WP.Core": "3c2fce29988cf2f89a7a302737a1f96e8f93fac3c98b791b853f9021a4fa29a5",
     "Certify.WP.Refine": "d864dce3bf6a7a2440166e17798a1f99258322b6797da19eec1c137c04d48a13",
+    "SolarTV.CutPoint": "e1443fd267cd4d6dc00a38570ced13701a5c9e5bbd4a3fdb922177009d51f2d8",
+    "SolarTV.CutPointHoare": "bfcc3900697f252e0f6980f5d42fff50a1279c0d2e3a572bf383e4c548902cb2",
+    "SolarTV.EVMIR.Memory": "c92c06390452dac4fa65c35b1802472d615520b35de578205abe7f2295078326",
+    "SolarTV.EVMIR.Ops": "dc1f5bfe9bb7b7b6ebe611429a184f7cecdbb3ce589cde137b553a8378b560e8",
+    "SolarTV.EVMIR.Program": "2f71de6460375a7b0cbc4d27b206e2dce21928f9852c2530da2bc629bc64a1a5",
+    "SolarTV.Keccak": "065006af7abc2ec0adc342dfb558b0d102072331222fd31c9494ef77f03e6d8e",
+    "SolarTV.Machine": "0380e0b61a963f3db3eb28f37a6c525bf186b85604e083bc8fd17342dbb65cbb",
+    "SolarTV.Memory": "ec2a09a0d9d977479e2fd13c3f5df3a7b88047e9967258f498a94de7d30da954",
+    "SolarTV.Outcome": "389f359366e4c7a5920527ef5a791fc1e36db22c34d744db3536d886f8bc2a38",
+    "SolarTV.Sem": "74f210a689c4558adf6c7faa530d81b40cd0392483197f3261d49e9bc38b72f8",
+    "SolarTV.Stages.Assembly": "07b52fc9532632d1cd160f8339718884f3135d12daccbea67f9f13b3a02159a6",
+    "SolarTV.Stages.AssemblyCheck": "a634415098d731d48ae32f3b3ab96ef689a17f2d5b2221e97707794bc359583f",
+    "SolarTV.Termination": "079dad95b95144a76651105df05cb22652a9d51f2207a77804d20309737d8a57",
+    "SolarTV.Word": "5e21236930b662dd6a86e736d4deb1e21a639f4ca2634c7e2016d29a8db791fe",
     "SolidCore.Refinement.Deploy": "8324a565b080e36bf64f35c76b70c96ee6d9b9dc4d57b0b35a5260e5065a94b6",
     "SolidCore.Refinement.Generic.CtorAll": "81f1ad5327e3024874aa90ab04bac5b9cc4e3aed23e1d597495961f450ab18b5",
     "SolidCore.Refinement.Generic.LoopSeq": "6e6343ede7d36aaf29b1093c9c89dcb405bacd00765bb8d7bb5778fd6d1d1f8b",
@@ -49,6 +63,8 @@
     "Verify.ShapeSpecExport": "9c0e4e40e364d204439628ad0b992345edfe4662b286d49cf6d7d87d8f2d9709",
     "Verify.Spec.GhostStep": "dcd58dd87ee6b48c95c103a866605cbcb21b547ca0acb39769648f3e4ced0767",
     "Verify.Spec.TreeMap": "b0bcb231bd54d9b89cc96a33ce118403e880f578e41235907aa5eb7feb02a4c3",
-    "Verify.VC.KernelIdx": "763175dd27ab2bcc1b0059b147bbf3e30e9e4a01a566e6cd54c97c98e5c41683"
+    "Verify.VC.KernelIdx": "763175dd27ab2bcc1b0059b147bbf3e30e9e4a01a566e6cd54c97c98e5c41683",
+    "W1Proofs.Items": "56fb08425d0a24cf7e36fc9743f8a78992b95dc3b830c6d4c5cc076d80305406",
+    "W1Proofs.WalkAt": "e96b2eda99ca0f88202cbdc645ec3647b9b010b011f0136c33c8264e84a894b0"
   }
 }

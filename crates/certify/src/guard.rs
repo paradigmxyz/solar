@@ -210,8 +210,9 @@ impl StepLean for lake::ScriptedLean {
 }
 
 /// The library modules outside the run that its modules may import, directly or through one
-/// another, and the modules those build through, each with the SHA-256 of its source
-/// (`<project>/PATH.lean`) at the solidity-lean pin `pin` ([RUN_IMPORTS_PATH]). The guarded proof
+/// another, and the modules those build through, each with the SHA-256 of its source (in the
+/// package or a `srcDir` of its lakefile) at the solidity-lean pin `pin`
+/// ([RUN_IMPORTS_PATH]). The guarded proof
 /// builds the ones the run imports through the step wrapper, as it builds the run's own modules,
 /// and refuses before any build an import the list does not name or a listed source that is not
 /// the pin's ([Self::verify]).
@@ -260,8 +261,9 @@ impl RunImports {
     }
 
     /// Refuses an import of `imports` the list does not name, then a listed module whose source in
-    /// `project` (opened without following a link) is missing or has another SHA-256 than the
-    /// list's, then a module of `project` that the listed ones reached from `imports` import but
+    /// `project` (opened without following a link, in the package or a `srcDir` of its lakefile)
+    /// is missing or has another SHA-256 than the list's, then a module of
+    /// `project` (one with a source there) that the listed ones reached from `imports` import but
     /// that the list does not name and that has no olean under `lib`: building it would change
     /// the oleans of a module the step may not build.
     pub fn verify(&self, project: &Path, lib: &Path, imports: &BTreeSet<String>) -> Result<()> {
@@ -273,13 +275,13 @@ impl RunImports {
                 unlisted.join(" ")
             )));
         }
+        let dirs = lake::source_dirs(project)?;
         let mut sources = BTreeMap::new();
         for (module, digest) in &self.modules {
-            let path = lake::library_source(project, module);
-            let Some(text) = lake::read_run_source(&path)? else {
+            let Some((path, text)) = lake::library_source(&dirs, module)? else {
                 return Err(Error::refused(format!(
-                    "{module}, which the run may import, has no source at {}",
-                    path.display()
+                    "{module}, which the run may import, has no source in {}",
+                    project.display()
                 )));
             };
             let got = util::sha256_hex(text.as_bytes());
@@ -300,7 +302,7 @@ impl RunImports {
                     if seen.insert(listed) {
                         todo.push(listed);
                     }
-                } else if lake::read_run_source(&lake::library_source(project, &import))?.is_some()
+                } else if lake::library_source(&dirs, &import)?.is_some()
                     && !lib.join(format!("{}.olean", import.replace('.', "/"))).is_file()
                 {
                     unbuilt.insert(import);
@@ -1334,6 +1336,118 @@ negative stage-opcode: after the control, a positive-run artifact changed: <tmp>
 foreign import:
 modules neg.json
 negative stage-opcode: the control imports library modules the positive run does not: Lib.Deep
+"#]]
+        );
+    }
+
+    /// Library modules under a `srcDir` of the lakefile are the package's: a listed module at the
+    /// package's root importing one (`Lib.Base` importing `Tv.Hoare` under `tv`) is refused while
+    /// the list does not name it and the package has not built it, a listed one's own imports are
+    /// walked (`Tv.Hoare` importing `Tv.Step`), its source must be the pin's, and a module two
+    /// source directories have is refused. With all of them listed the run builds.
+    #[test]
+    fn guarded_prove_reads_imports_under_src_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("lean");
+        let mut digests = BTreeMap::new();
+        for (path, module, text) in [
+            ("lakefile.lean", None, "lean_lib SolarTV where\n  srcDir := \"tv\"\n"),
+            ("Lib/Base.lean", Some("Lib.Base"), "import Tv.Hoare\n"),
+            ("tv/Tv/Hoare.lean", Some("Tv.Hoare"), "import Tv.Step\n"),
+            ("tv/Tv/Step.lean", Some("Tv.Step"), "-- A step.\n"),
+            ("Certified/r/Gen.lean", None, "import Lib.Base\n"),
+            ("Certified/r/Proofs.lean", None, "import r.Gen\n"),
+        ] {
+            util::write(&project.join(path), text).unwrap();
+            if let Some(module) = module {
+                digests.insert(module.to_string(), util::sha256_hex(text.as_bytes()));
+            }
+        }
+        let listed = RunImports { pin: "p".into(), modules: digests };
+        let mut modules: LeanReport = fixture("lean_report.json");
+        modules.probes.insert("modules".into(), serde_json::json!(["r.Gen", "r.Proofs"]));
+        let lib = project.join(".lake/build/lib/lean");
+        let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
+        let published = run::Published::of_run("entry_f4f02513");
+        let mut root_only = listed.clone();
+        root_only.modules.retain(|m, _| m == "Lib.Base");
+        let mut no_step = listed.clone();
+        no_step.modules.remove("Tv.Step");
+        let mut moved = listed.clone();
+        moved.modules.insert("Tv.Hoare".into(), util::sha256_hex(b"-- Elsewhere.\n"));
+        let mut out = Vec::new();
+        for (case, imports) in [
+            ("listed", &listed),
+            ("unlisted srcDir module", &root_only),
+            ("unlisted srcDir module built before", &root_only),
+            ("listed srcDir module's imports", &no_step),
+            ("unverified srcDir pin", &moved),
+            ("module in two source directories", &listed),
+        ] {
+            let _ = std::fs::remove_dir_all(&lib);
+            if case == "unlisted srcDir module built before" {
+                util::write(&lib.join("Tv/Hoare.olean"), "Tv.Hoare").unwrap();
+            }
+            if case == "module in two source directories" {
+                util::write(&project.join("Tv/Step.lean"), "-- Another step.\n").unwrap();
+            }
+            let mut lean = lake::ScriptedLean {
+                modules: Some(modules.clone()),
+                replay: Some(fixture("replay_receipt.json")),
+                check_final: Some(fixture("lean_report.json")),
+                sources: Some(project.clone()),
+                lib: Some(lib.clone()),
+                project: Some(project.clone()),
+                ..Default::default()
+            };
+            let proved =
+                prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published, imports);
+            let shown = match proved {
+                Ok((p, _)) => format!("built {:?}", p.built),
+                Err(e) => e.to_string(),
+            };
+            out.push(format!("{case}:\n{}\n{}", lean.calls.join("\n"), shown));
+        }
+        assert_data_eq!(
+            out.join("\n\n").replace(dir.path().to_str().unwrap(), "<tmp>"),
+            str![[r#"
+listed:
+modules req.json
+prefix step build-import-Lib.Base
+build Lib.Base
+prefix step build-r.Gen
+build r.Gen
+prefix step build-r.Proofs
+build r.Proofs
+replay req.json
+the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504
+
+unlisted srcDir module:
+modules req.json
+the run's imports build through modules tools/certify/run_imports.json does not list and the package has not built: Tv.Hoare
+
+unlisted srcDir module built before:
+modules req.json
+prefix step build-import-Lib.Base
+build Lib.Base
+prefix step build-r.Gen
+build r.Gen
+prefix step build-r.Proofs
+build r.Proofs
+replay req.json
+the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504
+
+listed srcDir module's imports:
+modules req.json
+the run's imports build through modules tools/certify/run_imports.json does not list and the package has not built: Tv.Step
+
+unverified srcDir pin:
+modules req.json
+the source of Tv.Hoare at <tmp>/lean/tv/Tv/Hoare.lean is not the pin's: its SHA-256 is b29f3a018f4bde681c43033cca407562dc231c204a1218dcade4a4677be1abd3, tools/certify/run_imports.json lists 00bacb1ef3e2f52c71077099ac816eca770d9de20b8c3d62f0fe5b3744268e0e
+
+module in two source directories:
+modules req.json
+Tv.Step has sources at both <tmp>/lean/Tv/Step.lean and <tmp>/lean/tv/Tv/Step.lean
 "#]]
         );
     }

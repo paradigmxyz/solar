@@ -58,7 +58,7 @@ use std::{
         fd::RawFd,
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
 };
@@ -1321,15 +1321,64 @@ pub fn library_imports(project: &Path, modules: &[String]) -> Result<BTreeSet<St
     Ok(out)
 }
 
-/// The source of the library module `module` in `project`: `<project>/PATH.lean`, `PATH` its name
-/// with slashes for dots.
-pub(crate) fn library_source(project: &Path, module: &str) -> PathBuf {
-    let mut path = project.to_path_buf();
-    let parts: Vec<&str> = module.split('.').collect();
-    let (last, dirs) = parts.split_last().expect("split yields one part");
-    path.extend(dirs);
-    path.push(format!("{last}.lean"));
-    path
+/// The directories the library modules of `project` have their sources in: `project` itself and
+/// each `srcDir` its `lakefile.lean` sets, relative to it ([library_source]). Without a lakefile
+/// there is only `project`; a `srcDir` that is empty, absolute or climbs out with `..` is refused.
+pub(crate) fn source_dirs(project: &Path) -> Result<Vec<PathBuf>> {
+    let lakefile = project.join("lakefile.lean");
+    let mut dirs = vec![project.to_path_buf()];
+    let Some(text) = read_run_source(&lakefile)? else { return Ok(dirs) };
+    for rest in text.split("srcDir").skip(1) {
+        let Some(value) = rest.trim_start().strip_prefix(":=") else { continue };
+        let Some(value) = value.trim_start().strip_prefix('"') else { continue };
+        let Some((dir, _)) = value.split_once('"') else { continue };
+        let mut path = project.to_path_buf();
+        for c in Path::new(dir).components() {
+            match c {
+                Component::Normal(c) => path.push(c),
+                Component::CurDir => {}
+                _ => {
+                    return Err(Error::refused(format!(
+                        "{}: the srcDir {dir:?} is not a directory of the package",
+                        lakefile.display()
+                    )));
+                }
+            }
+        }
+        if dir.is_empty() {
+            return Err(Error::refused(format!("{}: a srcDir is empty", lakefile.display())));
+        }
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The source of the library module `module` and its text: `<dir>/PATH.lean` for the one
+/// directory `dir` of `dirs` ([source_dirs]) that has it, `PATH` its name with slashes for dots,
+/// and none when no directory has it. A module two directories have is refused, as is a source
+/// [read_run_source] refuses.
+pub(crate) fn library_source(dirs: &[PathBuf], module: &str) -> Result<Option<(PathBuf, String)>> {
+    let parts: Vec<&str> =
+        module.split('.').map(|c| c.trim_start_matches('«').trim_end_matches('»')).collect();
+    let (last, rest) = parts.split_last().expect("split yields one part");
+    let mut found: Option<(PathBuf, String)> = None;
+    for dir in dirs {
+        let mut path = dir.clone();
+        path.extend(rest);
+        path.push(format!("{last}.lean"));
+        let Some(text) = read_run_source(&path)? else { continue };
+        if let Some((first, _)) = &found {
+            return Err(Error::refused(format!(
+                "{module} has sources at both {} and {}",
+                first.display(),
+                path.display()
+            )));
+        }
+        found = Some((path, text));
+    }
+    Ok(found)
 }
 
 /// The source of the run module `module` ([library_imports]).
@@ -1649,6 +1698,42 @@ LEAN_MEMORY=4000
             str![
                 "<tmp>/Certified/r/Link.lean is a symbolic link: the run's imports are read only from its own modules"
             ]
+        );
+    }
+
+    /// The source directories are the package's and each `srcDir` of its lakefile, once each; a
+    /// module's source is in the one that has it, and one two have, or a `srcDir` outside the
+    /// package, is refused.
+    #[test]
+    fn library_sources_under_src_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        assert_eq!(source_dirs(project).unwrap(), [project]);
+        util::write(
+            &project.join("lakefile.lean"),
+            "lean_lib A where\n  srcDir := \"tv\"\nlean_lib B where\n  srcDir := \"./tv\"\n\
+             lean_exe c where\n  srcDir := \"tests/c\"\n",
+        )
+        .unwrap();
+        let dirs = source_dirs(project).unwrap();
+        assert_eq!(dirs, [project.to_path_buf(), project.join("tv"), project.join("tests/c")]);
+        util::write(&project.join("tv/Tv/Walk.lean"), "-- Walk.\n").unwrap();
+        util::write(&project.join("Lib/Base.lean"), "-- Base.\n").unwrap();
+        let found = |m: &str| library_source(&dirs, m).unwrap().map(|(p, _)| p);
+        assert_eq!(found("Tv.Walk"), Some(project.join("tv/Tv/Walk.lean")));
+        assert_eq!(found("Lib.«Base»"), Some(project.join("Lib/Base.lean")));
+        assert_eq!(found("Tv.Missing"), None);
+        util::write(&project.join("tests/c/Lib/Base.lean"), "-- Again.\n").unwrap();
+        let both = refusal(library_source(&dirs, "Lib.Base"));
+        util::write(&project.join("lakefile.lean"), "lean_lib A where\n  srcDir := \"../up\"\n")
+            .unwrap();
+        let out = refusal(source_dirs(project));
+        assert_data_eq!(
+            format!("{both}\n{out}").replace(project.to_str().unwrap(), "<tmp>"),
+            str![[r#"
+Lib.Base has sources at both <tmp>/Lib/Base.lean and <tmp>/tests/c/Lib/Base.lean
+<tmp>/lakefile.lean: the srcDir "../up" is not a directory of the package
+"#]]
         );
     }
 
