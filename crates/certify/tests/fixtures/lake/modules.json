@@ -1,0 +1,17 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "lean_report",
+  "body": {
+    "module": "Certified.r",
+    "probes": {
+      "modules": [
+        "Certified.r.Statement",
+        "Certified.r.Proof",
+        "Certified.r.Final"
+      ]
+    },
+    "theorems": [],
+    "tool": "certify modules"
+  }
+}

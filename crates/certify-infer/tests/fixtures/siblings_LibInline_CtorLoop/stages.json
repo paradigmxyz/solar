@@ -1,0 +1,93 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "LibInline.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 31,
+      "hex": "34601b575f3560e01c80636d4ce63c03601b575f545f5260205ff35b5f5ffd",
+      "sha256": "865022d444f33cd485ad4fc29071125c916d0362263311c6730d4a9964536ed0"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "CtorLoop",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.CtorLoop",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
+    "sources": [
+      {
+        "path": "LibInline.sol",
+        "sha256": "e284926b3f750a43f29a5e57109a96c90b9a508d8a05bf5715ac05aa1331915d"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "1eb4b3d040e300784adaec7735d466d8385088f685c4a737d48d01dee04af77c"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "a19eb9642d998285fcbaa69bd06501e8a010398aedbfcaa9a7935cf6760a41b9"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "195b4e9c7ea27fb37471621e7d2240c02b11435995885c7332765a0c5d1475e2"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "90d7dc4713ea2d18652becdeacf918bc9156405e23175a8b4f71e2ec2cd87e83"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm2.json",
+        "sha256": "93c092f95d7876e1360a4f6c254125c6637533e7f38df6c2b105da046c0d0ad4"
+      }
+    ]
+  }
+}

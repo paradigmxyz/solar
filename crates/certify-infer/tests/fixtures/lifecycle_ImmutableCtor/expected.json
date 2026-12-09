@@ -1,0 +1,100 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "2",
+          "7"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "39",
+          "43",
+          "83"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "bb2: an instruction the stage does not follow: .effect (.immutable 0 32 .word) 0"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "2",
+          "7"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "39",
+          "43",
+          "83"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "32",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm3.json"
+}

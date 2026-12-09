@@ -1,0 +1,159 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "C",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "arg": {
+                          "i": 0
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.f",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3017696395,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "lit": {
+                              "v": "2"
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "mul"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.k",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 1144904610,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "C.f",
+            "selector": 3017696395,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.k",
+            "selector": 1144904610,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "C"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/param_assigned.sol",
+      "sourceSha256": "97696eec2d24f8a3fe9e8f62fa4340a43a8eb1801bf7568c1219839ef23f259f"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

@@ -1,0 +1,167 @@
+== ImmutableCtor/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "limit0",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ImmutableCtor",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ImmutableCtor",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 310,
+          "file": "tools/certify/examples/lifecycle/ImmutableCtor.sol",
+          "line": 13,
+          "start": 234
+        }
+      },
+      {
+        "declared_in": "ImmutableCtor",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "limit",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2765516207,
+        "signature": "limit()",
+        "span": {
+          "column": 5,
+          "end": 116,
+          "file": "tools/certify/examples/lifecycle/ImmutableCtor.sol",
+          "line": 5,
+          "start": 86
+        }
+      },
+      {
+        "declared_in": "ImmutableCtor",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "y",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2775449162,
+        "signature": "y()",
+        "span": {
+          "column": 5,
+          "end": 138,
+          "file": "tools/certify/examples/lifecycle/ImmutableCtor.sol",
+          "line": 6,
+          "start": 122
+        }
+      }
+    ],
+    "immutables": [
+      {
+        "abi_type": "uint256",
+        "id": 0,
+        "name": "limit"
+      }
+    ],
+    "linearization": [
+      "ImmutableCtor"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ImmutableCtor",
+        "name": "y",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ImmutableCtor/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ImmutableCtor",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "immutable limit with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+        "feature": "constructor parameters",
+        "span": {
+          "column": 5,
+          "end": 228,
+          "file": "tools/certify/examples/lifecycle/ImmutableCtor.sol",
+          "line": 8,
+          "start": 145
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}

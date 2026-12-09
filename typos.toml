@@ -26,6 +26,20 @@ numer = "numer"
 Pn = "Pn"
 thm = "thm"
 typ = "typ"
+belows = "belows"
+lits = "lits"
+nd = "nd"
+fnd = "fnd"
+hsi = "hsi"
+# Lean hypothesis names, a selector in hex and "mis-tagged" in tools/certify.
+inh = "inh"
+abd = "abd"
+mis = "mis"
+# A Lean ByteArray accessor (EthLib ba, ba_ext, ba_data) and the verifier's linearization map.
+ba = "ba"
+lins = "lins"
+# The verifier's marker for state another contract may write (@exta.<variable>).
+exta = "exta"
 
 [type.py.extend-identifiers]
 som = "som"

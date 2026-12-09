@@ -716,3 +716,13 @@ fn written_between(
 fn is_small(func: &Function, size: ValueId) -> bool {
     unsigned_bounds_with_opcodes(func, size).1 <= U256::from(EvmMemoryLayout::MAX_DEAD_FILL)
 }
+
+/// Returns whether any function of `module` reads `MSIZE`, whose value shows the memory that
+/// code has touched, including bytes above the free memory pointer.
+#[must_use]
+pub(crate) fn reads_msize(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|func| func.instructions().any(|inst| matches!(func.inst(inst).kind, InstKind::MSize)))
+}

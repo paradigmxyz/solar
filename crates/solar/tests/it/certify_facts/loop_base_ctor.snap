@@ -1,0 +1,280 @@
+== LoopBase/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "n",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "LoopBase",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "LoopBase",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "count",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 107354813,
+        "signature": "count()",
+        "span": {
+          "column": 5,
+          "end": 101,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 5,
+          "start": 81
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "LoopBase"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "LoopBase",
+        "name": "count",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== LoopBase/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "LoopBase",
+    "features": [],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": true,
+        "depth": 0,
+        "function": "LoopBase.constructor",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 215,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 8,
+          "start": 141
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}
+== LoopBaseCtor/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "n",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "LoopBaseCtor",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "LoopBase",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "count",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 107354813,
+        "signature": "count()",
+        "span": {
+          "column": 5,
+          "end": 101,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 5,
+          "start": 81
+        }
+      },
+      {
+        "declared_in": "LoopBaseCtor",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 384,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 17,
+          "start": 308
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "LoopBaseCtor",
+      "LoopBase"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "LoopBase",
+        "name": "count",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== LoopBaseCtor/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "LoopBaseCtor",
+    "features": [
+      {
+        "creation_only": true,
+        "detail": "LoopBaseCtor's constructor passes arguments to the base constructor LoopBase: base constructor arguments are not handled yet",
+        "feature": "inheritance: base constructor arguments",
+        "span": {
+          "column": 28,
+          "end": 299,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 15,
+          "start": 288
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": true,
+        "depth": 0,
+        "function": "LoopBase.constructor",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 215,
+          "file": "tools/certify/examples/lifecycle/LoopBaseCtor.sol",
+          "line": 8,
+          "start": 141
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

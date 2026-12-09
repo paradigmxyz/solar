@@ -1,0 +1,1837 @@
+== Base/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Base",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Base",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "set",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3101692126,
+        "signature": "set()",
+        "span": {
+          "column": 5,
+          "end": 4007,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 203,
+          "start": 3961
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Base"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Base",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Base/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Base",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByBase/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByBase",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByBase",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4157,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 214,
+              "start": 4130
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 4239,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 215,
+          "start": 4162
+        }
+      },
+      {
+        "declared_in": "Base",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "set",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3101692126,
+        "signature": "set()",
+        "span": {
+          "column": 5,
+          "end": 4007,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 203,
+          "start": 3961
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByBase",
+      "Base"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Base",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByBase/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByBase",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByDelegate/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByDelegate",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByDelegate",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "t",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "run",
+        "natspec": [],
+        "outputs": [],
+        "selector": 1378596612,
+        "signature": "run(address)",
+        "span": {
+          "column": 5,
+          "end": 3759,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 188,
+          "start": 3666
+        }
+      },
+      {
+        "declared_in": "ByDelegate",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3839,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 194,
+              "start": 3812
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 3921,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 195,
+          "start": 3844
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByDelegate"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByDelegate",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByDelegate/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByDelegate",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": ".delegatecall on an address",
+        "feature": "external call",
+        "span": {
+          "column": 22,
+          "end": 3736,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 189,
+          "start": 3722
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByEntry/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByEntry",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByEntry",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "v",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "set",
+        "natspec": [],
+        "outputs": [],
+        "selector": 1627277233,
+        "signature": "set(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1855,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 75,
+          "start": 1800
+        }
+      },
+      {
+        "declared_in": "ByEntry",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1935,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 80,
+              "start": 1908
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 2017,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 81,
+          "start": 1940
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByEntry"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByEntry",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByEntry/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByEntry",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByHelper/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByHelper",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByHelper",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "poke",
+        "natspec": [],
+        "outputs": [],
+        "selector": 404194136,
+        "signature": "poke()",
+        "span": {
+          "column": 5,
+          "end": 2450,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 111,
+          "start": 2404
+        }
+      },
+      {
+        "declared_in": "ByHelper",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2530,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 116,
+              "start": 2503
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 2612,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 117,
+          "start": 2535
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByHelper"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByHelper",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByHelper/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByHelper",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByModifier/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByModifier",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByModifier",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "poke",
+        "natspec": [],
+        "outputs": [],
+        "selector": 404194136,
+        "signature": "poke()",
+        "span": {
+          "column": 5,
+          "end": 2781,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 134,
+          "start": 2752
+        }
+      },
+      {
+        "declared_in": "ByModifier",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2861,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 137,
+              "start": 2834
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 2943,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 138,
+          "start": 2866
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByModifier"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByModifier",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByModifier/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByModifier",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByParam/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "p",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByParam",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByParam",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2185,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 94,
+              "start": 2158
+            },
+            "tag": "custom:ensures",
+            "text": "result == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 2267,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 95,
+          "start": 2190
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByParam"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByParam",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByParam/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByParam",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByPop/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByPop",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByPop",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_len",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4790,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 252,
+              "start": 4763
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3492337542,
+        "signature": "bad_len()",
+        "span": {
+          "column": 5,
+          "end": 4878,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 253,
+          "start": 4795
+        }
+      },
+      {
+        "declared_in": "ByPop",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "drop",
+        "natspec": [],
+        "outputs": [],
+        "selector": 4149333391,
+        "signature": "drop()",
+        "span": {
+          "column": 5,
+          "end": 4710,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 247,
+          "start": 4661
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByPop"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByPop",
+        "name": "a",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_array(t_uint256)dyn_storage"
+      }
+    ]
+  }
+}
+== ByPop/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByPop",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByReceive/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByReceive",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByReceive",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3496,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 175,
+              "start": 3469
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 3578,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 176,
+          "start": 3501
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByReceive"
+    ],
+    "natspec": [],
+    "receive": true,
+    "storage": [
+      {
+        "declared_in": "ByReceive",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByReceive/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByReceive",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "receive  is payable",
+        "feature": "value transfer",
+        "span": {
+          "column": 5,
+          "end": 3416,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 170,
+          "start": 3367
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "receive function: calls outside the ABI's functions",
+        "feature": "fallback",
+        "span": {
+          "column": 5,
+          "end": 3416,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 170,
+          "start": 3367
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ByReentry/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ByReentry",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ByReentry",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 4490,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 234,
+              "start": 4463
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 4572,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 235,
+          "start": 4495
+        }
+      },
+      {
+        "declared_in": "ByReentry",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "h",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [],
+        "outputs": [],
+        "selector": 4234695194,
+        "signature": "f(address)",
+        "span": {
+          "column": 5,
+          "end": 4410,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 227,
+          "start": 4326
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ByReentry"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ByReentry",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ByReentry/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ByReentry",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "a call of an external function (function () external)",
+        "feature": "external call",
+        "span": {
+          "column": 9,
+          "end": 4388,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 229,
+          "start": 4380
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== BySlot/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "BySlot",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "BySlot",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "poke",
+        "natspec": [],
+        "outputs": [],
+        "selector": 404194136,
+        "signature": "poke()",
+        "span": {
+          "column": 5,
+          "end": 3118,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 150,
+          "start": 3027
+        }
+      },
+      {
+        "declared_in": "BySlot",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_read",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 3198,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 157,
+              "start": 3171
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2812834770,
+        "signature": "bad_read()",
+        "span": {
+          "column": 5,
+          "end": 3280,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 158,
+          "start": 3203
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "BySlot"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "BySlot",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== BySlot/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "BySlot",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "assembly blocks have no SolidCore source semantics here (Yul: calls sstore; Solidity names x.slot)",
+        "feature": "inline assembly",
+        "span": {
+          "column": 9,
+          "end": 3112,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 151,
+          "start": 3062
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Fixed/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "Fixed",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Fixed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_flag",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 987,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 35,
+              "start": 965
+            },
+            "tag": "custom:ensures",
+            "text": "result"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "bool",
+            "name": "",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "selector": 677878559,
+        "signature": "ok_flag()",
+        "span": {
+          "column": 5,
+          "end": 1065,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 36,
+          "start": 992
+        }
+      },
+      {
+        "declared_in": "Fixed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_len",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 868,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 30,
+              "start": 841
+            },
+            "tag": "custom:ensures",
+            "text": "result == 2"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2391000742,
+        "signature": "ok_len()",
+        "span": {
+          "column": 5,
+          "end": 955,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 31,
+          "start": 873
+        }
+      },
+      {
+        "declared_in": "Fixed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_neg",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1103,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 40,
+              "start": 1075
+            },
+            "tag": "custom:ensures",
+            "text": "result == -3"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "int256",
+            "name": "",
+            "words": [
+              {
+                "int": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2808873839,
+        "signature": "ok_neg()",
+        "span": {
+          "column": 5,
+          "end": 1182,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 41,
+          "start": 1108
+        }
+      },
+      {
+        "declared_in": "Fixed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_elem",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1308,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 47,
+              "start": 1281
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3689375936,
+        "signature": "bad_elem()",
+        "span": {
+          "column": 5,
+          "end": 1393,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 48,
+          "start": 1313
+        }
+      },
+      {
+        "declared_in": "Fixed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_x",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 753,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 25,
+              "start": 726
+            },
+            "tag": "custom:ensures",
+            "text": "result == 7"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3778530396,
+        "signature": "ok_x()",
+        "span": {
+          "column": 5,
+          "end": 831,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 26,
+          "start": 758
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Fixed"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Fixed",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Fixed",
+        "name": "a",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_array(t_uint256)dyn_storage"
+      },
+      {
+        "declared_in": "Fixed",
+        "name": "f",
+        "offset": 0,
+        "slot": "2",
+        "type": "t_bool"
+      },
+      {
+        "declared_in": "Fixed",
+        "name": "n",
+        "offset": 0,
+        "slot": "3",
+        "type": "t_int256"
+      }
+    ]
+  }
+}
+== Fixed/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Fixed",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== FixedOnReturn/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "p",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [
+        {
+          "span": {
+            "column": 5,
+            "end": 1520,
+            "file": "crates/verify/tests/cases/ctor_fixed.sol",
+            "line": 56,
+            "start": 1442
+          },
+          "tag": "notice",
+          "text": "Only the paths that return count: x is 3 wherever the constructor returns."
+        }
+      ],
+      "payable": false
+    },
+    "contract": "FixedOnReturn",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "FixedOnReturn",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_x",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1637,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 62,
+              "start": 1610
+            },
+            "tag": "custom:ensures",
+            "text": "result == 3"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3778530396,
+        "signature": "ok_x()",
+        "span": {
+          "column": 5,
+          "end": 1715,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 63,
+          "start": 1642
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "FixedOnReturn"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "FixedOnReturn",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== FixedOnReturn/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "FixedOnReturn",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== IHook/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "IHook",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "IHook",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ping",
+        "natspec": [],
+        "outputs": [],
+        "selector": 1547088262,
+        "signature": "ping()",
+        "span": {
+          "column": 5,
+          "end": 524,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 8,
+          "start": 499
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "IHook"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== IHook/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "IHook",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== ShadowBase/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ShadowBase",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "ShadowBase"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ShadowBase",
+        "name": "s",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== ShadowBase/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ShadowBase",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 5221,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 261,
+          "start": 5133
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Shadowed/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "Shadowed",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Shadowed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "bad_shadowed",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 5553,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 284,
+              "start": 5526
+            },
+            "tag": "custom:ensures",
+            "text": "result == 2"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1527976976,
+        "signature": "bad_shadowed()",
+        "span": {
+          "column": 5,
+          "end": 5639,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 285,
+          "start": 5558
+        }
+      },
+      {
+        "declared_in": "Shadowed",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "ok_unshared",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 5388,
+              "file": "crates/verify/tests/cases/ctor_fixed.sol",
+              "line": 278,
+              "start": 5361
+            },
+            "tag": "custom:ensures",
+            "text": "result == 5"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1569617291,
+        "signature": "ok_unshared()",
+        "span": {
+          "column": 5,
+          "end": 5473,
+          "file": "crates/verify/tests/cases/ctor_fixed.sol",
+          "line": 279,
+          "start": 5393
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Shadowed",
+      "ShadowBase"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ShadowBase",
+        "name": "s",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Shadowed",
+        "name": "s",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Shadowed",
+        "name": "u",
+        "offset": 0,
+        "slot": "2",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Shadowed/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Shadowed",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}

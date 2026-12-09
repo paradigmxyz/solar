@@ -1,0 +1,127 @@
+== LegacyPragma/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "LegacyPragma",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "LegacyPragma",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "add",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 268690130,
+        "signature": "add(uint256)",
+        "span": {
+          "column": 5,
+          "end": 370,
+          "file": "crates/solar/tests/it/certify_facts/legacy_pragma.sol",
+          "line": 9,
+          "start": 263
+        }
+      },
+      {
+        "declared_in": "LegacyPragma",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "total",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 769380666,
+        "signature": "total()",
+        "span": {
+          "column": 5,
+          "end": 256,
+          "file": "crates/solar/tests/it/certify_facts/legacy_pragma.sol",
+          "line": 7,
+          "start": 236
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "LegacyPragma"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "LegacyPragma",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== LegacyPragma/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "LegacyPragma",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "`pragma solidity 0.6.12` excludes 0.8: the compiler gives the source 0.8's semantics (checked arithmetic, ABI coder v2), not those of the version it is written for",
+        "feature": "language version",
+        "span": {
+          "column": 1,
+          "end": 206,
+          "file": "crates/solar/tests/it/certify_facts/legacy_pragma.sol",
+          "line": 4,
+          "start": 183
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
