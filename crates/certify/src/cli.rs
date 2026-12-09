@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, bind, generic, guard,
+    Error, Result, bind, generic, guard, inputs,
     lake::{LakeLean, LakeSettings, Log},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -958,10 +958,27 @@ pub fn run_prepare(
         invariants: false,
     };
     let envelope = generic::envelope(&facts, &iface, &generic_opts);
-    let blocked = match envelope.blocked() {
+    let mut blocked = match envelope.blocked() {
         Some(b) => Some(b),
         None => generic::bytecode_blocked(&export.bytecode).map_err(Error::refused)?,
     };
+    // The loop checker's certificate, with the gas bound the statement states: a final EVM IR
+    // outside its fragment, without a stack bound or with a negative entry height is BLOCKED too
+    // (generic.loop_checker_gas).
+    let mut asm_doc = None;
+    if blocked.is_none() {
+        let stages = dir.join(layout.stage_manifest(&export.contract));
+        let stages = stages.parent().expect("a file has a parent");
+        match inputs::asm_cert(dir, stages)? {
+            inputs::Asm::Blocked(b) => blocked = Some(b),
+            inputs::Asm::Cert(doc, why) => {
+                if let Some(why) = why {
+                    let _ = writeln!(out, "asm_cert: no gas bound: {why}");
+                }
+                asm_doc = Some(doc);
+            }
+        }
+    }
     if let Some(blocked) = blocked {
         let outcome = Outcome::Blocked(blocked);
         let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
@@ -996,6 +1013,7 @@ pub fn run_prepare(
     // The routes and constructor widths, as the generic route decides them from the facts.
     request.routes = routes;
     request.constructor_widths = generic::constructor_widths(&envelope);
+    request.documents.extend(asm_doc);
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
     // without the pinned solc stops here, before its request.
     // NOTE: solc and the run's Lean toolchain run as copies in a store of the checkout's `.lake`,

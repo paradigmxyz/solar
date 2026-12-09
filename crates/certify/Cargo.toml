@@ -28,6 +28,7 @@ path = "tests/it/main.rs"
 
 [dependencies]
 solar-certify-schema.workspace = true
+solar-certify-infer.workspace = true
 alloy-primitives.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 libc.workspace = true

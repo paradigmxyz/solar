@@ -65,10 +65,13 @@ prints `certify: error: MESSAGE` and exits non-zero:
    with its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
 7. The generic route's envelope (`generic`): a source outside the subset, read from
    `source_facts`, or a runtime bytecode with opcodes outside the fragment ends the run `BLOCKED`
-   (exit 3) before any build.
+   (exit 3) before any build, as does a final EVM IR outside the loop checker's fragment, without
+   a stack bound, or with an entry height below zero.
 8. The `certify_request`, naming every document with its SHA-256: the export, `pins.json`
-   (`tools/certify/pins.json`, checked against the files it comes from), and `solc_ast.json` from
-   the pinned solc, with the routes and constructor widths the generic route chooses. The solc
+   (`tools/certify/pins.json`, checked against the files it comes from), `solc_ast.json` from
+   the pinned solc, and the loop checker's `asm_cert.json` (route `loop`, else `known`, with the
+   gas bound at the fuel `certify.py` fixed), with the routes and constructor widths the generic
+   route chooses. The solc
    is `SOLC`, which must name an existing file (never a name looked up on `PATH`), else the
    first executable copy with the pin's SHA-256 in the checkout's or the home's cache; its
    canonical path is the one hashed, run and recorded, and a run without it is refused.
