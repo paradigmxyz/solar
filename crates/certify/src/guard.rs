@@ -1,16 +1,18 @@
 //! What surrounds Lean in a run: the clean build (`CERTIFY_CLEAN_BUILD`), the guarded proof (each
-//! build module through [`crate::step`], the package's build snapshotted before and checked after,
-//! as `tools/certify/guard_build.py` did), and the negative controls: each mutant of the run's
-//! stages ([`write_mutants`]) goes through Lean in its own directory, guarded as the run's builds
-//! are, and passes when a report of its parts or its final check refuses it with the class the
-//! mutant table expects, wherever it does ([`run_controls`], [`Control::passed`]).
+//! build module through [`crate::step`], the library modules the run imports first, each verified
+//! against its pin ([`RunImports`]), the package's build snapshotted before and checked after, as
+//! `tools/certify/guard_build.py` did), and the negative controls: each mutant of the run's stages
+//! ([`write_mutants`]) goes through Lean in its own directory, guarded as the run's builds are,
+//! leaving the positive run's artifacts as they were ([`Positive`]), and passes when a report of
+//! its parts or its final check refuses it with the class the mutant table expects, wherever it
+//! does ([`run_controls`], [`Control::passed`]).
 
 use crate::{
     Error, Result,
     lake::{self, Lean, Proved},
     negatives::{self, EditError, Mutation, Table},
     run,
-    sandbox::BuildSnapshot,
+    sandbox::{self, BuildSnapshot},
     util,
 };
 use solar_certify_schema::{
@@ -21,7 +23,7 @@ use solar_certify_schema::{
     stage::Stage,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
@@ -29,6 +31,9 @@ use std::{
 
 /// The caveat of a run with `--no-negatives`, in `scripts/certify`'s words.
 pub const NEGATIVES_SKIPPED: &str = "negative tests skipped";
+
+/// The library modules a run may import ([`RunImports`]), relative to the workspace root.
+pub const RUN_IMPORTS_PATH: &str = "tools/certify/run_imports.json";
 
 /// What a clean build removes from the checkout's `.lake`, by name: lake's build and configuration
 /// cache, and the driver's caches (the frozen checker, the sysroot, the toolchain's receipts).
@@ -164,11 +169,6 @@ pub trait StepLean: Lean {
     fn project(&self) -> Option<&Path> {
         None
     }
-
-    /// Builds the library modules `modules` unguarded ([lake::LakeLean::build_library]).
-    fn build_library(&mut self, _modules: &[String]) -> Result<()> {
-        Ok(())
-    }
 }
 
 impl StepLean for lake::LakeLean {
@@ -195,55 +195,179 @@ impl StepLean for lake::LakeLean {
     fn project(&self) -> Option<&Path> {
         Some(&self.project)
     }
-
-    fn build_library(&mut self, modules: &[String]) -> Result<()> {
-        Self::build_library(self, modules)
-    }
 }
 
 impl StepLean for lake::ScriptedLean {
-    fn set_build_prefix(&mut self, _prefix: Vec<String>) {}
+    fn set_build_prefix(&mut self, prefix: Vec<String>) {
+        if !prefix.is_empty() {
+            self.calls.push(format!("prefix {}", prefix.join(" ")));
+        }
+    }
 
     fn project(&self) -> Option<&Path> {
         self.project.as_deref()
     }
+}
 
-    fn build_library(&mut self, modules: &[String]) -> Result<()> {
-        Self::build_library(self, modules)
+/// The library modules outside the run that its modules may import, directly or through one
+/// another, and the modules those build through, each with the SHA-256 of its source
+/// (`<project>/PATH.lean`) at the solidity-lean pin `pin` ([RUN_IMPORTS_PATH]). The guarded proof
+/// builds the ones the run imports through the step wrapper, as it builds the run's own modules,
+/// and refuses before any build an import the list does not name or a listed source that is not
+/// the pin's ([Self::verify]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunImports {
+    /// The solidity-lean commit the digests are of.
+    pub pin: String,
+    /// Each module's source's SHA-256 (lowercase hex), by module.
+    pub modules: BTreeMap<String, String>,
+}
+
+impl RunImports {
+    /// Reads the list at `path`, refused unless it is for the pin `pin` and every module is a name
+    /// of plain components and every digest a SHA-256.
+    pub fn read(path: &Path, pin: &str) -> Result<Self> {
+        let text = util::read_to_string(path)?;
+        let imports: Self = serde_json::from_str(&text)
+            .map_err(|e| Error::refused(format!("{}: {e}", path.display())))?;
+        if imports.pin != pin {
+            return Err(Error::refused(format!(
+                "{} is for solidity-lean {}, not the pin {pin}",
+                path.display(),
+                imports.pin
+            )));
+        }
+        for (module, digest) in &imports.modules {
+            let plain = |c: &str| {
+                !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            };
+            if !module.split('.').all(plain) {
+                return Err(Error::refused(format!(
+                    "{}: {module} is not a module name",
+                    path.display()
+                )));
+            }
+            if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(Error::refused(format!(
+                    "{}: the digest of {module} is not a SHA-256",
+                    path.display()
+                )));
+            }
+        }
+        Ok(imports)
+    }
+
+    /// Refuses an import of `imports` the list does not name, then a listed module whose source in
+    /// `project` (opened without following a link) is missing or has another SHA-256 than the
+    /// list's.
+    pub fn verify(&self, project: &Path, imports: &BTreeSet<String>) -> Result<()> {
+        let unlisted: Vec<&str> =
+            imports.iter().filter(|m| !self.modules.contains_key(*m)).map(String::as_str).collect();
+        if !unlisted.is_empty() {
+            return Err(Error::refused(format!(
+                "the run imports modules {RUN_IMPORTS_PATH} does not list: {}",
+                unlisted.join(" ")
+            )));
+        }
+        for (module, digest) in &self.modules {
+            let path = lake::library_source(project, module);
+            let Some(text) = lake::read_run_source(&path)? else {
+                return Err(Error::refused(format!(
+                    "{module}, which the run may import, has no source at {}",
+                    path.display()
+                )));
+            };
+            let got = util::sha256_hex(text.as_bytes());
+            if got != *digest {
+                return Err(Error::refused(format!(
+                    "the source of {module} at {} is not the pin's: its SHA-256 is {got}, {RUN_IMPORTS_PATH} lists {digest}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
-/// Builds the library modules the modules of `list` import outside the run
-/// ([lake::library_imports]) before the guard snapshots the package's build: they are the pinned
-/// checkout's, never the run's, so they build unguarded as the certify executable does, and the
-/// guard still allows the guarded builds to change only the modules of `list`.
-fn build_imports(lean: &mut dyn StepLean, list: &[String]) -> Result<()> {
-    let Some(project) = lean.project() else { return Ok(()) };
-    let imports: Vec<String> = lake::library_imports(project, list)?.into_iter().collect();
-    if imports.is_empty() {
-        return Ok(());
-    }
-    lean.build_library(&imports)
+/// The positive run's artifacts: the files under the package's build directory of the modules
+/// its guarded builds could change, the run's and the library modules it may import, as its
+/// proof left them ([prove_guarded]), and the library modules it imports. A negative control
+/// must leave every one of them byte-identical ([run_controls]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Positive {
+    /// The artifacts, by path, with their SHA-256.
+    pub snapshot: BuildSnapshot,
+    /// The library modules the run imports, which a control may import too.
+    pub imports: BTreeSet<String>,
 }
 
-/// [`lake::prove`] with the build guarded: once the module list is known and the library modules
-/// it imports are built ([lake::LakeLean::build_library]), the package's build under `lib` is
-/// snapshotted, and checked once the builds end, allowing changes only to the modules the list
-/// names; each module builds under `prefix(unit)` (the step wrapper).
+impl Positive {
+    /// The files under `lib` of the modules `modules`, with the run's library imports `imports`.
+    pub fn take(lib: &Path, modules: &BTreeSet<String>, imports: BTreeSet<String>) -> Result<Self> {
+        let mut snapshot = BuildSnapshot::take(lib)?;
+        snapshot.files.retain(|p, _| modules.contains(&sandbox::module_of(lib, Path::new(p))));
+        Ok(Self { snapshot, imports })
+    }
+
+    /// Refuses, as the driver's failure in `what`, when an artifact changed or is gone.
+    pub fn check(&self, what: &str) -> Result<()> {
+        let changed = self.snapshot.changed()?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let mut named: Vec<String> = changed.iter().take(20).cloned().collect();
+        if changed.len() > named.len() {
+            named.push(format!("and {} more", changed.len() - named.len()));
+        }
+        Err(Error::Other(format!("{what}, a positive-run artifact changed: {}", named.join(" "))))
+    }
+}
+
+/// [`lake::prove`] with the build guarded: once the module list is known, the library modules
+/// outside the run that its modules import ([lake::library_imports]) must all be listed in
+/// `imports`, and every listed source the pin's ([RunImports::verify]); the package's build under
+/// `lib` is then snapshotted, those library modules built, then the list's modules, each under
+/// `prefix(unit)` (the step wrapper), and the build checked once the builds end, allowing changes
+/// only to the modules the list or `imports` names. Returns the proof and the positive run's
+/// artifacts ([Positive]).
 pub fn prove_guarded(
     lean: &mut dyn StepLean,
     request: &Path,
     lib: &Path,
     prefix: &dyn Fn(&str) -> Vec<String>,
     published: &run::Published,
-) -> Result<Proved> {
+    imports: &RunImports,
+) -> Result<(Proved, Positive)> {
     let modules = lean.modules(request)?;
     let built = lake::module_list(&modules)?;
-    build_imports(lean, &built)?;
+    let deps = match lean.project() {
+        Some(project) => lake::library_imports(project, &built)?,
+        None => BTreeSet::new(),
+    };
+    if let (Some(project), false) = (lean.project(), deps.is_empty()) {
+        imports.verify(project, &deps)?;
+    }
     util::create_dir(lib)?;
     let snapshot = BuildSnapshot::take(lib)?;
     let mut status = Ok(());
+    for module in &deps {
+        lean.set_build_prefix(prefix(&format!("build-import-{module}")));
+        status = lean.build(std::slice::from_ref(module)).map_err(|e| match e {
+            Error::NotChecked(m) => {
+                Error::refused(format!("a library module the run imports does not build: {m}"))
+            }
+            e => e,
+        });
+        if status.is_err() {
+            break;
+        }
+    }
     for module in &built {
+        if status.is_err() {
+            break;
+        }
         lean.set_build_prefix(prefix(&format!("build-{module}")));
         status = lean.build(std::slice::from_ref(module));
         if status.is_err() {
@@ -251,7 +375,10 @@ pub fn prove_guarded(
         }
     }
     lean.set_build_prefix(Vec::new());
-    let allowed: BTreeSet<String> = built.iter().cloned().collect();
+    let mut allowed: BTreeSet<String> = built.iter().cloned().collect();
+    if !deps.is_empty() {
+        allowed.extend(imports.modules.keys().cloned());
+    }
     snapshot.check(&allowed).map_err(|e| {
         Error::refused(format!(
             "a sandboxed step changed oleans of modules it may not build (removed, rebuilt from source next run): {e}"
@@ -260,11 +387,12 @@ pub fn prove_guarded(
     status?;
     // The checker, the toolchain and the driver are as they were frozen before the builds.
     lean.check_frozen()?;
+    let positive = Positive::take(lib, &allowed, deps)?;
     let replay = lean.replay(request)?;
     lake::check_receipt(&replay, published)?;
     let check_final = lean.check_final(request)?;
     lake::check_final_report(&check_final)?;
-    Ok(Proved { modules, built, replay, check_final })
+    Ok((Proved { modules, built, replay, check_final }, positive))
 }
 
 /// What one negative control showed.
@@ -546,20 +674,22 @@ pub fn controls_verdict(
 /// then their builds, whose failure is expected, and the final check when every module built,
 /// and reads the classes from the reports its parts and the final check wrote
 /// ([`control_classes`]), never from the modules step's own report, which only plans. Each
-/// control's builds are guarded as the run's are ([`prove_guarded`]): the library modules its
-/// modules import are built first, unguarded ([lake::library_imports]; one that does not build
-/// fails the controls as the driver's failure), then the package's build under `lib` is
-/// snapshotted before them and checked after, allowing changes only to the modules of the
-/// control's own module list. A control whose builds changed any other olean, or whose step
-/// wrapper refused to start a build, fails the controls as the driver's failure, never as a
-/// control that passed or failed. After each control's builds the frozen checker is checked
-/// unchanged ([`StepLean::check_frozen`]); a change is the driver's failure. The run's own steps
-/// are put back after each control ([StepLean::leave_controls]), however it ends.
+/// control's builds are guarded as the run's are ([`prove_guarded`]), but build no library
+/// module: a control that imports one the positive run did not import fails the controls as the
+/// driver's failure. The package's build under `lib` is snapshotted before the control's builds
+/// and checked after, allowing changes only to the modules of the control's own module list. A
+/// control whose builds changed any other olean, or whose step wrapper refused to start a build,
+/// fails the controls as the driver's failure, never as a control that passed or failed. After
+/// each control's builds the frozen checker is checked unchanged ([`StepLean::check_frozen`]); a
+/// change is the driver's failure. The positive run's artifacts are checked byte-identical before
+/// and after each control ([Positive::check]); a change is the driver's failure. The run's own
+/// steps are put back after each control ([StepLean::leave_controls]), however it ends.
 pub fn run_controls(
     lean: &mut dyn StepLean,
     mutants: &[Mutant],
     lib: &Path,
     prefix: &dyn Fn(&str) -> Vec<String>,
+    positive: &Positive,
 ) -> Result<Vec<Control>> {
     let mut controls = Vec::with_capacity(mutants.len());
     for Mutant { path, request, sha256 } in mutants {
@@ -567,11 +697,13 @@ pub fn run_controls(
             .negative
             .clone()
             .ok_or_else(|| Error::Other(format!("{} is no negative control", path.display())))?;
+        positive.check(&format!("negative {}: before the control", negative.id))?;
         let got = match lean.enter_control(path, *sha256) {
-            Ok(held) => run_control(lean, &held, request, lib, &negative.id, prefix),
+            Ok(held) => run_control(lean, &held, request, lib, &negative.id, prefix, positive),
             Err(e) => Err(e),
         };
         lean.leave_controls();
+        positive.check(&format!("negative {}: after the control", negative.id))?;
         controls.push(Control { id: negative.id, expected: negative.expected_class, got: got? });
     }
     Ok(controls)
@@ -586,10 +718,22 @@ fn run_control(
     lib: &Path,
     id: &str,
     prefix: &dyn Fn(&str) -> Vec<String>,
+    positive: &Positive,
 ) -> Result<Option<Vec<String>>> {
     let Ok(modules) = lean.modules(path) else { return Ok(None) };
     let Ok(list) = lake::module_list(&modules) else { return Ok(None) };
-    build_imports(lean, &list).map_err(|e| Error::Other(format!("negative {id}: {e}")))?;
+    if let Some(project) = lean.project() {
+        let imports = lake::library_imports(project, &list)
+            .map_err(|e| Error::Other(format!("negative {id}: {e}")))?;
+        let foreign: Vec<&str> =
+            imports.difference(&positive.imports).map(String::as_str).collect();
+        if !foreign.is_empty() {
+            return Err(Error::Other(format!(
+                "negative {id}: the control imports library modules the positive run does not: {}",
+                foreign.join(" ")
+            )));
+        }
+    }
     util::create_dir(lib)?;
     let snapshot = BuildSnapshot::take(lib)?;
     let mut built = true;
@@ -949,41 +1093,76 @@ outside kept: true
         };
         let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
         let published = run::Published::of_run("entry_f4f02513");
-        let proved = prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published);
+        let proved = prove_guarded(
+            &mut lean,
+            Path::new("req.json"),
+            &lib,
+            &prefix,
+            &published,
+            &RunImports::default(),
+        );
         assert_data_eq!(
-            format!("{:?}\n{}", proved.map(|p| p.built), lean.calls.join("\n")),
+            format!("{:?}\n{}", proved.map(|p| p.0.built), lean.calls.join("\n")),
             str![[r#"
 Err(Refused { message: "the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504", exit: 1 })
 modules req.json
+prefix step build-Certified.x.Proofs
 build Certified.x.Proofs
 replay req.json
 "#]]
         );
     }
 
-    /// A run module that imports a library module outside the certify executable's closure: the
-    /// library modules build before the snapshot, so the guard allows the run's builds; when they
-    /// do not (no project to read the imports from), the run's builds write their oleans and the
-    /// guard refuses them.
-    #[test]
-    fn guarded_prove_builds_the_library_imports_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("lean");
-        let lib = project.join(".lake/build/lib/lean");
+    /// A project whose run modules import library modules outside the run: `Lib.Base` directly,
+    /// and `Lib.Extra`, which imports `Lib.Deep`, through `r.Proofs`.
+    fn import_project(root: &Path) -> (PathBuf, LeanReport, RunImports) {
+        let project = root.join("lean");
+        let mut digests = BTreeMap::new();
         for (path, text) in [
             ("Lib/Base.lean", "-- The library's base.\n"),
-            ("Lib/Extra.lean", "import Lib.Base\n"),
+            ("Lib/Deep.lean", "-- Deeper.\n"),
+            ("Lib/Extra.lean", "import Lib.Deep\n"),
             ("Certified/r/Gen.lean", "import Lib.Base\n"),
             ("Certified/r/Proofs.lean", "/- The proof. -/\nimport r.Gen\nimport Lib.Extra\n"),
         ] {
             util::write(&project.join(path), text).unwrap();
+            if let Some(m) = path.strip_prefix("Lib/") {
+                let module = format!("Lib.{}", m.trim_end_matches(".lean"));
+                digests.insert(module, util::sha256_hex(text.as_bytes()));
+            }
         }
         let mut modules: LeanReport = fixture("lean_report.json");
         modules.probes.insert("modules".into(), serde_json::json!(["r.Gen", "r.Proofs"]));
+        (project, modules, RunImports { pin: "p".into(), modules: digests })
+    }
+
+    /// A run module that imports library modules outside the certify executable's closure: each
+    /// listed one builds after the snapshot, through the step wrapper as the run's modules do, and
+    /// the guard allows them. An import the list does not name, a listed source that is not the
+    /// pin's, and a library module built through a listed one but not listed itself are refused;
+    /// and without a project to read the imports from, the run's builds write their oleans and the
+    /// guard refuses them.
+    #[test]
+    fn guarded_prove_builds_the_pinned_imports_in_the_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, modules, listed) = import_project(dir.path());
+        let lib = project.join(".lake/build/lib/lean");
         let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
         let published = run::Published::of_run("entry_f4f02513");
+        let mut unlisted = listed.clone();
+        unlisted.modules.remove("Lib.Extra");
+        let mut moved = listed.clone();
+        moved.modules.insert("Lib.Deep".into(), util::sha256_hex(b"-- Elsewhere.\n"));
+        let mut shallow = listed.clone();
+        shallow.modules.remove("Lib.Deep");
         let mut out = Vec::new();
-        for reads in [true, false] {
+        for (case, imports, reads) in [
+            ("listed", &listed, true),
+            ("unexpected import", &unlisted, true),
+            ("unverified pin", &moved, true),
+            ("unlisted dependency", &shallow, true),
+            ("no project", &listed, false),
+        ] {
             let _ = std::fs::remove_dir_all(&lib);
             let mut lean = lake::ScriptedLean {
                 modules: Some(modules.clone()),
@@ -994,28 +1173,163 @@ replay req.json
                 project: reads.then(|| project.clone()),
                 ..Default::default()
             };
-            let proved = prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published);
+            let proved =
+                prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published, imports);
             let shown = match proved {
-                Ok(p) => format!("built {:?}", p.built),
+                Ok((p, _)) => format!("built {:?}", p.built),
                 Err(e) => e.to_string(),
             };
-            out.push(format!("{}\n{}", lean.calls.join("\n"), shown));
+            out.push(format!("{case}:\n{}\n{}", lean.calls.join("\n"), shown));
         }
         assert_data_eq!(
             out.join("\n\n").replace(dir.path().to_str().unwrap(), "<tmp>"),
             str![[r#"
+listed:
 modules req.json
-library Lib.Base Lib.Extra
+prefix step build-import-Lib.Base
+build Lib.Base
+prefix step build-import-Lib.Extra
+build Lib.Extra
+prefix step build-r.Gen
 build r.Gen
+prefix step build-r.Proofs
 build r.Proofs
 replay req.json
 the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504
 
+unexpected import:
 modules req.json
+the run imports modules tools/certify/run_imports.json does not list: Lib.Extra
+
+unverified pin:
+modules req.json
+the source of Lib.Deep at <tmp>/lean/Lib/Deep.lean is not the pin's: its SHA-256 is 385a8a7aadd1de356f822b649a10da088e7b34912b81feb3ebc689be1da810fc, tools/certify/run_imports.json lists 00bacb1ef3e2f52c71077099ac816eca770d9de20b8c3d62f0fe5b3744268e0e
+
+unlisted dependency:
+modules req.json
+prefix step build-import-Lib.Base
+build Lib.Base
+prefix step build-import-Lib.Extra
+build Lib.Extra
+prefix step build-r.Gen
 build r.Gen
+prefix step build-r.Proofs
+build r.Proofs
+a sandboxed step changed oleans of modules it may not build (removed, rebuilt from source next run): guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Deep.olean
+
+no project:
+modules req.json
+prefix step build-r.Gen
+build r.Gen
+prefix step build-r.Proofs
 build r.Proofs
 a sandboxed step changed oleans of modules it may not build (removed, rebuilt from source next run): guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Base.olean
+guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Deep.olean
 guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Extra.olean
+"#]]
+        );
+    }
+
+    /// The positive run's artifacts are checked before and after each control: a control during
+    /// which one changes outside its guarded builds (here, its final check) fails the controls as
+    /// the driver's failure; one that leaves them passes. A control importing a library module the
+    /// positive run did not is refused before it builds anything.
+    #[test]
+    fn controls_keep_the_positive_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, _, _) = import_project(dir.path());
+        util::write(&project.join("Certified/r/neg/Proofs.lean"), "import r.Gen\n").unwrap();
+        util::write(&project.join("Certified/r/neg2/Proofs.lean"), "import Lib.Deep\n").unwrap();
+        let lib = project.join(".lake/build/lib/lean");
+        let gen_olean = lib.join("r/Gen.olean");
+        util::write(&gen_olean, "r.Gen").unwrap();
+        let positive = Positive::take(
+            &lib,
+            &["r.Gen".to_string()].into_iter().collect(),
+            ["Lib.Base".to_string()].into_iter().collect(),
+        )
+        .unwrap();
+        let request: CertifyRequest = fixture("certify_request.json");
+        let mutant = Mutant { path: PathBuf::from("neg.json"), request, sha256: Sha256([0; 32]) };
+        let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
+        let mut out = Vec::new();
+        for (case, control, rewrite) in [
+            ("unchanged", "r.neg.Proofs", None),
+            ("rewritten", "r.neg.Proofs", Some("check-final neg.json")),
+            ("foreign import", "r.neg2.Proofs", None),
+        ] {
+            util::write(&gen_olean, "r.Gen").unwrap();
+            let mut modules: LeanReport = fixture("lean_report.json");
+            modules.probes.insert("modules".into(), serde_json::json!([control]));
+            let mut lean = lake::ScriptedLean {
+                modules: Some(modules),
+                check_final: Some(fixture("lean_report.json")),
+                sources: Some(project.clone()),
+                lib: Some(lib.clone()),
+                project: Some(project.clone()),
+                rewrites: rewrite.map(|c| (c.to_string(), gen_olean.clone())).into_iter().collect(),
+                ..Default::default()
+            };
+            let got =
+                run_controls(&mut lean, std::slice::from_ref(&mutant), &lib, &prefix, &positive);
+            let shown = match got {
+                Ok(c) => c.iter().map(Control::line).collect::<Vec<_>>().join("\n"),
+                Err(e) => e.to_string(),
+            };
+            out.push(format!("{case}:\n{}\n{}", lean.calls.join("\n"), shown));
+        }
+        assert_data_eq!(
+            out.join("\n\n").replace(dir.path().to_str().unwrap(), "<tmp>"),
+            str![[r#"
+unchanged:
+modules neg.json
+prefix step negative-stage-opcode-r.neg.Proofs
+build r.neg.Proofs
+check-final neg.json
+negative stage-opcode: Lean wrote no report (expected stage mismatch)
+
+rewritten:
+modules neg.json
+prefix step negative-stage-opcode-r.neg.Proofs
+build r.neg.Proofs
+check-final neg.json
+negative stage-opcode: after the control, a positive-run artifact changed: <tmp>/lean/.lake/build/lib/lean/r/Gen.olean
+
+foreign import:
+modules neg.json
+negative stage-opcode: the control imports library modules the positive run does not: Lib.Deep
+"#]]
+        );
+    }
+
+    /// The workspace's run imports are for the solidity-lean pin and well formed; another pin, or a
+    /// digest that is not a SHA-256, is refused.
+    #[test]
+    fn run_imports_are_for_the_pin() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pin = crate::pins::parse_rev(
+            &util::read_to_string(&root.join(crate::pins::REV_PATH)).unwrap(),
+        )
+        .unwrap();
+        let path = root.join(RUN_IMPORTS_PATH);
+        let imports = RunImports::read(&path, &pin).unwrap();
+        assert!(imports.modules.contains_key("Certify.Data.Lowering"));
+        let other = RunImports::read(&path, "0000").unwrap_err().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("run_imports.json");
+        util::write(&bad, r#"{"pin": "p", "modules": {"Lib.Base": "00"}}"#).unwrap();
+        let digest = RunImports::read(&bad, "p").unwrap_err().to_string();
+        util::write(&bad, r#"{"pin": "p", "modules": {"Lib/Base": "00"}}"#).unwrap();
+        let name = RunImports::read(&bad, "p").unwrap_err().to_string();
+        assert_data_eq!(
+            format!("{other}\n{digest}\n{name}")
+                .replace(dir.path().to_str().unwrap(), "<tmp>")
+                .replace(root.to_str().unwrap(), "<root>")
+                .replace(&pin, "<pin>"),
+            str![[r#"
+<root>/tools/certify/run_imports.json is for solidity-lean <pin>, not the pin 0000
+<tmp>/run_imports.json: the digest of Lib.Base is not a SHA-256
+<tmp>/run_imports.json: Lib/Base is not a module name
 "#]]
         );
     }

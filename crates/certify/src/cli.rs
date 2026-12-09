@@ -1133,28 +1133,31 @@ pub fn run_prepare(
     let record_rel = format!("{staged}/{}", layout.record);
     let lib = build_dir.join("lib/lean");
     let published = run::Published::of_run(&request.name);
-    let (mut status, mut outcome, report, replay) =
-        match guard::prove_guarded(&mut lean, &request_path, &lib, &prefix, &published) {
-            Ok(proved) => {
-                let replay = Some(&proved.replay);
-                let status =
-                    run::decide(request.tier, &proved.check_final, replay, &published, &caveats);
-                let outcome =
-                    outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
-                (status, outcome, proved.check_final, Some(proved.replay))
-            }
-            Err(Error::Refused { message, .. } | Error::NotChecked(message)) => {
-                let report = LeanReport {
-                    module: request.module.clone(),
-                    tool: "solar-certify".into(),
-                    theorems: Vec::new(),
-                    probes: BTreeMap::new(),
-                    capabilities: Vec::new(),
-                };
-                (Status::Rejected, Outcome::Rejected(message), report, None)
-            }
-            Err(e) => return Err(e),
-        };
+    // The library modules the run may import, each with its source's SHA-256 at the pin.
+    let imports = guard::RunImports::read(&root.join(guard::RUN_IMPORTS_PATH), &co.pin)?;
+    let proved =
+        guard::prove_guarded(&mut lean, &request_path, &lib, &prefix, &published, &imports);
+    let (mut status, mut outcome, report, replay, positive) = match proved {
+        Ok((proved, positive)) => {
+            let replay = Some(&proved.replay);
+            let status =
+                run::decide(request.tier, &proved.check_final, replay, &published, &caveats);
+            let outcome =
+                outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
+            (status, outcome, proved.check_final, Some(proved.replay), Some(positive))
+        }
+        Err(Error::Refused { message, .. } | Error::NotChecked(message)) => {
+            let report = LeanReport {
+                module: request.module.clone(),
+                tool: "solar-certify".into(),
+                theorems: Vec::new(),
+                probes: BTreeMap::new(),
+                capabilities: Vec::new(),
+            };
+            (Status::Rejected, Outcome::Rejected(message), report, None, None)
+        }
+        Err(e) => return Err(e),
+    };
 
     // The negative controls: each mutant of the run's stages through Lean in its own directory,
     // passed when a report refuses it with the class solidity-lean's table expects
@@ -1185,7 +1188,11 @@ pub fn run_prepare(
                         let _ = writeln!(out, "{line}");
                         negatives.push(line);
                     }
-                    let controls = guard::run_controls(&mut lean, &mutants.written, &lib, &prefix)?;
+                    let positive = positive.as_ref().ok_or_else(|| {
+                        Error::Other("negative controls run only after a positive run".into())
+                    })?;
+                    let controls =
+                        guard::run_controls(&mut lean, &mutants.written, &lib, &prefix, positive)?;
                     for c in &controls {
                         let _ = writeln!(out, "{}", c.line());
                         negatives.push(c.line());

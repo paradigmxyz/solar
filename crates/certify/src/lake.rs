@@ -8,9 +8,9 @@
 //!
 //! - `lake env CERTIFY modules REQUEST`: writes the run's thin modules and a `lean_report` at the
 //!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
-//! - `lake build LIBRARY...`, once before them, of the modules outside the run that the modules of
-//!   that list import ([library_imports]), unguarded as the certify executable's build is
-//!   ([LakeLean::build_library]);
+//! - `lake build LIBRARY`, once per module outside the run that the modules of that list import
+//!   ([library_imports]), each listed with its source's SHA-256 at the pin
+//!   ([crate::guard::RunImports]), before them and through the step wrapper as they are;
 //! - `lake build MODULE`, once per module of that list, one module at a time;
 //! - `lake env CERTIFY replay REQUEST --toolchain DIR`: writes a `replay_receipt`;
 //! - `lake env CERTIFY check-final REQUEST`: writes the final check's `lean_report`.
@@ -348,8 +348,6 @@ pub struct LakeLean {
     /// The run's own directory and its steps' state while a negative control's steps run in
     /// the mutant's directory ([Self::enter_control]), put back by [Self::leave_controls].
     saved_run: Option<SavedRun>,
-    /// The library modules [Self::build_library] built in this run, which it never builds again.
-    pub library_built: BTreeSet<String>,
 }
 
 /// The run's [RUN_OUTPUTS], in that order, each opened once below the run's directory without
@@ -549,7 +547,6 @@ impl LakeLean {
             outputs: BTreeMap::new(),
             held_outputs: None,
             saved_run: None,
-            library_built: BTreeSet::new(),
         }
     }
 
@@ -790,48 +787,6 @@ impl LakeLean {
         argv.extend(build);
         argv.push(module.into());
         Invocation { argv, env, dir: self.project.clone(), keep_fds }
-    }
-
-    /// The build of the library modules a run imports ([library_imports]): `CERTIFY_WRAP`, then
-    /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE...`, lake the sysroot's
-    /// ([`IsoLean`]) with its variables, with neither the build prefix nor the run's words: no step
-    /// wraps it, as none wraps the certify executable's ([Self::freeze_checker]).
-    pub fn library_invocation(&self, modules: &[String]) -> Invocation {
-        let mut argv = self.settings.wrap.clone();
-        let (build, env) = self.lake_build();
-        argv.extend(build);
-        argv.extend(modules.iter().cloned());
-        Invocation { argv, env, dir: self.project.clone(), keep_fds: Vec::new() }
-    }
-
-    /// Builds the library modules `modules` that the run's modules import outside the run
-    /// ([library_imports]), before the guarded builds snapshot the package's build
-    /// ([crate::guard::prove_guarded]): they are the pinned checkout's, never the run's, so they
-    /// build unguarded as the certify executable does, each Lean process still in the sysroot's
-    /// sandbox. A module built once in the run is not built again. Refused without the sysroot or
-    /// when the build fails.
-    pub fn build_library(&mut self, modules: &[String]) -> Result<()> {
-        if self.iso.is_none() {
-            return Err(Error::refused(
-                "a build runs only from the sysroot whose lean sandboxes every Lean process lake starts",
-            ));
-        }
-        let todo: Vec<String> =
-            modules.iter().filter(|m| !self.library_built.contains(*m)).cloned().collect();
-        if todo.is_empty() {
-            return Ok(());
-        }
-        let status = self.library_invocation(&todo).run(&self.log)?;
-        if status != Some(0) {
-            return Err(Error::refused(format!(
-                "the library modules the run imports do not build: {} ({}; see {})",
-                todo.join(" "),
-                exit_words(status),
-                self.log
-            )));
-        }
-        self.library_built.extend(todo);
-        Ok(())
     }
 
     /// The words of a build after its prefix, `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB
@@ -1366,6 +1321,17 @@ pub fn library_imports(project: &Path, modules: &[String]) -> Result<BTreeSet<St
     Ok(out)
 }
 
+/// The source of the library module `module` in `project`: `<project>/PATH.lean`, `PATH` its name
+/// with slashes for dots.
+pub(crate) fn library_source(project: &Path, module: &str) -> PathBuf {
+    let mut path = project.to_path_buf();
+    let parts: Vec<&str> = module.split('.').collect();
+    let (last, dirs) = parts.split_last().expect("split yields one part");
+    path.extend(dirs);
+    path.push(format!("{last}.lean"));
+    path
+}
+
 /// The source of the run module `module` ([library_imports]).
 fn run_source(project: &Path, module: &str) -> PathBuf {
     let parts: Vec<&str> =
@@ -1382,7 +1348,7 @@ fn run_source(project: &Path, module: &str) -> PathBuf {
 
 /// The text of a run module's source at `path`, none when it is missing: opened without
 /// following a link or blocking, and refused unless it is a file of UTF-8.
-fn read_run_source(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_run_source(path: &Path) -> Result<Option<String>> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -1431,6 +1397,9 @@ pub struct ScriptedLean {
     /// The project whose run modules' imports the guarded proof reads
     /// ([crate::guard::StepLean::project]).
     pub project: Option<PathBuf>,
+    /// Files each rewritten (to `rewritten`) once the call before it is recorded, as a step that
+    /// writes outside what it may would.
+    pub rewrites: Vec<(String, PathBuf)>,
 }
 
 impl ScriptedLean {
@@ -1438,11 +1407,15 @@ impl ScriptedLean {
         v.clone().ok_or_else(|| Error::refused(format!("{step} wrote nothing")))
     }
 
-    /// Records the build of the library modules `modules` and writes their oleans as a build
-    /// does ([Self::sources]).
-    pub fn build_library(&mut self, modules: &[String]) -> Result<()> {
-        self.calls.push(format!("library {}", modules.join(" ")));
-        modules.iter().try_for_each(|m| self.write_oleans(m))
+    /// Records the call `call` and makes the rewrites it triggers ([Self::rewrites]).
+    pub fn record(&mut self, call: String) -> Result<()> {
+        for (after, path) in &self.rewrites {
+            if *after == call {
+                util::write(path, "rewritten")?;
+            }
+        }
+        self.calls.push(call);
+        Ok(())
     }
 
     /// Writes the oleans a build of `module` leaves ([Self::sources]).
@@ -1471,13 +1444,13 @@ impl ScriptedLean {
 
 impl Lean for ScriptedLean {
     fn modules(&mut self, request: &Path) -> Result<LeanReport> {
-        self.calls.push(format!("modules {}", request.display()));
+        self.record(format!("modules {}", request.display()))?;
         Self::answer(&self.modules, "modules")
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
         for m in modules {
-            self.calls.push(format!("build {m}"));
+            self.record(format!("build {m}"))?;
             if self.failing_module.as_deref() == Some(m) {
                 return Err(Error::NotChecked(format!("{m} does not check")));
             }
@@ -1487,12 +1460,12 @@ impl Lean for ScriptedLean {
     }
 
     fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
-        self.calls.push(format!("replay {}", request.display()));
+        self.record(format!("replay {}", request.display()))?;
         Self::answer(&self.replay, "replay")
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
-        self.calls.push(format!("check-final {}", request.display()));
+        self.record(format!("check-final {}", request.display()))?;
         Self::answer(&self.check_final, "check-final")
     }
 }
@@ -1591,7 +1564,6 @@ mod tests {
         let all = [
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
-            l.library_invocation(&["Certify.Data.Lowering".into(), "Lib.Extra".into()]),
             l.replay_invocation(req, Path::new("/work/run/out/replay_receipt.json")),
             l.check_final_invocation(req, Path::new("/work/run/out/check_final.json")),
         ]
@@ -1613,13 +1585,6 @@ CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
 slot -n 1 sandbox /work/lean/.lake/build env LEAN_NUM_THREADS=3 /opt/lean/bin/lake -KleanMemory=4000 build Certified.r.Final
-
-cd /work/lean
-LEAN_NUM_THREADS=2
-CERTIFY_LAKE_JOBS=3
-CERTIFY_LEAN_THREADS=2
-LEAN_MEMORY=4000
-slot -n 1 env LEAN_NUM_THREADS=3 /opt/lean/bin/lake -KleanMemory=4000 build Certify.Data.Lowering Lib.Extra
 
 cd /work/lean
 LEAN_NUM_THREADS=2

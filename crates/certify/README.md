@@ -268,9 +268,12 @@ is still admitted.
   `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
   `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
   lake, so they need no such cgroup. The library modules the run's modules import outside the
-  run (read from their headers) are built first, unguarded and once, as the certify executable
-  is: they are the pinned checkout's. The package's oleans are then snapshotted before the builds
-  and any change outside the module list Lean's report names fails the run (`guard_build.py`).
+  run (read from their headers) must each be listed in `tools/certify/run_imports.json`, which
+  holds the SHA-256 of every module's source at the solidity-lean pin it names, and every listed
+  source must be the pin's (`guard::RunImports`); anything else fails the run before any build.
+  The package's oleans are then snapshotted, those library modules built, each through the step
+  wrapper as the run's modules are, then the module list Lean's report names, and any change
+  outside that list and the listed library modules fails the run (`guard_build.py`).
 - The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
@@ -280,7 +283,10 @@ is still admitted.
   `negatives/<id>/` (`guard::write_mutants`), and goes through Lean there: the directory, held,
   is the one each step mounts, so Lean reads the mutant's request at
   `<mount>/certify_request.json` and writes only its reports. Each control's builds are guarded
-  as the run's are. A control passes when a report of its parts or its final check refuses some
+  as the run's are, but build no library module: a control importing one the run did not import
+  fails the controls. The positive run's oleans (its modules' and the listed library modules')
+  are checked byte-identical before and after each control (`guard::Positive`), and a change
+  fails the controls. A control passes when a report of its parts or its final check refuses some
   theorem with the class solidity-lean's table expects, wherever it does: the class alone is credited, not
   the obligation it is refused at. A run whose mutants cannot be written, or any of whose
   controls does not pass, records the caveat `negatives: ...` and stays below `CERTIFIED`, as

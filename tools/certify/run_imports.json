@@ -1,0 +1,23 @@
+{
+  "pin": "898c36d28be45fdc4b3e009f904af6f8a4d0cf1c",
+  "modules": {
+    "Certify.Audit.NonVacuity": "2bc51bcfb2c13e0b0a26f1a3daa71d7a50fe6398db673b6e1b1f70e870f92446",
+    "Certify.Data.Linearization": "0827ea4ec80ac8d10f8b317619203d9c25ca9c0549f78c903ab5cd4e1e9263a8",
+    "Certify.Data.Lowering": "a9808e217ab3af4cd13e3ac57ec5975cc73a6b802342a1fd724091d8cf9406fa",
+    "Certify.Data.Stage": "b88225f7e2e6cc50b6e195afcd8e1e5d6090d9eedf8b9effd0e91cfa3f1d1457",
+    "Certify.Frontend.Part": "ccbb226ad1e534d5ebf250faabd2de4b62546f3cc39f805755a6cb849e4fa91f",
+    "Certify.Shape.Common": "97a1f3648102bd611301cf6f9cb7b8aca6a9a134cd72419c2c41fea1285bbb7a",
+    "Certify.Shape.Ctor": "a0badc5a9d847cd85d475f1562a140736e3334cb3349c81f403af0570fe2f83f",
+    "Certify.Stages.Part": "b2df01c4f03a334e1d52a9a35ee2a29d6fef11d5dcd10deed6c32b1257914cf5",
+    "Certify.Statement.Command": "20916d9e32d6258a977aca49968a08a9a7fd79b6f28de6fbdfae26856a0eef78",
+    "Certify.Statement.Companion": "dddd8f98827f31f3d04088c8abb98ab10fd15b059e5281a319fa8efc851d65d3",
+    "Verify.Generic.CtorLoop": "48c2ee3d0af40af6a62c441f54d5daa7606622d73664c3f3c484c7f118162762",
+    "Verify.Generic.CtorWords": "1ba54094236970f57144690bae0a5419f2304c9059793e167c43ac116ab71628",
+    "Verify.Generic.Expected": "b108744b5252af4c724905e060d3518dcd062b66de66be9070cae18cf1f93181",
+    "Verify.ShapeBundle": "a1b8c1474dc4ac5ad9eaa26fd56cf72cd25e9bb8ca34cb94ae942ff2d4a5ddbd",
+    "Verify.ShapeGeneric": "eae737e0b31dd0bcce271a03f53fa1106df023db1fe06677fbcc332a0288cb7d",
+    "Verify.ShapeSpecExport": "9c0e4e40e364d204439628ad0b992345edfe4662b286d49cf6d7d87d8f2d9709",
+    "Verify.Spec.GhostStep": "dcd58dd87ee6b48c95c103a866605cbcb21b547ca0acb39769648f3e4ced0767",
+    "Verify.Spec.TreeMap": "b0bcb231bd54d9b89cc96a33ce118403e880f578e41235907aa5eb7feb02a4c3"
+  }
+}

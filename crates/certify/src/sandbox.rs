@@ -1150,6 +1150,18 @@ impl BuildSnapshot {
         Ok(Self { lib: lib.to_owned(), files })
     }
 
+    /// The files of the snapshot whose bytes differ now or that are gone, by path; a file new
+    /// since is none of them.
+    pub fn changed(&self) -> Result<Vec<String>> {
+        let after = Self::take(&self.lib)?;
+        Ok(self
+            .files
+            .iter()
+            .filter(|(p, h)| after.files.get(*p) != Some(*h))
+            .map(|(p, _)| p.clone())
+            .collect())
+    }
+
     /// Checks the build directory after the step: every file that is new, changed or gone since
     /// the snapshot must belong to a module in `allowed`, and none may now be a link. On failure
     /// the files of every changed module are removed (so that the next build compiles them again
