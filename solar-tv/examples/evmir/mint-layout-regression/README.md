@@ -165,9 +165,12 @@ The held-out benchmark is the total deployed runtime bytes of the pinned
 Morpho Blue contract at the corpus's Cancun settings. Each passing
 candidate compiles it twice and must produce identical outputs. Smaller
 runtimes rank higher and equal byte counts share a rank. The benchmark
-measures size on Morpho Blue. The correctness gate proves the selected
-ERC20Mock entries. The comparison records both timings and the difference
-from the single-agent binary for review.
+measures size on Morpho Blue, and every measured runtime must also replay
+Morpho's five ABI entries with the pinned storage and returns, so a size
+win from a miscompiled layout is rejected instead of ranked. The
+correctness gate proves the selected ERC20Mock entries. The comparison
+records both timings and the difference from the single-agent binary for
+review.
 
 The [transfer pilots](../../nanocodex-transfer/README.md) use the same
 adapter for a MIR storage-slot pass and a standalone Rust search.
