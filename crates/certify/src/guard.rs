@@ -367,8 +367,8 @@ pub struct Mutants {
     /// Each mutant, in the order of [`Mutation::ALL`].
     pub written: Vec<Mutant>,
     /// The mutations without a site, in the same order: an EVM IR mutation without one in the
-    /// final EVM IR, a MIR mutation without one in any lowered MIR stage. No control runs for
-    /// them.
+    /// final EVM IR, a MIR mutation without one in the lowered MIR stages it is tried on
+    /// ([`mutation_stages`]). No control runs for them.
     pub skipped: Vec<Mutation>,
 }
 
@@ -377,11 +377,15 @@ impl Mutants {
     pub fn skipped_lines(&self) -> Vec<String> {
         self.skipped
             .iter()
-            .map(|m| match m.is_mir() {
-                true => {
-                    format!("negative {}: skipped (no stage of the run has a site for it)", m.id())
-                }
-                false => format!("negative {}: skipped (no site in the final EVM IR)", m.id()),
+            .map(|m| {
+                let why = if m.edits_last_mir() {
+                    "no site in the last lowered MIR"
+                } else if m.is_mir() {
+                    "no lowered MIR stage after the first has a site for it"
+                } else {
+                    "no site in the final EVM IR"
+                };
+                format!("negative {}: skipped ({why})", m.id())
             })
             .collect()
     }
@@ -853,8 +857,8 @@ Err("no negative control ran")
 
     #[test]
     fn skipped_mutations() {
-        let mutants =
-            Mutants { written: Vec::new(), skipped: vec![Mutation::AddSub, Mutation::MirPhi] };
+        let skipped = vec![Mutation::AddSub, Mutation::MirPhi, Mutation::MirSwapResults];
+        let mutants = Mutants { written: Vec::new(), skipped };
         assert_data_eq!(
             mutants.skipped_lines().join(
                 "
@@ -862,7 +866,8 @@ Err("no negative control ran")
             ),
             str![[r#"
 negative evm-add-sub: skipped (no site in the final EVM IR)
-negative mir-wrote-phi: skipped (no stage of the run has a site for it)
+negative mir-wrote-phi: skipped (no lowered MIR stage after the first has a site for it)
+negative mir-swap-results: skipped (no site in the last lowered MIR)
 "#]]
         );
     }
