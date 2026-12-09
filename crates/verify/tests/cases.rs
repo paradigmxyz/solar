@@ -1392,6 +1392,11 @@ fn try_catch() {
     check("tests/cases/try_catch.sol")
 }
 
+#[test]
+fn public_internal_call() {
+    check("tests/cases/public_internal_call.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

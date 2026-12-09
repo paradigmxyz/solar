@@ -199,6 +199,9 @@ pub(crate) struct Vc<'p, 'a> {
     pub(crate) revert_sites: Vec<String>,
     /// Active `try` statement context while evaluating its external call or creation.
     try_ctx: Option<TryCtx>,
+    /// Whether the top-level function being verified is a non-payable entry point whose external
+    /// dispatcher enforces `msg.value == 0`.
+    non_payable_entry: bool,
     /// Stack of lexical scopes recording declarations so inner locals are removed (and any
     /// shadowed outer bindings restored) on block exit.
     local_scopes: Vec<Vec<SavedLocal<'p, 'a>>>,
@@ -422,6 +425,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             inv_entry: FxHashSet::default(),
             revert_sites: vec![],
             try_ctx: None,
+            non_payable_entry: false,
             local_scopes: vec![],
             spec_cond: vec![],
             lock_modset: std::cell::Cell::new(false),
@@ -1033,6 +1037,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             "(define-fun |pow2| ((e Int)) Int {t})
 "
         ));
+    }
+
+    /// The type range of a value read from an array, a mapping or a struct. A value held on a
+    /// feasible path is in range, but the term read may be one a write built under a path
+    /// condition (checked arithmetic is in range only where it didn't revert), so the fact holds
+    /// on the reading path only, not as a global axiom.
+    fn read_range(&mut self, r: &str) {
+        if self.guard == "false" {
+            return;
+        }
+        self.smt.send(&format!("(assert (=> {} {r}))\n", self.guard));
     }
 
     fn assume(&mut self, phi: &str) {
@@ -1835,10 +1850,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (f, ty) in &fields {
             let ft = format!("(|{sn}.{f}| {t})");
             if let Some(r) = ty.range(&ft) {
-                self.smt.send(&format!(
-                    "(assert {r})
-"
-                ));
+                self.read_range(&r);
             }
             self.env.insert(
                 f.clone(),
@@ -2895,17 +2907,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             )
         {
             if f.item.header.state_mutability() == ast::StateMutability::Payable {
-                let nb = format!(
-                    "(store {b} {t} (+ (select {b} {t}) {v}))",
-                    b = bal.t,
-                    t = this.t,
-                    v = val.t
-                );
+                let pre = format!("(select {} {})", bal.t, this.t);
+                self.read_range(&Ty::Uint(256).range(&pre).unwrap());
+                let nb = format!("(store {b} {t} (+ {pre} {v}))", b = bal.t, t = this.t, v = val.t);
                 self.bind("__balance", bal.ty.clone(), Self::val(bal.ty, nb));
             } else {
                 let zero = format!("(= {} 0)", val.t);
                 self.reverts_if(&format!("(not {zero})"));
                 self.assume(&zero);
+                self.non_payable_entry = true;
             }
         }
         self.old = Some(self.env.clone());
@@ -5449,7 +5459,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.bound.is_empty()
                             && let Some(r) = ty.range(&t)
                         {
-                            self.smt.send(&format!("(assert {r})\n"));
+                            self.read_range(&r);
                         }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
@@ -5470,7 +5480,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.bound.is_empty()
                             && let Some(r) = ty.range(&t)
                         {
-                            self.smt.send(&format!("(assert {r})\n"));
+                            self.read_range(&r);
                         }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
@@ -5999,10 +6009,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if self.bound.is_empty()
                     && let Some(r) = fty.range(&t)
                 {
-                    self.smt.send(&format!(
-                        "(assert {r})
-"
-                    ));
+                    self.read_range(&r);
                 }
                 let len = match fty {
                     Ty::Arr(_, Some(n)) => Some(n.to_string()),
@@ -8806,7 +8813,22 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
         let result = (|| -> R<Vec<Val>> {
-            if f.has_contract() {
+            // A `public` function's contract was proved under its external-entry assumptions
+            // (`msg.value == 0` when non-payable; `address(this).balance >= msg.value` when
+            // payable). An internal call from a payable or standalone internal caller skips the
+            // external dispatcher, so inline the body when possible instead of assuming those
+            // external-entry facts; otherwise check them at the call site.
+            let inline_public = f.is_entry()
+                && !library
+                && !self.non_payable_entry
+                && !f.trusted
+                && !f.opaque
+                && f.decreases.is_none()
+                && f.item.body.is_some()
+                && self.depth < 8
+                && !self.reaches_current(f)
+                && !self.unfolding.iter().any(|(cn, nm)| cn == &f.contract && nm == &f.name);
+            if f.has_contract() && !inline_public {
                 for r in &f.requires {
                     let v = self.eval_spec(r.expr)?;
                     self.check(
@@ -8829,6 +8851,35 @@ impl<'p, 'a> Vc<'p, 'a> {
                         f.name
                     );
                     self.check_invs(items, &kind, span);
+                    if !self.non_payable_entry {
+                        if f.item.header.state_mutability() == ast::StateMutability::Payable {
+                            if let (Some(bal), Some(this), Some(val)) = (
+                                self.env.get("__balance").cloned(),
+                                self.env.get("this").cloned(),
+                                self.env.get("msg.value").cloned(),
+                            ) {
+                                self.check(
+                                    &format!("(>= (select {} {}) {})", bal.t, this.t, val.t),
+                                    &format!(
+                                        "address(this).balance must be at least msg.value at an internal call of payable public function `{}` (its contract assumes external value credit)",
+                                        f.name
+                                    ),
+                                    span,
+                                    None,
+                                );
+                            }
+                        } else if let Some(val) = self.env.get("msg.value").cloned() {
+                            self.check(
+                                &format!("(= {} 0)", val.t),
+                                &format!(
+                                    "msg.value must be 0 at an internal call of non-payable public function `{}` (its contract assumes the external callvalue check)",
+                                    f.name
+                                ),
+                                span,
+                                None,
+                            );
+                        }
+                    }
                 }
                 // Its body is not executed here, so whether it reverts is known only through
                 // its succeeds-if: without one, the call may revert. A callee that can call back
