@@ -7,14 +7,23 @@ use std::{env, process::ExitCode};
 pub use input::Probe;
 
 mod input {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // The counter lives outside `Probe` so a candidate that replaces the probe
+    // cannot reset the number of observed reads.
+    static READS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn reset() {
+        READS.store(0, Ordering::SeqCst);
+    }
+
     pub struct Probe<'a> {
         bytes: &'a [u8],
-        reads: usize,
     }
 
     impl<'a> Probe<'a> {
         pub fn new(bytes: &'a [u8]) -> Self {
-            Self { bytes, reads: 0 }
+            Self { bytes }
         }
 
         pub fn len(&self) -> usize {
@@ -22,12 +31,12 @@ mod input {
         }
 
         pub fn at(&mut self, index: usize) -> u8 {
-            self.reads += 1;
+            READS.fetch_add(1, Ordering::SeqCst);
             self.bytes[index]
         }
 
         pub fn reads(&self) -> usize {
-            self.reads
+            READS.load(Ordering::SeqCst)
         }
     }
 }
@@ -44,6 +53,7 @@ fn valid(input: &[u8], needle: u8, result: usize) -> bool {
 
 fn check(input: &[u8], needle: u8) -> usize {
     let expected = reference(input, needle);
+    input::reset();
     let mut probe = Probe::new(input);
     let actual = lower_bound::lower_bound(&mut probe, needle);
     assert_eq!(actual, expected, "reference mismatch for {input:?} and {needle}");

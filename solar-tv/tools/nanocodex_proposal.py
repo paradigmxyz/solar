@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -15,6 +16,15 @@ from tools.mint_failure_bundle import BUNDLE_FILES, REVISION, TOOLCHAIN, read_bu
 ROOT = Path(__file__).resolve().parents[2]
 LAYOUT = "crates/codegen/src/backend/evm/ir/passes/block_layout.rs"
 ADAPTER = Path(__file__).with_suffix(".rs")
+
+
+def occurrences(text, needle):
+    count = 0
+    start = 0
+    while (index := text.find(needle, start)) >= 0:
+        count += 1
+        start = index + 1
+    return count
 
 
 def digest(data):
@@ -87,13 +97,22 @@ def build_adapter(sdk, run):
     )
     if status:
         raise ValueError(f"NanoCodex SDK adapter build exited with {status}")
-    return target / "debug/solar-tv-propose"
+    binary = target / "debug/solar-tv-propose"
+    private = run / "solar-tv-propose"
+    shutil.copyfile(binary, private)
+    return private
 
 
 def make_prompt(bundle, source):
+    manifest = read_bundle(bundle)
     evidence = {}
     for name in ("bundle.json", *BUNDLE_FILES):
-        data = (bundle / name).read_bytes()
+        path = bundle / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{name} must be a regular bundle file")
+        data = path.read_bytes()
+        if name in manifest["files"] and digest(data) != manifest["files"][name]:
+            raise ValueError(f"{name} changed after validation")
         evidence[name] = data.hex() if name.endswith(".bin") else data.decode()
     return f"""The attached data is a replay-confirmed Solar block layout regression.
 Propose a small general repair to the archived {LAYOUT}.
@@ -133,7 +152,7 @@ def edit_source(source, response):
             not isinstance(old, str)
             or not isinstance(new, str)
             or not old
-            or candidate.count(old) != 1
+            or occurrences(candidate, old) != 1
         ):
             raise ValueError("each edit must match the candidate source exactly once")
         candidate = candidate.replace(old, new, 1)

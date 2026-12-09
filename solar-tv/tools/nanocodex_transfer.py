@@ -35,7 +35,13 @@ FAILURES = (
 
 
 def fingerprints(directory, names):
-    return {name: mint.fingerprint(directory / name) for name in names}
+    values = {}
+    for name in names:
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{name} must be a regular case file")
+        values[name] = mint.fingerprint(path)
+    return values
 
 
 def checker_pins(args):
@@ -296,7 +302,10 @@ def saved_patch(previous, case, name, receipt, source, source_path):
             "the saved response did not use the exact same prompt and source"
         )
     for artifact in ("response.txt", "nanocodex.log"):
-        shutil.copyfile(previous / artifact, case / artifact)
+        path = previous / artifact
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{artifact} must be a regular saved artifact")
+        shutil.copyfile(path, case / artifact)
     staged = proposal.stage_patch(case, source, source_path)
     if staged["patch_sha256"] != old["patch_sha256"]:
         raise ValueError("the saved response did not reproduce its recorded patch")
@@ -398,9 +407,12 @@ def verify_compiler(args, case, checkout, output, record):
     for name, fixture in (
         ("concrete", "zero-stride.mir"),
         ("symbolic", "symbolic-stride.mir"),
+        ("nonzero", "nonzero-stride.mir"),
     ):
         before = case / fixture
         after = lower(output, compiler, before, name, args.timeout)
+        if "storage_array_element_slot" in after.read_text():
+            raise ValueError(f"{name} lowering left the slot operation")
         proof = check_mir(args, output, world_path, before, after, f"{name}-proof")
         if proof["status"] != "verified" or proof["evidence"] != "kernel-proof":
             raise ValueError(
