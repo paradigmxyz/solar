@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-from validator import audit, evaluate
+from validator import audit, caller_replay, evaluate
 from validator.common import Inconclusive, Unsupported
 
 from tools import mint_failure_bundle as mint
@@ -172,6 +172,16 @@ def benchmark(directory, compiler, case, inputs, remaining):
     }
 
 
+def held_out(directory, compiler, case, inputs, remaining, harness, replay, timeout):
+    """Measure the held-out size and prove the runtime still behaves correctly."""
+    result = benchmark(directory, compiler, case, inputs, remaining)
+    runtime = (directory / "first" / "runtime.bin").read_bytes()
+    receipts = caller_replay.replay(
+        runtime, directory / "abi", str(harness), str(replay), timeout
+    )
+    return result, receipts
+
+
 def baseline_proofs(args, bundle, archive, old, replay):
     baseline = args.baseline.resolve()
     prior, receipt = verifier.check_pins(
@@ -257,8 +267,15 @@ def check_candidate(args, folder, output, receipt, cache, case, inputs):
             )
             compiler = verifier.verify_candidate(config, output, row, remaining, cache)
             row["stage"] = "benchmark"
-            row["benchmark"] = benchmark(
-                output / "held-out", compiler, case, inputs, remaining
+            row["benchmark"], row["held_out"] = held_out(
+                output / "held-out",
+                compiler,
+                case,
+                inputs,
+                remaining,
+                args.bin_dir.resolve() / "solar",
+                args.bin_dir.resolve() / "solar-tv-replay",
+                args.timeout,
             )
             remaining()
             row.update(status="accepted", stage="complete")
@@ -304,12 +321,15 @@ def compare(args):
     output = (args.report_dir or run / "comparison").resolve()
     output.mkdir()
     case, inputs = held_out_input()
-    measure = benchmark(
+    measure, baseline_held_out = held_out(
         output / "single-agent",
         args.baseline_compiler.resolve(),
         case,
         inputs,
         lambda: args.timeout,
+        old,
+        replay,
+        args.timeout,
     )
     rows = {}
     for name, receipt in receipts.items():
@@ -330,6 +350,7 @@ def compare(args):
         "proposal_wall_seconds": batch["proposal_wall_seconds"],
         "single_agent": {
             "benchmark": measure,
+            "held_out_abi": baseline_held_out,
             "proposal_elapsed_seconds_including_setup": single["elapsed_seconds"],
             "verification_seconds_including_controls": baseline["elapsed_seconds"],
             "verdict_sha256": mint.fingerprint(args.baseline_verdict),
