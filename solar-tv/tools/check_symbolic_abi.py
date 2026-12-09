@@ -663,6 +663,10 @@ def lowered_passes(directory, module, first):
         chain.append((name, current, after))
         current = after
     entry_proof.require(chain and not pairs, "incomplete lowered pass chain")
+    entry_proof.require(
+        chain[-1][0] == "lower-evm-shaped",
+        "lowered pass chain ends before lower-evm-shaped",
+    )
     return chain
 
 

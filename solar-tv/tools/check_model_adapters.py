@@ -745,6 +745,8 @@ def main():
         "--fixture", choices=("Entry", "Routes", "AdapterRoutes"), action="append"
     )
     args = parser.parse_args()
+    compiler_bytes = args.solar.read_bytes()
+    replay_bytes = args.replay.read_bytes()
     args.output.mkdir(parents=True)
     upstream = args.solidity_lean
     if (
@@ -850,13 +852,21 @@ def main():
         adapter = folder / "ModelAdapters.lean"
         adapter.write_text("import ModelPaths\n" + extra + SCOPE + COMPOSITION + suffix)
         output = lean(adapter, folder, search, axioms=count)
+        entry_proof.require(
+            digest(args.solar.read_bytes()) == digest(compiler_bytes),
+            "compiler binary changed during the run",
+        )
+        entry_proof.require(
+            digest(args.replay.read_bytes()) == digest(replay_bytes),
+            "replay binary changed during the run",
+        )
         report = {
             "lean": TOOLCHAIN,
             "solidity_lean": SOURCE_PIN,
             "ethlib": ETHLIB_PIN,
             "compiler": compiler,
-            "compiler_sha256": digest(args.solar.read_bytes()),
-            "replay_sha256": digest(args.replay.read_bytes()),
+            "compiler_sha256": digest(compiler_bytes),
+            "replay_sha256": digest(replay_bytes),
             "runtime_sha256": digest(image),
             "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
             "source_sha256": digest(fixture.read_bytes()),
