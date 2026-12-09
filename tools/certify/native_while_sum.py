@@ -12,7 +12,13 @@ import generic
 import loop_cuts
 import loop_final
 import spec_connect
-from native_counter import HERE, command, sha_file
+from native_counter import (
+    HERE,
+    command,
+    copy_build_cache,
+    pinned_checkout,
+    sha_file,
+)
 
 
 class NativeAudit:
@@ -136,17 +142,19 @@ def prove(args):
         SOLAR_VERIFY_Z3=str(args.z3.resolve(strict=True)),
     )
     pin = (HERE / "solidity-lean.rev").read_text().strip()
-    if generic.git(base, "rev-parse", "HEAD") != pin:
-        raise ValueError("solidity-lean HEAD differs from the certification pin")
-    generic.git(base, "diff", "--quiet", "HEAD", "--")
+    pinned_checkout(base, pin, os.environ)
     solc_pin = spec_connect.pinned_solc(base, str(solc))
     if isinstance(solc_pin, str):
         raise ValueError(solc_pin)
     lean_dir = out / "solidity-lean"
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(lean_dir))
     generic.git(lean_dir, "checkout", "--quiet", "--detach", pin)
-    generic.git(base, "diff", "--quiet", "HEAD", "--")
-    command(["cp", "-cR", cache / ".lake", lean_dir / ".lake"], out, os.environ)
+    copy_build_cache(cache, lean_dir, out, os.environ)
+    command(
+        ["lake", "-R", f"-KleanMemory={args.memory_mb}", "build", "+Certify.Audit:olean"],
+        lean_dir,
+        os.environ,
+    )
 
     src = HERE / "examples/while_sum.sol"
     source_sha = sha_file(src)

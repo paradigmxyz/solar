@@ -849,9 +849,35 @@ def pinned_solc(cwd, given=None):
     import os
 
     gen = pathlib.Path(cwd) / "scripts/refinement/gen.sh"
-    if not gen.is_file():
+    # Read the recipe from HEAD, never the mutable working tree: after the checkout's
+    # HEAD check a writer can edit gen.sh and choose a different expected digest.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_GRAFT_FILE",
+    ):
+        env.pop(key, None)
+    try:
+        committed = subprocess.run(
+            ["git", "-C", str(cwd), "show", "HEAD:scripts/refinement/gen.sh"],
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        committed = None
+    if committed is not None and committed.returncode == 0:
+        text = committed.stdout.decode()
+    elif gen.is_file():
+        text = gen.read_text()
+    else:
         return f"{gen} is missing, so the pinned solc is not known"
-    text = gen.read_text()
     ver = re.search(r"^solc_version=(\S+)$", text, re.MULTILINE)
     sha = re.search(r"^solc_sha256=([0-9a-f]{64})$", text, re.MULTILINE)
     if not ver or not sha:
