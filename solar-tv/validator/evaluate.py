@@ -18,7 +18,7 @@ from collections import defaultdict
 from itertools import zip_longest
 from pathlib import Path
 
-from . import abi_group, audit
+from . import abi_group, audit, native
 from .check import run
 from .common import Unsupported
 
@@ -189,9 +189,6 @@ def final_call_case(case, row):
 
 
 def audit_command(solar, row, target, timeout):
-    replay = Path(solar).with_name(
-        "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-    )
     return [
         str(TV / "solar-tv"),
         row["layer"],
@@ -199,7 +196,7 @@ def audit_command(solar, row, target, timeout):
         "--solar",
         solar,
         "--replay",
-        str(replay),
+        native.default(solar),
         "--timeout",
         str(timeout),
         "--evm-version",
@@ -295,9 +292,11 @@ def evaluate_case(
     capture_ids=(),
     valid_heap=False,
     funded_calls=False,
+    source=None,
 ):
     folder.mkdir()
-    source = inputs(case)
+    if source is None:
+        source = inputs(case)
     (folder / "input.json").write_text(json.dumps(source))
     baseline, baseline_seconds = compile_input(solar, source, folder)
     captured, capture_seconds = compile_input(solar, source, folder, capture=True)
@@ -437,9 +436,7 @@ def evaluate_case(
                     "--solar",
                     solar,
                     "--replay",
-                    Path(solar).with_name(
-                        "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-                    ),
+                    native.default(solar),
                     "--output",
                     bundle,
                     "--timeout",
@@ -461,10 +458,18 @@ def evaluate_case(
                             )
                         record = json.loads((bundle / "mir.json").read_text())
                     else:
+                        status = "unsupported"
+                        diagnostic = process.stderr
+                        if (bundle / "result.json").is_file():
+                            result = json.loads((bundle / "result.json").read_text())
+                            status = result.get("status", status)
+                            diagnostic = result.get("diagnostic", diagnostic)
+                        if status not in audit.STATUSES:
+                            status = "error"
                         record = {
                             "version": 1,
-                            "status": "unsupported",
-                            "diagnostic": process.stderr,
+                            "status": status,
+                            "diagnostic": diagnostic,
                         }
                     audit.write(target, record)
                 record = json.loads(target.read_text())
@@ -596,9 +601,7 @@ def evaluate_case(
             and candidate["region"]
             and check["status"] == "verified"
         ]
-        replay = Path(solar).with_name(
-            "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-        )
+        replay = native.default(solar)
         start = time.monotonic()
         try:
             record = abi_group.compose(
@@ -729,11 +732,7 @@ def main():
     report = {
         "version": 1,
         "compiler_sha256": digest(Path(solar).read_bytes()),
-        "replay_sha256": digest(
-            Path(solar)
-            .with_name("solar-tv-replay" + (".exe" if os.name == "nt" else ""))
-            .read_bytes()
-        ),
+        "replay_sha256": digest(Path(native.default(solar)).read_bytes()),
         "compiler_version": subprocess.check_output(
             [solar, "--version"], text=True
         ).strip(),
