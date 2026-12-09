@@ -8,6 +8,9 @@
 //!
 //! - `lake env CERTIFY modules REQUEST`: writes the run's thin modules and a `lean_report` at the
 //!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
+//! - `lake build LIBRARY...`, once before them, of the modules outside the run that the modules of
+//!   that list import ([library_imports]), unguarded as the certify executable's build is
+//!   ([LakeLean::build_library]);
 //! - `lake build MODULE`, once per module of that list, one module at a time;
 //! - `lake env CERTIFY replay REQUEST --toolchain DIR`: writes a `replay_receipt`;
 //! - `lake env CERTIFY check-final REQUEST`: writes the final check's `lean_report`.
@@ -345,6 +348,8 @@ pub struct LakeLean {
     /// The run's own directory and its steps' state while a negative control's steps run in
     /// the mutant's directory ([Self::enter_control]), put back by [Self::leave_controls].
     saved_run: Option<SavedRun>,
+    /// The library modules [Self::build_library] built in this run, which it never builds again.
+    pub library_built: BTreeSet<String>,
 }
 
 /// The run's [RUN_OUTPUTS], in that order, each opened once below the run's directory without
@@ -544,6 +549,7 @@ impl LakeLean {
             outputs: BTreeMap::new(),
             held_outputs: None,
             saved_run: None,
+            library_built: BTreeSet::new(),
         }
     }
 
@@ -777,10 +783,61 @@ impl LakeLean {
     /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE`, lake the sysroot's
     /// ([`IsoLean`]) with its variables.
     pub fn build_invocation(&self, module: &str) -> Invocation {
-        let s = &self.settings;
-        let mut argv = s.wrap.clone();
+        let mut argv = self.settings.wrap.clone();
         let (words, keep_fds) = self.run_words();
         argv.extend(step::with_args(&self.build_prefix, &words));
+        let (build, env) = self.lake_build();
+        argv.extend(build);
+        argv.push(module.into());
+        Invocation { argv, env, dir: self.project.clone(), keep_fds }
+    }
+
+    /// The build of the library modules a run imports ([library_imports]): `CERTIFY_WRAP`, then
+    /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE...`, lake the sysroot's
+    /// ([`IsoLean`]) with its variables, with neither the build prefix nor the run's words: no step
+    /// wraps it, as none wraps the certify executable's ([Self::freeze_checker]).
+    pub fn library_invocation(&self, modules: &[String]) -> Invocation {
+        let mut argv = self.settings.wrap.clone();
+        let (build, env) = self.lake_build();
+        argv.extend(build);
+        argv.extend(modules.iter().cloned());
+        Invocation { argv, env, dir: self.project.clone(), keep_fds: Vec::new() }
+    }
+
+    /// Builds the library modules `modules` that the run's modules import outside the run
+    /// ([library_imports]), before the guarded builds snapshot the package's build
+    /// ([crate::guard::prove_guarded]): they are the pinned checkout's, never the run's, so they
+    /// build unguarded as the certify executable does, each Lean process still in the sysroot's
+    /// sandbox. A module built once in the run is not built again. Refused without the sysroot or
+    /// when the build fails.
+    pub fn build_library(&mut self, modules: &[String]) -> Result<()> {
+        if self.iso.is_none() {
+            return Err(Error::refused(
+                "a build runs only from the sysroot whose lean sandboxes every Lean process lake starts",
+            ));
+        }
+        let todo: Vec<String> =
+            modules.iter().filter(|m| !self.library_built.contains(*m)).cloned().collect();
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let status = self.library_invocation(&todo).run(&self.log)?;
+        if status != Some(0) {
+            return Err(Error::refused(format!(
+                "the library modules the run imports do not build: {} ({}; see {})",
+                todo.join(" "),
+                exit_words(status),
+                self.log
+            )));
+        }
+        self.library_built.extend(todo);
+        Ok(())
+    }
+
+    /// The words of a build after its prefix, `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB
+    /// build`, lake the sysroot's ([`IsoLean`]), and the variables it runs with.
+    fn lake_build(&self) -> (Vec<String>, Vec<(String, String)>) {
+        let s = &self.settings;
         let mut env = s.env();
         let lake = match &self.iso {
             Some(iso) => {
@@ -789,15 +846,14 @@ impl LakeLean {
             }
             None => self.lake(),
         };
-        argv.extend([
+        let argv = vec![
             "env".into(),
             format!("LEAN_NUM_THREADS={}", s.jobs),
             lake,
             format!("-KleanMemory={}", s.memory_mb),
             "build".into(),
-            module.into(),
-        ]);
-        Invocation { argv, env, dir: self.project.clone(), keep_fds }
+        ];
+        (argv, env)
     }
 
     /// With a run directory ([Self::staging]), what a build's step wrapper gets: the words that
@@ -1199,6 +1255,160 @@ pub fn prove(lean: &mut dyn Lean, request: &Path, published: &Published) -> Resu
     Ok(Proved { modules, built, replay, check_final })
 }
 
+/// The modules the header of the Lean source `text` imports, in order: after blanks and comments
+/// (`--` to the line's end, `/- -/` nested), an optional `module` and `prelude`, then each
+/// `[public] [meta] import [all] NAME`, up to the first other word or a name that is not a
+/// module name ([is_module_name]).
+pub fn header_imports(text: &str) -> Vec<String> {
+    let mut words = HeaderWords(text).peekable();
+    let mut out = Vec::new();
+    words.next_if_eq(&"module");
+    words.next_if_eq(&"prelude");
+    loop {
+        words.next_if_eq(&"public");
+        words.next_if_eq(&"meta");
+        if words.next() != Some("import") {
+            break;
+        }
+        words.next_if_eq(&"all");
+        match words.next() {
+            Some(name) if is_module_name(name) => out.push(name.to_owned()),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The words of a Lean source, skipping blanks and comments; a word ends at a blank or a comment
+/// outside `«»`.
+struct HeaderWords<'a>(&'a str);
+
+impl<'a> Iterator for HeaderWords<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let s = loop {
+            let s = self.0.trim_start();
+            if let Some(rest) = s.strip_prefix("--") {
+                self.0 = rest.split_once('\n').map_or("", |(_, r)| r);
+            } else if s.starts_with("/-") {
+                self.0 = after_block_comment(s);
+            } else {
+                break s;
+            }
+        };
+        if s.is_empty() {
+            self.0 = s;
+            return None;
+        }
+        let mut quoted = false;
+        let end = s
+            .char_indices()
+            .find(|&(i, c)| {
+                match c {
+                    '«' => quoted = true,
+                    '»' => quoted = false,
+                    _ => {}
+                }
+                !quoted
+                    && (c.is_whitespace() || s[i..].starts_with("--") || s[i..].starts_with("/-"))
+            })
+            .map_or(s.len(), |(i, _)| i);
+        let (word, rest) = s.split_at(end);
+        self.0 = rest;
+        Some(word)
+    }
+}
+
+/// What follows the block comment `s` starts with (`/-`, nested), empty when it never ends.
+fn after_block_comment(s: &str) -> &str {
+    let b = s.as_bytes();
+    let (mut depth, mut i) = (0usize, 0);
+    while i + 1 < b.len() {
+        match (b[i], b[i + 1]) {
+            (b'/', b'-') => {
+                depth += 1;
+                i += 2;
+            }
+            (b'-', b'/') => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return &s[i..];
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    ""
+}
+
+/// The library modules the run's modules `modules` import, directly or through other modules of
+/// the run: every module a header names ([header_imports]) whose first component is none of the
+/// run's modules'. A run module's source is `<project>/Certified/PATH.lean` ([RUN_LIBRARY]),
+/// `PATH` its name with slashes for dots (a name under `Certified` already, `<project>/PATH.lean`);
+/// a missing one is skipped, its build refuses it, and a link or anything but a file is refused.
+pub fn library_imports(project: &Path, modules: &[String]) -> Result<BTreeSet<String>> {
+    let roots: BTreeSet<&str> = modules.iter().filter_map(|m| m.split('.').next()).collect();
+    let mut seen: BTreeSet<String> = modules.iter().cloned().collect();
+    let mut todo = modules.to_vec();
+    let mut out = BTreeSet::new();
+    while let Some(module) = todo.pop() {
+        let Some(text) = read_run_source(&run_source(project, &module))? else { continue };
+        for import in header_imports(&text) {
+            if !roots.contains(import.split('.').next().unwrap_or_default()) {
+                out.insert(import);
+            } else if seen.insert(import.clone()) {
+                todo.push(import);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The source of the run module `module` ([library_imports]).
+fn run_source(project: &Path, module: &str) -> PathBuf {
+    let parts: Vec<&str> =
+        module.split('.').map(|c| c.trim_start_matches('«').trim_end_matches('»')).collect();
+    let mut path = project.to_path_buf();
+    if parts.first() != Some(&RUN_LIBRARY) {
+        path.push(RUN_LIBRARY);
+    }
+    let (last, dirs) = parts.split_last().expect("split yields one part");
+    path.extend(dirs);
+    path.push(format!("{last}.lean"));
+    path
+}
+
+/// The text of a run module's source at `path`, none when it is missing: opened without
+/// following a link or blocking, and refused unless it is a file of UTF-8.
+fn read_run_source(path: &Path) -> Result<Option<String>> {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path);
+    let mut file = match opened {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(Error::refused(format!(
+                "{} is a symbolic link: the run's imports are read only from its own modules",
+                path.display()
+            )));
+        }
+        Err(e) => return Err(Error::io(format!("reading {}", path.display()), e)),
+    };
+    let fail = |e| Error::io(format!("reading {}", path.display()), e);
+    if !file.metadata().map_err(fail)?.is_file() {
+        return Err(Error::refused(format!("{} is not a file", path.display())));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(fail)?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| Error::refused(format!("{} is not UTF-8", path.display())))
+}
+
 /// A [`Lean`] that answers with given documents and records what it was asked, for tests.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptedLean {
@@ -1212,11 +1422,50 @@ pub struct ScriptedLean {
     pub check_final: Option<LeanReport>,
     /// Each call, in order: the step and its argument.
     pub calls: Vec<String>,
+    /// The Lean project whose sources the builds read, as lake does: with [Self::lib], each build
+    /// writes an `.olean` for its module and every module it imports, directly or not, that has
+    /// none yet (a module's source is `Certified/PATH.lean` or `PATH.lean` there).
+    pub sources: Option<PathBuf>,
+    /// The package's library build directory the builds write to.
+    pub lib: Option<PathBuf>,
+    /// The project whose run modules' imports the guarded proof reads
+    /// ([crate::guard::StepLean::project]).
+    pub project: Option<PathBuf>,
 }
 
 impl ScriptedLean {
     fn answer<T: Clone>(v: &Option<T>, step: &str) -> Result<T> {
         v.clone().ok_or_else(|| Error::refused(format!("{step} wrote nothing")))
+    }
+
+    /// Records the build of the library modules `modules` and writes their oleans as a build
+    /// does ([Self::sources]).
+    pub fn build_library(&mut self, modules: &[String]) -> Result<()> {
+        self.calls.push(format!("library {}", modules.join(" ")));
+        modules.iter().try_for_each(|m| self.write_oleans(m))
+    }
+
+    /// Writes the oleans a build of `module` leaves ([Self::sources]).
+    fn write_oleans(&self, module: &str) -> Result<()> {
+        let (Some(sources), Some(lib)) = (&self.sources, &self.lib) else { return Ok(()) };
+        let mut todo = vec![module.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(m) = todo.pop() {
+            let path = m.replace('.', "/");
+            let olean = lib.join(format!("{path}.olean"));
+            if !seen.insert(m.clone()) || olean.exists() {
+                continue;
+            }
+            let rel = format!("{path}.lean");
+            let source = [sources.join(RUN_LIBRARY).join(&rel), sources.join(&rel)]
+                .into_iter()
+                .find(|p| p.exists());
+            if let Some(source) = source {
+                todo.extend(header_imports(&util::read_to_string(&source)?));
+            }
+            util::write(&olean, &m)?;
+        }
+        Ok(())
     }
 }
 
@@ -1232,6 +1481,7 @@ impl Lean for ScriptedLean {
             if self.failing_module.as_deref() == Some(m) {
                 return Err(Error::NotChecked(format!("{m} does not check")));
             }
+            self.write_oleans(m)?;
         }
         Ok(())
     }
@@ -1341,6 +1591,7 @@ mod tests {
         let all = [
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
+            l.library_invocation(&["Certify.Data.Lowering".into(), "Lib.Extra".into()]),
             l.replay_invocation(req, Path::new("/work/run/out/replay_receipt.json")),
             l.check_final_invocation(req, Path::new("/work/run/out/check_final.json")),
         ]
@@ -1368,6 +1619,13 @@ LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
+slot -n 1 env LEAN_NUM_THREADS=3 /opt/lean/bin/lake -KleanMemory=4000 build Certify.Data.Lowering Lib.Extra
+
+cd /work/lean
+LEAN_NUM_THREADS=2
+CERTIFY_LAKE_JOBS=3
+CERTIFY_LEAN_THREADS=2
+LEAN_MEMORY=4000
 CERTIFY_REPLAY_MEMORY=8000
 CERTIFY_REPLAY_SHARDS=1
 /opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean --document /work/run/out/replay_receipt.json
@@ -1379,6 +1637,53 @@ CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
 /opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json --report /work/run/out/check_final.json
 "#]]
+        );
+    }
+
+    #[test]
+    fn header_imports_end_at_the_first_command() {
+        let text = "/- a /- nested -/ comment -/\n-- a line\nmodule\nprelude\nimport A.B -- after\n\
+            public import C\nmeta import all D.«x»\npublic meta import E/- c -/import F\n\n\
+            import G\nnamespace X\nimport H\n";
+        assert_eq!(header_imports(text), ["A.B", "C", "D.«x»", "E", "F", "G"]);
+        assert_eq!(header_imports("import A\nimport «a b»\nimport B\n"), ["A"]);
+        assert_eq!(header_imports("import A\n/- open"), ["A"]);
+        assert!(header_imports("theorem t : True := trivial\nimport A\n").is_empty());
+    }
+
+    /// The library imports are those of the run's modules and of the run modules they import,
+    /// outside the run; a missing module is skipped and a link refused.
+    #[test]
+    fn library_imports_of_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        for (path, text) in [
+            ("Certified/r/Proofs.lean", "import r.Gen\nimport Lib.Extra\n"),
+            ("Certified/r/Gen.lean", "import Lib.Base\nimport Certify.Data.Lowering\n"),
+            ("Certified/r/Other.lean", "import Lib.Unread\n"),
+            ("Lib/Extra.lean", "import Lib.Unread\n"),
+        ] {
+            util::write(&project.join(path), text).unwrap();
+        }
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let imports = library_imports(project, &list(&["r.Proofs", "r.Missing"])).unwrap();
+        assert_eq!(
+            imports.into_iter().collect::<Vec<_>>(),
+            ["Certify.Data.Lowering", "Lib.Base", "Lib.Extra"]
+        );
+        let imports = library_imports(project, &list(&["Certified.r.Gen"])).unwrap();
+        assert_eq!(imports.into_iter().collect::<Vec<_>>(), ["Certify.Data.Lowering", "Lib.Base"]);
+        std::os::unix::fs::symlink(
+            project.join("Lib/Extra.lean"),
+            project.join("Certified/r/Link.lean"),
+        )
+        .unwrap();
+        let shown = refusal(library_imports(project, &list(&["r.Link"])));
+        assert_data_eq!(
+            shown.replace(project.to_str().unwrap(), "<tmp>"),
+            str![
+                "<tmp>/Certified/r/Link.lean is a symbolic link: the run's imports are read only from its own modules"
+            ]
         );
     }
 
@@ -1433,6 +1738,7 @@ LEAN_MEMORY=4000
             replay: Some(receipt()),
             check_final: Some(report("check_final.json")),
             calls: Vec::new(),
+            ..Default::default()
         }
     }
 

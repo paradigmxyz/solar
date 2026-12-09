@@ -158,6 +158,17 @@ pub trait StepLean: Lean {
 
     /// Puts back the run's own steps after a negative control.
     fn leave_controls(&mut self) {}
+
+    /// The Lean project whose run modules' sources give the library modules they import
+    /// ([lake::library_imports]); none reads none.
+    fn project(&self) -> Option<&Path> {
+        None
+    }
+
+    /// Builds the library modules `modules` unguarded ([lake::LakeLean::build_library]).
+    fn build_library(&mut self, _modules: &[String]) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl StepLean for lake::LakeLean {
@@ -180,15 +191,45 @@ impl StepLean for lake::LakeLean {
     fn leave_controls(&mut self) {
         Self::leave_controls(self)
     }
+
+    fn project(&self) -> Option<&Path> {
+        Some(&self.project)
+    }
+
+    fn build_library(&mut self, modules: &[String]) -> Result<()> {
+        Self::build_library(self, modules)
+    }
 }
 
 impl StepLean for lake::ScriptedLean {
     fn set_build_prefix(&mut self, _prefix: Vec<String>) {}
+
+    fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+
+    fn build_library(&mut self, modules: &[String]) -> Result<()> {
+        Self::build_library(self, modules)
+    }
 }
 
-/// [`lake::prove`] with the build guarded: the package's build under `lib` is snapshotted after
-/// the module list is known and checked once the builds end, allowing changes only to the modules
-/// the list names; each module builds under `prefix(unit)` (the step wrapper).
+/// Builds the library modules the modules of `list` import outside the run
+/// ([lake::library_imports]) before the guard snapshots the package's build: they are the pinned
+/// checkout's, never the run's, so they build unguarded as the certify executable does, and the
+/// guard still allows the guarded builds to change only the modules of `list`.
+fn build_imports(lean: &mut dyn StepLean, list: &[String]) -> Result<()> {
+    let Some(project) = lean.project() else { return Ok(()) };
+    let imports: Vec<String> = lake::library_imports(project, list)?.into_iter().collect();
+    if imports.is_empty() {
+        return Ok(());
+    }
+    lean.build_library(&imports)
+}
+
+/// [`lake::prove`] with the build guarded: once the module list is known and the library modules
+/// it imports are built ([lake::LakeLean::build_library]), the package's build under `lib` is
+/// snapshotted, and checked once the builds end, allowing changes only to the modules the list
+/// names; each module builds under `prefix(unit)` (the step wrapper).
 pub fn prove_guarded(
     lean: &mut dyn StepLean,
     request: &Path,
@@ -198,6 +239,7 @@ pub fn prove_guarded(
 ) -> Result<Proved> {
     let modules = lean.modules(request)?;
     let built = lake::module_list(&modules)?;
+    build_imports(lean, &built)?;
     util::create_dir(lib)?;
     let snapshot = BuildSnapshot::take(lib)?;
     let mut status = Ok(());
@@ -500,9 +542,11 @@ pub fn controls_verdict(
 /// then their builds, whose failure is expected, and the final check when every module built,
 /// and reads the classes from the reports its parts and the final check wrote
 /// ([`control_classes`]), never from the modules step's own report, which only plans. Each
-/// control's builds are guarded as the run's are ([`prove_guarded`]): the package's build under
-/// `lib` is snapshotted before them and checked after, allowing changes only to the modules of
-/// the control's own module list. A control whose builds changed any other olean, or whose step
+/// control's builds are guarded as the run's are ([`prove_guarded`]): the library modules its
+/// modules import are built first, unguarded ([lake::library_imports]; one that does not build
+/// fails the controls as the driver's failure), then the package's build under `lib` is
+/// snapshotted before them and checked after, allowing changes only to the modules of the
+/// control's own module list. A control whose builds changed any other olean, or whose step
 /// wrapper refused to start a build, fails the controls as the driver's failure, never as a
 /// control that passed or failed. After each control's builds the frozen checker is checked
 /// unchanged ([`StepLean::check_frozen`]); a change is the driver's failure. The run's own steps
@@ -541,6 +585,7 @@ fn run_control(
 ) -> Result<Option<Vec<String>>> {
     let Ok(modules) = lean.modules(path) else { return Ok(None) };
     let Ok(list) = lake::module_list(&modules) else { return Ok(None) };
+    build_imports(lean, &list).map_err(|e| Error::Other(format!("negative {id}: {e}")))?;
     util::create_dir(lib)?;
     let snapshot = BuildSnapshot::take(lib)?;
     let mut built = true;
@@ -907,6 +952,65 @@ Err(Refused { message: "the kernel replay of the closure of Certified.entry_f4f0
 modules req.json
 build Certified.x.Proofs
 replay req.json
+"#]]
+        );
+    }
+
+    /// A run module that imports a library module outside the certify executable's closure: the
+    /// library modules build before the snapshot, so the guard allows the run's builds; when they
+    /// do not (no project to read the imports from), the run's builds write their oleans and the
+    /// guard refuses them.
+    #[test]
+    fn guarded_prove_builds_the_library_imports_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("lean");
+        let lib = project.join(".lake/build/lib/lean");
+        for (path, text) in [
+            ("Lib/Base.lean", "-- The library's base.\n"),
+            ("Lib/Extra.lean", "import Lib.Base\n"),
+            ("Certified/r/Gen.lean", "import Lib.Base\n"),
+            ("Certified/r/Proofs.lean", "/- The proof. -/\nimport r.Gen\nimport Lib.Extra\n"),
+        ] {
+            util::write(&project.join(path), text).unwrap();
+        }
+        let mut modules: LeanReport = fixture("lean_report.json");
+        modules.probes.insert("modules".into(), serde_json::json!(["r.Gen", "r.Proofs"]));
+        let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
+        let published = run::Published::of_run("entry_f4f02513");
+        let mut out = Vec::new();
+        for reads in [true, false] {
+            let _ = std::fs::remove_dir_all(&lib);
+            let mut lean = lake::ScriptedLean {
+                modules: Some(modules.clone()),
+                replay: Some(fixture("replay_receipt.json")),
+                check_final: Some(fixture("lean_report.json")),
+                sources: Some(project.clone()),
+                lib: Some(lib.clone()),
+                project: reads.then(|| project.clone()),
+                ..Default::default()
+            };
+            let proved = prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published);
+            let shown = match proved {
+                Ok(p) => format!("built {:?}", p.built),
+                Err(e) => e.to_string(),
+            };
+            out.push(format!("{}\n{}", lean.calls.join("\n"), shown));
+        }
+        assert_data_eq!(
+            out.join("\n\n").replace(dir.path().to_str().unwrap(), "<tmp>"),
+            str![[r#"
+modules req.json
+library Lib.Base Lib.Extra
+build r.Gen
+build r.Proofs
+replay req.json
+the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504
+
+modules req.json
+build r.Gen
+build r.Proofs
+a sandboxed step changed oleans of modules it may not build (removed, rebuilt from source next run): guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Base.olean
+guard_build: changed outside the modules this step may build: <tmp>/lean/.lake/build/lib/lean/Lib/Extra.olean
 "#]]
         );
     }
