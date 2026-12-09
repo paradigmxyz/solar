@@ -10,6 +10,7 @@ from pathlib import Path
 
 from validator import evaluate, heap_entry, world
 from validator.check import run
+from validator.common import Unsupported
 
 ROOT = evaluate.ROOT
 sys.path.insert(0, str(ROOT / "fuzz/fandango"))
@@ -26,11 +27,33 @@ MODES = {"gas": (True, 200), "none": (False, 200), "size": (True, 1)}
 
 
 def save(path, value):
-    path.write_bytes(evaluate.stable(value) + b"\n")
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(evaluate.stable(value) + b"\n")
+    os.replace(temporary, path)
 
 
 def load(path):
     return json.loads(path.read_text())
+
+
+def mode_request(request, mode):
+    enabled, runs = MODES[mode]
+    return {
+        **request,
+        "settings": {
+            **request["settings"],
+            "optimizer": {"enabled": enabled, "runs": runs},
+        },
+    }
+
+
+def mismatched_modes(row):
+    modes = {
+        mode.removeprefix("solar-")
+        for sequence in row.get("sequences", [])
+        for mode in sequence.get("differences", [])
+    }
+    return modes or set(MODES)
 
 
 def erc20_case():
@@ -43,7 +66,8 @@ def erc20_case():
 def sources(args):
     for path in sorted(args.solsmith.glob("*.sol")):
         case = {
-            "name": path.stem,
+            "name": f"solsmith-{path.stem}",
+            "lane": "solsmith",
             "source": path.name,
             "contract": "FandangoRuntime",
             "sha256": evaluate.digest(path.read_bytes()),
@@ -55,7 +79,11 @@ def sources(args):
         }
         yield case, request, path
     for path in sorted(args.fandango.glob("*.sol")):
-        case = {**erc20_case(), "name": path.stem}
+        case = {
+            **erc20_case(),
+            "name": f"fandango-{path.stem}",
+            "lane": "fandango",
+        }
         request = evaluate.inputs(case)
         request["sources"][case["source"]] = {"content": path.read_text()}
         yield case, request, path
@@ -151,7 +179,7 @@ def sequences(cast):
             encode("balanceOf(address)", other),
             encode("totalSupply()"),
         ]
-        for amount in (0, 1, 7, 256)
+        for amount in (0, 1, 7, 512, 1023)
     ]
     return harness, token
 
@@ -186,7 +214,11 @@ def replay_sequence(args, directory, images, sequence, index):
             fixture_file,
             {"version": 1, "gas": GAS, "accounts": accounts, "calldata": calldata},
         )
-        result = observe_step(args, fixture_file, images)
+        try:
+            result = observe_step(args, fixture_file, images)
+        except Unsupported as error:
+            history.append({"status": "unsupported", "error": str(error)})
+            return {"status": "unsupported", "step": step, "history": history}
         history.append(result)
         if result["differences"]:
             return {"status": "mismatch", "step": step, "history": history}
@@ -207,14 +239,15 @@ def replay_sequence(args, directory, images, sequence, index):
 def compare_runtime(args, inputs, attempts):
     harness, token = sequences(args.cast)
     reports = []
-    for case, _, path in inputs:
-        directory = args.output / case["name"]
-        directory.mkdir()
+    for case, request, path in inputs:
+        directory = args.output / "cases" / case["name"]
+        directory.mkdir(parents=True)
         shutil.copyfile(path, directory / "source.sol")
         modes = attempts[case["name"]]
         report = {
             "name": case["name"],
-            "source_sha256": evaluate.digest(path.read_bytes()),
+            "lane": case.get("lane"),
+            "source_sha256": evaluate.digest(evaluate.stable(request)),
             "attempts": {mode: str(folder) for mode, (_, folder) in modes.items()},
             "compile": {mode: status for mode, (status, _) in modes.items()},
         }
@@ -285,47 +318,71 @@ def main():
         "archive" not in case for case, _, _ in inputs
     ):
         parser.error("both source lanes need at least one Solidity program")
+    if os.environ.get("SOLAR_TV_GAS") in {"exact", "refine"}:
+        parser.error("SOLAR_TV_GAS would override the sampled gas policy")
+    fingerprints = {
+        name: evaluate.digest(path.read_bytes())
+        for name, path in (
+            ("solar", args.solar),
+            ("solc", args.solc),
+            ("replay", args.replay),
+        )
+    }
     runtime = compare_runtime(args, inputs, compile_campaign(args, inputs))
     report = {
         "fork": FORK,
         "gas_budget": GAS,
-        "fingerprints": {
-            name: evaluate.digest(path.read_bytes())
-            for name, path in (
-                ("solar", args.solar),
-                ("solc", args.solc),
-                ("replay", args.replay),
-            )
-        },
+        "fingerprints": fingerprints,
         "runtime": runtime,
     }
     summary = args.output / "report.json"
     save(summary, report)
+    failed = any(row["status"] != "equal" for row in runtime)
     if not args.runtime_only:
         by_name = {case["name"]: (case, request) for case, request, _ in inputs}
+        for name, path in (
+            ("solar", args.solar),
+            ("solc", args.solc),
+            ("replay", args.replay),
+        ):
+            if evaluate.digest(path.read_bytes()) != fingerprints[name]:
+                raise SystemExit(f"{name} binary changed during the campaign")
         selected = [row for row in runtime if row["status"] == "mismatch"]
         for lane in ("solsmith", "fandango"):
             passing = [
                 row
                 for row in runtime
-                if row["name"].startswith(lane) and row["status"] == "equal"
+                if row.get("lane") == lane and row["status"] == "equal"
             ]
-            selected.extend(sorted(passing, key=lambda row: row["source_sha256"])[:2])
+            distinct = []
+            seen = set()
+            for row in sorted(passing, key=lambda item: item["source_sha256"]):
+                if row["source_sha256"] in seen:
+                    continue
+                seen.add(row["source_sha256"])
+                distinct.append(row)
+            selected.extend(distinct[:2])
         report["solar_tv"] = []
         for row in selected:
             case, request = by_name[row["name"]]
-            checks = evaluate.evaluate_case(
-                case,
-                str(args.solar),
-                args.output / f"tv-{row['name']}",
-                BUDGET,
-                7,
-                8,
-                source=request,
-            )
-            report["solar_tv"].append(checks)
-            save(summary, report)
-    return int(any(row["status"] != "equal" for row in runtime))
+            modes = mismatched_modes(row) if row["status"] == "mismatch" else {"gas"}
+            for mode in sorted(modes):
+                checks = evaluate.evaluate_case(
+                    case,
+                    str(args.solar),
+                    args.output / "tv" / row["name"] / mode,
+                    BUDGET,
+                    7,
+                    8,
+                    source=mode_request(request, mode),
+                )
+                report["solar_tv"].append(checks)
+                save(summary, report)
+                failed = failed or any(
+                    check["status"] in {"counterexample", "error"}
+                    for check in checks["checks"]
+                )
+    return int(failed)
 
 
 if __name__ == "__main__":

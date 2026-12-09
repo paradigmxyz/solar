@@ -113,7 +113,8 @@ def replay(
 def default(solar: str) -> str:
     configured = os.getenv("SOLAR_TV_REPLAY")
     if configured:
-        return configured
+        path = Path(configured)
+        return str(path.resolve()) if path.exists() else configured
     suffix = ".exe" if os.name == "nt" else ""
     return str(Path(solar).parent / f"solar-tv-replay{suffix}")
 

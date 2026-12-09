@@ -458,10 +458,18 @@ def evaluate_case(
                             )
                         record = json.loads((bundle / "mir.json").read_text())
                     else:
+                        status = "unsupported"
+                        diagnostic = process.stderr
+                        if (bundle / "result.json").is_file():
+                            result = json.loads((bundle / "result.json").read_text())
+                            status = result.get("status", status)
+                            diagnostic = result.get("diagnostic", diagnostic)
+                        if status not in audit.STATUSES:
+                            status = "error"
                         record = {
                             "version": 1,
-                            "status": "unsupported",
-                            "diagnostic": process.stderr,
+                            "status": status,
+                            "diagnostic": diagnostic,
                         }
                     audit.write(target, record)
                 record = json.loads(target.read_text())
