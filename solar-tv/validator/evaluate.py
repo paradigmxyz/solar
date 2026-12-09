@@ -143,9 +143,12 @@ def pass_coverage(rows, checks):
 
 
 def compile_input(solar, source, directory, *, capture=False, timeout=120):
+    from . import sandbox
+
     args = [solar, "--standard-json", "-j1"]
     if capture:
         args += [f"-Zsolar-tv={directory}", "-Zsolar-tv-capture"]
+    args = sandbox.wrap(args)
     start = time.monotonic()
     result = subprocess.run(
         args,

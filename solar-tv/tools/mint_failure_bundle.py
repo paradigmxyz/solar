@@ -40,8 +40,14 @@ BUNDLE_FILES = (
 
 
 def run(args, timeout):
+    from validator import sandbox
+
     return subprocess.run(
-        args, text=True, capture_output=True, check=False, timeout=timeout
+        sandbox.wrap(args),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
     )
 
 
