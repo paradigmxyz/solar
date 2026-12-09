@@ -16,7 +16,7 @@ use crate::{
 use solar_certify_schema::{
     Body, Sha256,
     lean::{LeanReport, TheoremStatus},
-    manifest::{StageKind, StageManifest},
+    manifest::{StageEntry, StageKind, StageManifest},
     request::CertifyRequest,
     stage::Stage,
 };
@@ -345,12 +345,11 @@ impl Mutants {
     }
 }
 
-/// The mutants of a run: for each EVM IR mutation, the final EVM IR (the last stage of
-/// `manifest`, the run's stage manifest, that is not lowered MIR), and for each MIR mutation the
-/// first lowered MIR stage it has a site in, edited, each in its own directory under the run's
-/// directory `dir` ([`negatives::write_mutant`]), with its request written there as
-/// `negatives/<id>/certify_request.json`, and the mutations without such a site. An EVM IR
-/// mutation without a site in the final EVM IR is skipped, never applied to an earlier stage.
+/// The mutants of a run: each mutation applied to the first of its stages ([`mutation_stages`])
+/// of `manifest`, the run's stage manifest, that it has a site in, edited, each in its own
+/// directory under the run's directory `dir` ([`negatives::write_mutant`]), with its request
+/// written there as `negatives/<id>/certify_request.json`, and the mutations without such a
+/// site. A mutation without a site in its stages is skipped, never applied to another stage.
 /// The stages are read from `stages_dir`. The mutants an earlier run left (`negatives/`) are
 /// removed first, so no stale mutant's request or report is read as this run's. Refuses a run
 /// for which no mutation has a site, which would run no control, and, before writing any mutant,
@@ -375,16 +374,9 @@ pub fn write_mutants(
     }
     let mut mutants = Mutants::default();
     let mut planned = Vec::new();
-    let final_evm = manifest.stages.iter().rfind(|e| e.kind != StageKind::Mir);
     for &mutation in Mutation::ALL {
         let mut written = false;
-        // NOTE: an EVM IR mutation edits the final EVM IR only, as the mutant table's rows and
-        // Lean's stage plan say; with no site there it is skipped rather than moved earlier.
-        let stages: Vec<_> = match mutation.is_mir() {
-            true => manifest.stages.iter().filter(|e| e.kind == StageKind::Mir).collect(),
-            false => final_evm.into_iter().collect(),
-        };
-        for entry in stages {
+        for entry in mutation_stages(manifest, mutation) {
             let stage = read(&entry.file)?;
             let input = match (&entry.previous, mutation.needs_input()) {
                 (Some(prev), true) => Some(read(prev)?),
@@ -425,6 +417,22 @@ pub fn write_mutants(
         mutants.written.push(Mutant { path, request, sha256 });
     }
     Ok(mutants)
+}
+
+/// The stages of `manifest` a mutation may edit, in the order [`write_mutants`] tries them, as
+/// the stage its Lean entry names ([`Mutation::lean_id`]) says: for an EVM IR mutation the final
+/// EVM IR (`<last>`, the last stage that is not lowered MIR), for a mutation of the last MIR
+/// (`<last-mir>`) the last lowered MIR stage, and for any other MIR mutation (`<mir>`) every
+/// lowered MIR stage after the first (whose pass input is not a stage), in order.
+pub fn mutation_stages(manifest: &StageManifest, mutation: Mutation) -> Vec<&StageEntry> {
+    let stages = &manifest.stages;
+    // NOTE: a mutation with one stage is skipped when that stage has no site, rather than moved
+    // to an earlier stage Lean's entry does not name.
+    match (mutation.is_mir(), mutation.edits_last_mir()) {
+        (false, _) => stages.iter().rfind(|e| e.kind != StageKind::Mir).into_iter().collect(),
+        (true, true) => stages.iter().rfind(|e| e.kind == StageKind::Mir).into_iter().collect(),
+        (true, false) => stages.iter().filter(|e| e.kind == StageKind::Mir).skip(1).collect(),
+    }
 }
 
 /// Removes the modules an earlier run's negative controls left in the solidity-lean checkout
@@ -901,5 +909,47 @@ build Certified.x.Proofs
 replay req.json
 "#]]
         );
+    }
+
+    /// Each mutation is tried on the stages its Lean entry names: the two `<last-mir>-*` controls
+    /// on the last lowered MIR stage only, never an earlier one, the other MIR controls on every
+    /// lowered MIR stage after the first in order, and the EVM IR controls on the final EVM IR.
+    #[test]
+    fn mutations_edit_the_stage_lean_names() {
+        let mut manifest: StageManifest = fixture("stage_manifest.json");
+        let entry = manifest.stages[0].clone();
+        let stage = |file: &str, kind| StageEntry { file: file.into(), kind, ..entry.clone() };
+        manifest.stages = vec![
+            stage("Stage0.json", StageKind::Mir),
+            stage("Mir1.json", StageKind::Mir),
+            stage("Mir2.json", StageKind::Mir),
+            stage("Sched.json", StageKind::Sched),
+            stage("Evm0.json", StageKind::Evm),
+            stage("Evm1.json", StageKind::Evm),
+        ];
+        let lines: Vec<_> = Mutation::ALL
+            .iter()
+            .map(|&m| {
+                let files: Vec<_> =
+                    mutation_stages(&manifest, m).iter().map(|e| e.file.as_str()).collect();
+                format!("{} ({}): {}", m.id(), m.lean_id(), files.join(" "))
+            })
+            .filter(|l| l.contains("mir-") || l.starts_with("evm-no-callvalue-check "))
+            .collect();
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+evm-no-callvalue-check (<last>-no-callvalue-check): Evm1.json
+mir-wrote (<mir>-wrote): Mir1.json Mir2.json
+mir-wrote-cast (<mir>-wrote-cast): Mir1.json Mir2.json
+mir-wrote-phi (<mir>-wrote-phi): Mir1.json Mir2.json
+mir-wrote-op (<mir>-wrote-op): Mir1.json Mir2.json
+mir-swap-results (<last-mir>-swap-results): Mir2.json
+mir-unbound-result (<last-mir>-unbound-result): Mir2.json
+"#]]
+        );
+        for &m in Mutation::ALL {
+            assert_eq!(m.edits_last_mir(), m.lean_id().starts_with("<last-mir>-"), "{}", m.id());
+        }
     }
 }

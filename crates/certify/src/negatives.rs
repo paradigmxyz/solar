@@ -176,12 +176,16 @@ impl Mutation {
     pub fn lean_id(self) -> String {
         let id = self.id();
         match self {
-            Self::MirSwapResults | Self::MirUnboundResult => {
-                format!("<last-mir>-{}", &id["mir-".len()..])
-            }
+            _ if self.edits_last_mir() => format!("<last-mir>-{}", &id["mir-".len()..]),
             _ if self.is_mir() => format!("<mir>-{}", &id["mir-".len()..]),
             _ => format!("<last>-{}", &id["evm-".len()..]),
         }
+    }
+
+    /// Whether it edits the last lowered MIR stage only, as its Lean entry (`<last-mir>-*`) says,
+    /// rather than the output of any MIR pass.
+    pub const fn edits_last_mir(self) -> bool {
+        matches!(self, Self::MirSwapResults | Self::MirUnboundResult)
     }
 
     /// Whether it edits lowered MIR (otherwise scheduled or later EVM IR).
