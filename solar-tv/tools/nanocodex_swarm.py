@@ -353,6 +353,10 @@ def compare(args):
 
 
 def main():
+    if not os.environ.get("NANOCODEX_SANDBOX"):
+        raise SystemExit(
+            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
+        )
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser(

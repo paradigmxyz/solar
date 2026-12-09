@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 from tools.mint_failure_bundle import BUNDLE_FILES, REVISION, TOOLCHAIN, read_bundle
+from validator import sandbox
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYOUT = "crates/codegen/src/backend/evm/ir/passes/block_layout.rs"
@@ -42,6 +43,7 @@ def git(directory, *args):
 
 
 def run_logged(args, directory, log, timeout, *, env=None, stdin=None, stdout=None):
+    args = sandbox.wrap(args)
     with (
         log.open("wb") as diagnostics,
         subprocess.Popen(
@@ -201,6 +203,10 @@ def stage_patch(run, source, source_path):
 
 
 def main():
+    if not os.environ.get("NANOCODEX_SANDBOX"):
+        raise SystemExit(
+            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
+        )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--nanocodex", type=Path, required=True)

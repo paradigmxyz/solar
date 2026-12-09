@@ -459,6 +459,10 @@ def verify(args, directory, verdict, remaining):
 
 
 def main():
+    if not os.environ.get("NANOCODEX_SANDBOX"):
+        raise SystemExit(
+            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
+        )
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "proposal", "archive", "bin-dir", "build-dir", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
