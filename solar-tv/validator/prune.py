@@ -211,11 +211,11 @@ theorem roots : MIR.FunctionDCE.rootsKept before after = true := by decide
 theorem contextual {State Saved Observation : Type}
  (step : (body : MIR.FunctionDCE.Body) → State → MIR.FunctionDCE.Action body.targets State Saved Observation)
  (resume : Saved → State → State) (finish : State → Observation)
- (fuel : Nat) (machine : MIR.FunctionDCE.Machine State Saved)
+ (steps : Nat) (machine : MIR.FunctionDCE.Machine State Saved)
  (valid : MIR.FunctionDCE.Valid (after.map Prod.fst) machine) :
- MIR.FunctionDCE.run before step resume finish fuel machine =
-   MIR.FunctionDCE.run after step resume finish fuel machine :=
- MIR.FunctionDCE.certificate before after bodies closure step resume finish fuel machine valid
+ MIR.FunctionDCE.run before step resume finish steps machine =
+   MIR.FunctionDCE.run after step resume finish steps machine :=
+ MIR.FunctionDCE.certificate before after bodies closure step resume finish steps machine valid
 theorem entry_kept (name : String) (body : MIR.FunctionDCE.Body)
  (present : (name,body) ∈ before) (root : body.root = true) : name ∈ after.map Prod.fst :=
  MIR.FunctionDCE.roots_preserved before after roots name body present root
