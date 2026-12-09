@@ -27,7 +27,13 @@ The seeded search misses a match at the last index. The replay of
 independent partition check cover sorted inputs with lengths zero through
 six, six representative byte values, and all 256 needles. The partition
 must lie in bounds, with smaller bytes before it and greater or equal bytes
-from it onward. The probe accessor also checks every requested index.
+from it onward.
+
+The candidate runs in a child process that never sees the input buffer. It
+reads bytes through a probe service owned by a trusted supervisor, which
+rejects out-of-range requests, counts every read, and computes the verdict
+from the reference and the partition invariant. A candidate that prints a
+forged answer or exits early cannot change the supervisor's result.
 
 For the held-out cost measurement, test all 256 needles on a sorted
 4,096-byte buffer. Count input probes for the accepted patch and the linear
