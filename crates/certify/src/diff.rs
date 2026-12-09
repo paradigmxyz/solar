@@ -3,7 +3,10 @@
 use crate::{Error, Result, run::Export, util};
 use serde::Deserialize;
 use solar_certify_schema::Sha256;
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub(crate) const RECEIPT: &str = "diff.json";
 
@@ -69,13 +72,42 @@ impl Report {
     }
 }
 
+fn source_identity(
+    path: &Path,
+) -> Result<(u64, Option<std::time::SystemTime>, Option<u64>)> {
+    let metadata =
+        std::fs::metadata(path).map_err(|e| Error::io("reading the differential source", e))?;
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        Some(metadata.ino())
+    };
+    #[cfg(not(unix))]
+    let inode = None;
+    Ok((metadata.len(), metadata.modified().ok(), inode))
+}
+
 /// Run the operator's cross-check binary and write its evidence only after checking its bindings.
 pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
+    // A rerun that refuses must not leave the previous run's agreement receipt behind.
+    let receipt_path = dir.join(RECEIPT);
+    match std::fs::remove_file(&receipt_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::io("clearing the differential receipt", error)),
+    }
     if check.export.manifest.evm_version != "osaka" {
         return Err(Error::refused("the differential runner requires Osaka bytecode"));
     }
     let source =
         check.source.canonicalize().map_err(|e| Error::io("locating differential source", e))?;
+    // Bind the bytes the request names, and notice a source swapped while the tool runs:
+    // the legs reopen the path, so a hash taken only after they finish proves too little.
+    let source_bytes = util::read(&source)?;
+    if util::sha256(&source_bytes) != check.source_sha256 {
+        return Err(Error::refused("the differential source differs from its request digest"));
+    }
+    let before = source_identity(&source)?;
     let tool_sha256 = util::sha256_file(check.tool)?;
     let scratch = tempfile::Builder::new()
         .prefix("solar-certify-diff-")
@@ -87,6 +119,10 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
         check.tool.canonicalize().map_err(|e| Error::io("locating differential runner", e))?,
     );
     command
+        .current_dir(scratch.path())
+        .env("HOME", scratch.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .arg("check")
         .arg("--source")
         .arg(&source)
@@ -114,7 +150,19 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
     for option in check.options {
         command.arg("--solar-option").arg(option);
     }
-    let output = command.output().map_err(|e| Error::io("running the differential check", e))?;
+    // The tool elaborates Lean derived from the source. Give it a read-only home and a
+    // throwaway writable scratch, so the check cannot write outside the run's work tree.
+    let sandbox = crate::sandbox::SandboxConfig::home_from_env(scratch.path())?;
+    let child = crate::sandbox::spawn(&mut command, &sandbox)?;
+    let output =
+        child.wait_with_output().map_err(|e| Error::io("running the differential check", e))?;
+    if util::read(&source)? != source_bytes || source_identity(&source)? != before {
+        let work = scratch.keep();
+        return Err(Error::refused(format!(
+            "the differential source changed while the check ran, see {}",
+            work.display(),
+        )));
+    }
     if !output.status.success() {
         let work = scratch.keep();
         return Err(Error::refused(format!(
@@ -140,6 +188,6 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
     let receipt = serde_json::json!({ "tool_sha256": tool_sha256, "report": report_json });
     let receipt = serde_json::to_string_pretty(&receipt)
         .map_err(|e| Error::refused(format!("encoding differential receipt: {e}")))?;
-    util::write(&dir.join(RECEIPT), format!("{receipt}\n"))?;
+    util::write(&receipt_path, format!("{receipt}\n"))?;
     Ok(report.compared)
 }
