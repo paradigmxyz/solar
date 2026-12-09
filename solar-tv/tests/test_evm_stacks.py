@@ -1,11 +1,12 @@
 """Symbolic block entries, live stack observations, and EVM terminal outcomes."""
 
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from test_cli import ROOT, check
+from test_cli import ROOT, SOLAR, check
 
 
 class EvmStackTests(unittest.TestCase):

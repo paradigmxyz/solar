@@ -23,7 +23,7 @@ use crate::{
         Function, FunctionId, InstId, MirPhase, Module,
         analysis::{AliasAnalysis, CfgInfo, LocalSummaryCache, MemoryCallSummaries},
         pass_manager::{
-            mir_output_name, parse_pass_pipeline, print_pass_diff, run_passes_inner,
+            PassRuns, mir_output_name, parse_pass_pipeline, print_pass_diff, run_passes_inner,
             run_pipeline_stage,
         },
         transform::*,
@@ -486,11 +486,13 @@ pub fn run_pipeline(gcx: Gcx<'_>, module: &mut Module, name: Option<&str>) -> bo
         if let Some(passes) = pipeline {
             let name = name.map(ToOwned::to_owned).unwrap_or_else(|| mir_output_name(gcx, module));
             let mut changed = false;
+            let mut runs = PassRuns::default();
             let mut remaining = passes.as_slice();
             while !remaining.is_empty() {
                 let end = remaining.iter().position(Option::is_none).unwrap_or(remaining.len());
                 let batch = remaining[..end].iter().copied().flatten().collect::<Vec<_>>();
-                let (pass_changed, error) = run_passes_inner(gcx, module, &batch, Some(&name));
+                let (pass_changed, error) =
+                    run_passes_inner(gcx, module, &batch, Some(&name), &mut runs);
                 changed |= pass_changed;
                 if error.is_some() || end == remaining.len() {
                     return changed;
@@ -510,21 +512,23 @@ pub fn run_pipeline(gcx: Gcx<'_>, module: &mut Module, name: Option<&str>) -> bo
 
     let mut changed = false;
     let mut local_summaries = LocalSummaryCache::default();
+    // The invocations of each pass over the whole pipeline, which `-Zemit-lean-stages` records.
+    let mut runs = PassRuns::default();
     if module.phase() == MirPhase::Semantic {
         let (pass_changed, error) =
-            run_pipeline_stage(gcx, module, SEMANTIC_PIPELINE, &mut local_summaries);
+            run_pipeline_stage(gcx, module, SEMANTIC_PIPELINE, &mut local_summaries, &mut runs);
         changed |= pass_changed;
         if error.is_some() {
             return changed;
         }
         let (pass_changed, error) =
-            run_pipeline_stage(gcx, module, LOWERING_PIPELINE, &mut local_summaries);
+            run_pipeline_stage(gcx, module, LOWERING_PIPELINE, &mut local_summaries, &mut runs);
         changed |= pass_changed;
         if error.is_some() {
             return changed;
         }
     }
-    changed |= run_pipeline_stage(gcx, module, LOWERED_PIPELINE, &mut local_summaries).0;
+    changed |= run_pipeline_stage(gcx, module, LOWERED_PIPELINE, &mut local_summaries, &mut runs).0;
     changed
 }
 

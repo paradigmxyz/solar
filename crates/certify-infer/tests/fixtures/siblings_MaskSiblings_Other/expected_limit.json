@@ -1,0 +1,53 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x60fe47b1 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x60fe47b1"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "4"
+      }
+    },
+    "limit": {
+      "ok": {
+        "bound": [
+          "arg",
+          "0"
+        ],
+        "shape": "up(k=1, j=3)"
+      }
+    },
+    "nargs": 1,
+    "sel": "0x60fe47b1"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "4"
+      }
+    },
+    "limit": {
+      "ok": {
+        "bound": [
+          "arg",
+          "0"
+        ],
+        "shape": "up(k=1, j=3)"
+      }
+    },
+    "nargs": 2,
+    "sel": "0x60fe47b1"
+  }
+]

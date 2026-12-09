@@ -1,0 +1,382 @@
+== Child/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Child",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Child",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "x",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 206924188,
+        "signature": "x()",
+        "span": {
+          "column": 5,
+          "end": 269,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 7,
+          "start": 253
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Child"
+    ],
+    "natspec": [
+      {
+        "span": {
+          "column": 1,
+          "end": 231,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 4,
+          "start": 57
+        },
+        "tag": "notice",
+        "text": "`new` in the facts: memory allocation is not creation, CREATE2 is named by its salt, and a creation in the constructor is refused like any other, never creation-only."
+      }
+    ],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Child",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Child/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Child",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Creations/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Creations",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Creations",
+        "inputs": [
+          {
+            "abi_type": "bytes32",
+            "name": "salt",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "salted",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 76840198,
+        "signature": "salted(bytes32)",
+        "span": {
+          "column": 5,
+          "end": 866,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 30,
+          "start": 753
+        }
+      },
+      {
+        "declared_in": "Creations",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "plain",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1500810392,
+        "signature": "plain()",
+        "span": {
+          "column": 5,
+          "end": 747,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 26,
+          "start": 659
+        }
+      },
+      {
+        "declared_in": "Creations",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "words",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2286929976,
+        "signature": "words(uint256)",
+        "span": {
+          "column": 5,
+          "end": 653,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 19,
+          "start": 407
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Creations"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Creations/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Creations",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "new uint256[] allocates memory; it creates no contract",
+        "feature": "memory allocation",
+        "span": {
+          "column": 30,
+          "end": 509,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 20,
+          "start": 496
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "new bytes allocates memory; it creates no contract",
+        "feature": "memory allocation",
+        "span": {
+          "column": 26,
+          "end": 548,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 21,
+          "start": 539
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "new string allocates memory; it creates no contract",
+        "feature": "memory allocation",
+        "span": {
+          "column": 27,
+          "end": 589,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 22,
+          "start": 579
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "new Child creates a contract (CREATE)",
+        "feature": "contract creation",
+        "span": {
+          "column": 24,
+          "end": 737,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 27,
+          "start": 728
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "new Child{salt: ...} creates a contract (CREATE2)",
+        "feature": "contract creation",
+        "span": {
+          "column": 24,
+          "end": 844,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 31,
+          "start": 835
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Made/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "Made",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Made",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "made",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1241067310,
+        "signature": "made()",
+        "span": {
+          "column": 5,
+          "end": 313,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 11,
+          "start": 294
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Made"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Made",
+        "name": "made",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_address"
+      }
+    ]
+  }
+}
+== Made/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Made",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "new Child creates a contract (CREATE)",
+        "feature": "contract creation",
+        "span": {
+          "column": 24,
+          "end": 368,
+          "file": "crates/solar/tests/it/certify_facts/creation.sol",
+          "line": 14,
+          "start": 359
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
