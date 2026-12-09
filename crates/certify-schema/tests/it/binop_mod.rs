@@ -6,7 +6,7 @@
 use super::{examples, read};
 use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
-    Document, Envelope, Int, Kind, VERSION,
+    BASE_VERSION, Document, Envelope, Int, Kind,
     invariant::{BinOp, Fact, WExpr},
     strict,
 };
@@ -95,7 +95,7 @@ fn binop_mod_reads_only_at_2_4() {
     let with_mod = [Document::from(leaves), Document::from(candidate)];
     let at_2_3 = |d: &Document| {
         Envelope::new(d.clone()).to_json().replacen(
-            &format!(r#""version": "{VERSION}""#),
+            &format!(r#""version": "{BASE_VERSION}""#),
             r#""version": "2.3""#,
             1,
         )

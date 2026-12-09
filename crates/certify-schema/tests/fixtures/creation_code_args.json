@@ -1,0 +1,11 @@
+{
+  "schema": "solar-certify",
+  "version": "2.7",
+  "kind": "creation_code",
+  "body": {
+    "args_hex": "0000000000000000000000000000000000000000000000000000000000000007ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "contract": "Counter",
+    "init_hex": "60806040525f5ffd",
+    "init_sha256": "f3c6fc43c1f10289edb55b06a8f672e7addb0955487f8eb7a308e2e347995b6c"
+  }
+}

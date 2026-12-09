@@ -3,7 +3,7 @@
 
 use super::{examples, v2_4, written::unwritable};
 use solar_certify_schema::{
-    Document, Envelope, Kind, ReadError, Sha256, VERSION,
+    BASE_VERSION, Document, Envelope, Kind, ReadError, Sha256,
     loops::LoopHeads,
     manifest::Remapping,
     readable_versions,
@@ -91,7 +91,7 @@ fn spec_closures_before_2_4_read_without_one() {
         let old = text.replacen(field, "\"body\": {", 1);
         let at = |t: &str, version: &str| {
             t.replacen(
-                &format!(r#""version": "{VERSION}""#),
+                &format!(r#""version": "{BASE_VERSION}""#),
                 &format!(r#""version": "{version}""#),
                 1,
             )

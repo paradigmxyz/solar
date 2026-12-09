@@ -3,7 +3,7 @@
 
 use super::{examples, v2_4};
 use solar_certify_schema::{
-    Document, Envelope, Kind, ReadError, Sha256, VERSION,
+    BASE_VERSION, Document, Envelope, Kind, ReadError, Sha256,
     manifest::{SourceFile, closure_sha256},
     readable_versions,
     request::CertifyRequest,
@@ -236,7 +236,11 @@ fn solc_ast_before_closures_reads_without_one() {
     assert_eq!(text.matches(field).count(), 1);
     let old = text.replacen(field, "", 1);
     let at = |t: &str, version: &str| {
-        t.replacen(&format!(r#""version": "{VERSION}""#), &format!(r#""version": "{version}""#), 1)
+        t.replacen(
+            &format!(r#""version": "{BASE_VERSION}""#),
+            &format!(r#""version": "{version}""#),
+            1,
+        )
     };
     let earlier: Vec<_> = readable_versions(Kind::SolcAst).filter(|v| *v < v2_4()).collect();
     assert!(!earlier.is_empty());

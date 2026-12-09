@@ -7,7 +7,7 @@ use super::{
     written::Written,
 };
 use solar_certify_schema::{
-    Document, Envelope, Int, Kind, VERSION,
+    BASE_VERSION, Document, Envelope, Int, Kind,
     cert::{AsmCert, AsmRoute, Frames},
     request::{CertifyRequest, LeanOptions},
 };
@@ -33,7 +33,7 @@ fn a_run_contexts_certificate_reads_back() {
 /// `certify_request` without empty `budgets`, which 2.6 adds.
 fn at(text: &str, version: &str) -> String {
     let at = text.replacen(
-        &format!(r#""version": "{VERSION}""#),
+        &format!(r#""version": "{BASE_VERSION}""#),
         &format!(r#""version": "{version}""#),
         1,
     );
@@ -81,7 +81,8 @@ fn earlier_versions_refuse_the_routes() {
 /// its module budgets, reads at 2.4 as itself.
 #[test]
 fn every_other_kind_reads_at_2_4() {
-    for &kind in Kind::ALL {
+    // `creation_code` is new at 2.7, and no earlier version reads it.
+    for &kind in Kind::ALL.iter().filter(|&&k| k != Kind::CreationCode) {
         let document = match examples::example(kind) {
             Document::CertifyRequest(r) => {
                 let lean = LeanOptions::new(r.lean.heartbeats, r.lean.max_rec_depth);
@@ -180,7 +181,7 @@ fn a_bounded_memory_certificate_without_its_bound_is_not_written() {
     let envelope = Envelope::new(c);
     for e in [envelope.try_to_json().unwrap_err(), envelope.try_to_json_compact().unwrap_err()] {
         assert_eq!(e.kind, Kind::AsmCert);
-        assert_eq!(e.version, VERSION);
+        assert_eq!(e.version, BASE_VERSION);
         assert!(e.why.contains("route boundedMemory has no memory bound"), "{e}");
     }
 }

@@ -1621,6 +1621,35 @@
       ],
       "type": "object"
     },
+    "CreationCode": {
+      "additionalProperties": false,
+      "description": "The `creation_code` document's body.",
+      "properties": {
+        "args_hex": {
+          "$ref": "#/$defs/Hex",
+          "description": "The constructor arguments appended at deployment: the request's `constructor_args`, each a\n32-byte big-endian word; empty when there are none."
+        },
+        "contract": {
+          "description": "The contract, the request's.",
+          "type": "string"
+        },
+        "init_hex": {
+          "$ref": "#/$defs/Hex",
+          "description": "The creation code without constructor arguments (solar's `--emit=bin`): never empty."
+        },
+        "init_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The SHA-256 of the bytes `init_hex` encodes."
+        }
+      },
+      "required": [
+        "args_hex",
+        "contract",
+        "init_hex",
+        "init_sha256"
+      ],
+      "type": "object"
+    },
     "CtorExport": {
       "additionalProperties": false,
       "description": "The constructor's export: the spec functions its spec calls with their fuel, and its\nparameters, requires, ensures and succeeds-if conditions (the Lean module's `C_ctor`).",
@@ -4425,6 +4454,11 @@
         {
           "const": "source_differential",
           "description": "The differential harness's report of one contract\n([`differential::SourceDifferential`]).",
+          "type": "string"
+        },
+        {
+          "const": "creation_code",
+          "description": "A request's creation code and constructor arguments ([`creation::CreationCode`]).",
           "type": "string"
         }
       ]
@@ -9446,7 +9480,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.6. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.7. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -9461,7 +9495,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9485,7 +9522,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9509,7 +9549,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9533,7 +9576,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9557,7 +9603,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9581,7 +9630,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9605,7 +9657,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9629,7 +9684,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9653,7 +9711,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9677,7 +9738,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9701,7 +9765,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9725,7 +9792,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9749,7 +9819,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9773,7 +9846,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9797,7 +9873,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9821,7 +9900,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9845,7 +9927,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9869,7 +9954,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9893,7 +9981,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9917,7 +10008,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9941,7 +10035,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9965,7 +10062,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -9989,7 +10089,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -10013,7 +10116,10 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
         }
       },
       "required": [
@@ -10037,7 +10143,36 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.6"
+          "enum": [
+            "2.6",
+            "2.7"
+          ]
+        }
+      },
+      "required": [
+        "body",
+        "kind",
+        "schema",
+        "version"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/CreationCode"
+        },
+        "kind": {
+          "const": "creation_code"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "enum": [
+            "2.7"
+          ]
         }
       },
       "required": [

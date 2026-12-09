@@ -3,6 +3,7 @@
 mod binop_mod;
 mod bounded_memory;
 mod budgets;
+mod creation;
 mod differential;
 mod differential_sweep;
 mod examples;
@@ -20,7 +21,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use snapbox::assert_data_eq;
 use solar_certify_schema::{
-    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version,
+    BASE_VERSION, Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version,
     cert::FrameCall,
     spec::{EnvVar, Term},
     stage::Stage,
@@ -174,7 +175,7 @@ fn check_example(name: &str, document: Document) {
         snapbox::Data::read_from(&example_file(name), Some(snapbox::data::DataFormat::Text)).raw()
     );
     let read = Envelope::from_json(&text).unwrap();
-    assert_eq!(read.version, VERSION);
+    assert_eq!(read.version, document.version());
     assert_eq!(read.document, document, "{name} does not read back as written");
     let compact = Envelope::new(document.clone()).to_json_compact();
     assert_eq!(Envelope::from_json(&compact).unwrap().document, document, "{name} compact");
@@ -201,6 +202,8 @@ fn examples_round_trip() {
     check_example("source_differential_stopped", examples::stopped_differential());
     check_example("lean_report_nonvacuity", examples::nonvacuity_report());
     check_example("replay_receipt_companion", examples::companion_replay());
+    check_example("creation_code_args", examples::creation_code_with_arguments());
+    check_example("certify_request_creation_code", examples::request_with_creation_code());
 }
 
 /// Entry's runtime digest is the SHA-256 of its runtime bytecode.
@@ -503,7 +506,7 @@ fn lean_written_documents_round_trip() {
         let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(doc.version.to_string(), "2.3", "{name}");
         let mut now =
-            text.replacen(r#""version": "2.3""#, &format!(r#""version": "{VERSION}""#), 1);
+            text.replacen(r#""version": "2.3""#, &format!(r#""version": "{BASE_VERSION}""#), 1);
         if doc.document.kind() == Kind::SpecExport {
             now = now.replacen("\"body\": {\n", "\"body\": {\n    \"closure\": null,\n", 1);
         }
@@ -633,7 +636,7 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
     let current = Envelope::new(examples::example(Kind::SpecExport)).to_json();
     assert!(
         Envelope::from_json(&current.replacen(
-            &format!(r#""version": "{VERSION}""#),
+            &format!(r#""version": "{BASE_VERSION}""#),
             r#""version": "2.0""#,
             1
         ))
@@ -648,8 +651,8 @@ fn spec_export_2_0_refuses_what_2_1_cannot_state() {
 /// Every kind whose shape 2.4 kept (all but `spec_export`, `pins`, `certify_request`, `record`,
 /// the loop kinds `source_facts`, `loop_leaves` and `loop_candidate`, `solc_ast`, `loop_heads`,
 /// `lean_report`, `replay_receipt` and `run_manifest`, whose earlier versions their own tests
-/// read, and `source_differential`, new at 2.4) reads at 2.0, 2.1, 2.2 and 2.3 as the same
-/// document it is at the current version.
+/// read, and `source_differential` and `creation_code`, new at 2.4 and 2.7) reads at 2.0, 2.1,
+/// 2.2 and 2.3 as the same document it is at the current version.
 #[test]
 fn other_kinds_read_at_earlier_versions() {
     let mut examples: Vec<Document> = Kind::ALL.iter().map(|&k| examples::example(k)).collect();
@@ -673,13 +676,14 @@ fn other_kinds_read_at_earlier_versions() {
         Kind::RunManifest,
         // `mem` is new: `bounded_memory` reads the earlier shape.
         Kind::AsmCert,
-        // New at its version, with no earlier shape.
+        // New at their versions, with no earlier shape.
         Kind::SourceDifferential,
+        Kind::CreationCode,
     ];
     for document in examples.into_iter().filter(|d| !changed.contains(&d.kind())) {
         let text = Envelope::new(document.clone()).to_json();
         for version in ["2.0", "2.1", "2.2", "2.3"] {
-            let current = format!(r#""version": "{VERSION}""#);
+            let current = format!(r#""version": "{BASE_VERSION}""#);
             let old = text.replacen(&current, &format!(r#""version": "{version}""#), 1);
             assert_ne!(old, text);
             let read =
@@ -723,7 +727,7 @@ fn pins_before_2_2_read_without_packages() {
     let current = Envelope::new(examples::example(Kind::Pins)).to_json();
     assert!(
         Envelope::from_json(&current.replacen(
-            &format!(r#""version": "{VERSION}""#),
+            &format!(r#""version": "{BASE_VERSION}""#),
             r#""version": "2.1""#,
             1
         ))
@@ -777,7 +781,7 @@ fn requests_and_records_before_closures_read_without_one() {
         for version in ["2.0", "2.1", "2.2"] {
             let at = |t: &str| {
                 t.replacen(
-                    &format!(r#""version": "{VERSION}""#),
+                    &format!(r#""version": "{BASE_VERSION}""#),
                     &format!(r#""version": "{version}""#),
                     1,
                 )
@@ -804,7 +808,8 @@ fn compact_documents_keep_the_key_order() {
         let doc = Envelope::new(examples::example(kind));
         let compact = doc.to_json_compact();
         let head = format!(
-            r#"{{"schema":"solar-certify","version":"{VERSION}","kind":"{}","body":"#,
+            r#"{{"schema":"solar-certify","version":"{}","kind":"{}","body":"#,
+            doc.document.version(),
             kind.name()
         );
         assert!(compact.starts_with(&head), "{kind}: {}", &compact[..compact.len().min(120)]);

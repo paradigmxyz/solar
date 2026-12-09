@@ -31,6 +31,10 @@
 //! any other change raises the major one. Versions before 2.0 were unreleased drafts on
 //! development branches and are not readable.
 //!
+//! A writer writes each document at the lowest version that states it ([`Document::version`]):
+//! 2.7 only adds the kind `creation_code`, so a document that is none and names none is written
+//! at [`BASE_VERSION`], as readers of that version read it.
+//!
 //! `schema/solar-certify.schema.json` is the JSON Schema of this crate's types, a byte copy of
 //! `schema/history/<VERSION>.schema.json`, and `schema/versions.json` the SHA-256 of the history
 //! file of every released version: the crate's tests fail when the types change without a new
@@ -45,6 +49,7 @@ use snapbox as _;
 pub mod binding;
 pub mod cert;
 pub mod closure;
+pub mod creation;
 pub mod differential;
 pub mod interface;
 pub mod invariant;
@@ -73,8 +78,13 @@ use std::{fmt, str::FromStr};
 /// The schema's identifier, the `schema` field of every [`Envelope`].
 pub const SCHEMA_ID: &str = "solar-certify";
 
-/// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = V2_6;
+/// The schema's version: the version of this crate's types, which every kind reads at.
+pub const VERSION: Version = V2_7;
+
+/// The version a document is written at when nothing in it needs a later one
+/// ([`Document::version`]). 2.7 adds only the kind `creation_code`, so every other document is
+/// written as 2.6 wrote it, which readers of 2.6 read.
+pub const BASE_VERSION: Version = V2_6;
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -184,6 +194,21 @@ macro_rules! documents {
                 }
             }
 
+            /// The version the document is written at: the lowest that states it. A
+            /// `creation_code`, and a `certify_request` that names one, is written at 2.7, which
+            /// adds the kind; every other document at [`BASE_VERSION`].
+            pub fn version(&self) -> Version {
+                match self {
+                    Self::CreationCode(_) => V2_7,
+                    Self::CertifyRequest(r)
+                        if r.documents.iter().any(|d| d.kind == Kind::CreationCode) =>
+                    {
+                        V2_7
+                    }
+                    _ => BASE_VERSION,
+                }
+            }
+
             fn body(&self) -> serde_json::Result<serde_json::Value> {
                 match self {
                     $(Self::$variant(b) => serde_json::to_value(b),)*
@@ -223,7 +248,7 @@ macro_rules! documents {
                     "type": "object",
                     "properties": {
                         "schema": { "const": SCHEMA_ID },
-                        "version": { "const": VERSION.to_string() },
+                        "version": { "enum": written_versions(Kind::$variant) },
                         "kind": { "const": $name },
                         "body": body,
                     },
@@ -305,6 +330,18 @@ documents! {
     /// The differential harness's report of one contract
     /// ([`differential::SourceDifferential`]).
     SourceDifferential(differential::SourceDifferential) = "source_differential",
+    /// A request's creation code and constructor arguments ([`creation::CreationCode`]).
+    CreationCode(creation::CreationCode) = "creation_code",
+}
+
+/// The versions a document of `kind` is written at, as the JSON Schema of [`VERSION`] lists
+/// them: a `creation_code` only at 2.7, every other kind at [`BASE_VERSION`] or 2.7.
+#[cfg(feature = "schema")]
+fn written_versions(kind: Kind) -> Vec<String> {
+    match kind {
+        Kind::CreationCode => vec![V2_7.to_string()],
+        _ => vec![BASE_VERSION.to_string(), V2_7.to_string()],
+    }
 }
 
 impl fmt::Display for Kind {
@@ -345,22 +382,52 @@ fn decode_pins_2_1(body: &str) -> serde_json::Result<Document> {
 
 /// A 2.0, 2.1 or 2.2 `certify_request`, read as the current version states it
 /// ([`request::v2_1::upgrade`]): a run without a frozen source closure, refused as the
-/// current version is when its Lean budget is not one a part may run with.
-fn decode_certify_request_2_1(body: &str) -> serde_json::Result<Document> {
-    checked(request::v2_1::upgrade(strict::from_str(body)?).into())
+/// current version is when its Lean budget is not one a part may run with, and when it names a
+/// `creation_code`, which 2.7 adds.
+fn decode_certify_request_2_1(body: &str, version: Version) -> serde_json::Result<Document> {
+    refuse_creation_code(request::v2_1::upgrade(strict::from_str(body)?), version)
 }
 
 /// A `certify_request` at the current version, refused when its Lean budget is not one a part
-/// may run with ([`request::LeanOptions::validate`]).
+/// may run with ([`request::LeanOptions::validate`]) or when it names more than one
+/// `creation_code`.
 fn decode_certify_request(body: &str) -> serde_json::Result<Document> {
     checked(strict::from_str::<request::CertifyRequest>(body)?.into())
 }
 
+/// A 2.6 `certify_request`: the current shape, refused as the current version is when its
+/// Lean budget is not one a part may run with, and when it names a `creation_code`, which 2.7
+/// adds.
+fn decode_certify_request_2_6(body: &str) -> serde_json::Result<Document> {
+    refuse_creation_code(strict::from_str(body)?, V2_6)
+}
+
+/// `request`, of `version` before 2.7, refused when it names a `creation_code`, which 2.7 adds,
+/// and as the current version refuses it ([`rules`]).
+fn refuse_creation_code(
+    request: request::CertifyRequest,
+    version: Version,
+) -> serde_json::Result<Document> {
+    if request.documents.iter().any(|d| d.kind == Kind::CreationCode) {
+        return Err(serde_json::Error::custom(format_args!(
+            "a version {version} certify_request names a creation_code document, which version 2.7 adds"
+        )));
+    }
+    checked(request.into())
+}
+
+/// A `creation_code`, refused when it does not hold by itself
+/// ([`creation::CreationCode::validate`]).
+fn decode_creation_code(body: &str) -> serde_json::Result<Document> {
+    checked(strict::from_str::<creation::CreationCode>(body)?.into())
+}
+
 /// A 2.3, 2.4 or 2.5 `certify_request`, read as the current version states it
 /// ([`request::v2_5::upgrade`]): no module with a budget of its own, refused as the current
-/// version is when its Lean budget is not one a part may run with.
-fn decode_certify_request_2_5(body: &str) -> serde_json::Result<Document> {
-    checked(request::v2_5::upgrade(strict::from_str(body)?).into())
+/// version is when its Lean budget is not one a part may run with, and when it names a
+/// `creation_code`, which 2.7 adds.
+fn decode_certify_request_2_5(body: &str, version: Version) -> serde_json::Result<Document> {
+    refuse_creation_code(request::v2_5::upgrade(strict::from_str(body)?), version)
 }
 
 /// A 2.0, 2.1 or 2.2 `record`, read as the current version states it ([`run::v2_1::upgrade`]): a
@@ -530,7 +597,8 @@ fn checked(document: Document) -> serde_json::Result<Document> {
 /// its shape, or why not, in the words that decoder refuses it with: a `source_facts`'s loops, a
 /// `spec_export`'s and a `loop_heads`' closure, a `solc_ast`'s closure, a `lean_report`'s
 /// companions and capabilities, an `asm_cert`'s route fields, a `certify_request`'s Lean budget
-/// and a `source_differential`'s report. [`Envelope::try_to_json`] refuses what it refuses, so that
+/// and its one `creation_code` at most, a `source_differential`'s report and a
+/// `creation_code`'s digest. [`Envelope::try_to_json`] refuses what it refuses, so that
 /// what is written reads back.
 fn rules(document: &Document) -> Result<(), String> {
     let (what, why) = match document {
@@ -548,10 +616,19 @@ fn rules(document: &Document) -> Result<(), String> {
             ("a lean_report whose companions or capabilities do not hold", d.validate())
         }
         Document::AsmCert(d) => ("an asm_cert whose route's fields do not hold", d.validate()),
-        Document::CertifyRequest(d) => (
-            "a certify_request whose Lean budget a part may not run with",
-            d.lean.validate().map_err(|e| vec![e]),
-        ),
+        Document::CertifyRequest(d) => {
+            d.lean.validate().map_err(|e| {
+                format!("a certify_request whose Lean budget a part may not run with: {e}")
+            })?;
+            let creation = d.documents.iter().filter(|d| d.kind == Kind::CreationCode).count();
+            if creation > 1 {
+                return Err(format!(
+                    "a certify_request names {creation} creation_code documents; it names at most one"
+                ));
+            }
+            return Ok(());
+        }
+        Document::CreationCode(d) => return d.validate(),
         Document::SourceDifferential(d) => {
             return match d {
                 differential::SourceDifferential::Ran(r) => r.validate(),
@@ -598,10 +675,16 @@ const V2_3: Version = Version { major: 2, minor: 3 };
 const V2_4: Version = Version { major: 2, minor: 4 };
 const V2_5: Version = Version { major: 2, minor: 5 };
 const V2_6: Version = Version { major: 2, minor: 6 };
+const V2_7: Version = Version { major: 2, minor: 7 };
 
 /// Every document this crate reads: its kind, the version it was written at, and the decoder of
 /// that version's wire shape. A version is read only by its own row; a kind at a version without
 /// a row is refused.
+///
+/// 2.7 added the kind `creation_code` ([`creation::CreationCode`]), read only at 2.7, which a
+/// 2.7 `certify_request` may name once; a 2.0 to 2.6 request that names one is refused. Every
+/// kind's 2.6 shape is its 2.7 shape, so a document that is no `creation_code` and names none is
+/// still written at 2.6 ([`Document::version`]).
 ///
 /// 2.6 added `certify_request`'s `lean.budgets`, each module's own Lean budget, which a 2.6
 /// request requires (with every value within its cap, [`request::LeanOptions::validate`]) and a
@@ -633,6 +716,32 @@ const V2_6: Version = Version { major: 2, minor: 6 };
 /// `FnFacts.unclassified`, and moved the ghost assignments out of the bundle; every other kind's
 /// 2.0 shape is its 2.1 shape.
 pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_7, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_7, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_7, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_7, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_7, decode_spec_export),
+    (Kind::LoopHeads, V2_7, decode_loop_heads),
+    (Kind::SourceFacts, V2_7, decode_source_facts),
+    (Kind::Pins, V2_7, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_7, decode_asm_cert),
+    (Kind::LeanReport, V2_7, decode_lean_report),
+    (Kind::ReplayReceipt, V2_7, decode_replay_receipt),
+    (Kind::Admission, V2_7, decode::<run::Admission>),
+    (Kind::Verdict, V2_7, decode::<run::Verdict>),
+    (Kind::Record, V2_7, decode::<run::Record>),
+    (Kind::RunManifest, V2_7, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_7, decode_certify_request),
+    (Kind::SolcAst, V2_7, decode_solc_ast),
+    (Kind::BindingInventory, V2_7, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_7, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_7, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_7, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_7, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_7, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_7, decode::<spec_apply::SpecApplication>),
+    (Kind::SourceDifferential, V2_7, decode_source_differential),
+    (Kind::CreationCode, V2_7, decode_creation_code),
     (Kind::Stage, V2_6, decode::<stage::Stage>),
     (Kind::StageManifest, V2_6, decode::<manifest::StageManifest>),
     (Kind::Schedule, V2_6, decode::<manifest::Schedule>),
@@ -648,7 +757,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_6, decode::<run::Verdict>),
     (Kind::Record, V2_6, decode::<run::Record>),
     (Kind::RunManifest, V2_6, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_6, decode_certify_request),
+    (Kind::CertifyRequest, V2_6, decode_certify_request_2_6),
     (Kind::SolcAst, V2_6, decode_solc_ast),
     (Kind::BindingInventory, V2_6, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_6, decode::<binding::BindingReport>),
@@ -673,7 +782,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_5, decode::<run::Verdict>),
     (Kind::Record, V2_5, decode::<run::Record>),
     (Kind::RunManifest, V2_5, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_5, decode_certify_request_2_5),
+    (Kind::CertifyRequest, V2_5, |b| decode_certify_request_2_5(b, V2_5)),
     (Kind::SolcAst, V2_5, decode_solc_ast),
     (Kind::BindingInventory, V2_5, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_5, decode::<binding::BindingReport>),
@@ -698,7 +807,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_4, decode::<run::Verdict>),
     (Kind::Record, V2_4, decode::<run::Record>),
     (Kind::RunManifest, V2_4, decode::<run::RunManifest>),
-    (Kind::CertifyRequest, V2_4, decode_certify_request_2_5),
+    (Kind::CertifyRequest, V2_4, |b| decode_certify_request_2_5(b, V2_4)),
     (Kind::SolcAst, V2_4, decode_solc_ast),
     (Kind::BindingInventory, V2_4, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_4, decode::<binding::BindingReport>),
@@ -723,7 +832,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_3, decode::<run::Verdict>),
     (Kind::Record, V2_3, decode_record_2_3),
     (Kind::RunManifest, V2_3, decode_run_manifest_2_3),
-    (Kind::CertifyRequest, V2_3, decode_certify_request_2_5),
+    (Kind::CertifyRequest, V2_3, |b| decode_certify_request_2_5(b, V2_3)),
     (Kind::SolcAst, V2_3, decode_solc_ast_2_3),
     (Kind::BindingInventory, V2_3, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_3, decode::<binding::BindingReport>),
@@ -747,7 +856,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_2, decode::<run::Verdict>),
     (Kind::Record, V2_2, decode_record_2_1),
     (Kind::RunManifest, V2_2, decode_run_manifest_2_3),
-    (Kind::CertifyRequest, V2_2, decode_certify_request_2_1),
+    (Kind::CertifyRequest, V2_2, |b| decode_certify_request_2_1(b, V2_2)),
     (Kind::SolcAst, V2_2, decode_solc_ast_2_3),
     (Kind::BindingInventory, V2_2, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_2, decode::<binding::BindingReport>),
@@ -775,7 +884,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_1, decode::<run::Verdict>),
     (Kind::Record, V2_1, decode_record_2_1),
     (Kind::RunManifest, V2_1, decode_run_manifest_2_3),
-    (Kind::CertifyRequest, V2_1, decode_certify_request_2_1),
+    (Kind::CertifyRequest, V2_1, |b| decode_certify_request_2_1(b, V2_1)),
     (Kind::SolcAst, V2_1, decode_solc_ast_2_3),
     (Kind::BindingInventory, V2_1, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_1, decode::<binding::BindingReport>),
@@ -803,7 +912,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::Verdict, V2_0, decode::<run::Verdict>),
     (Kind::Record, V2_0, decode_record_2_1),
     (Kind::RunManifest, V2_0, decode_run_manifest_2_3),
-    (Kind::CertifyRequest, V2_0, decode_certify_request_2_1),
+    (Kind::CertifyRequest, V2_0, |b| decode_certify_request_2_1(b, V2_0)),
     (Kind::SolcAst, V2_0, decode_solc_ast_2_3),
     (Kind::BindingInventory, V2_0, decode::<binding::BindingInventory>),
     (Kind::BindingReport, V2_0, decode::<binding::BindingReport>),
@@ -831,8 +940,8 @@ pub fn readable_versions(kind: Kind) -> impl Iterator<Item = Version> {
 /// One file of the interchange: the schema, its version, the document's kind and its body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Envelope {
-    /// The version the document was written at. [`Envelope::to_json`] writes [`VERSION`], the
-    /// version of this crate's types, but for a `replay_receipt` without a statement digest,
+    /// The version the document was written at. [`Envelope::to_json`] writes the document's own
+    /// version ([`Document::version`]), but for a `replay_receipt` without a statement digest,
     /// which it writes at this version when that is one before the digest.
     pub version: Version,
     /// The document.
@@ -970,9 +1079,10 @@ impl From<serde_json::Error> for ReadError {
 }
 
 impl Envelope {
-    /// A document at this crate's [`VERSION`].
+    /// A document at the version it is written at ([`Document::version`]).
     pub fn new(document: impl Into<Document>) -> Self {
-        Self { version: VERSION, document: document.into() }
+        let document = document.into();
+        Self { version: document.version(), document }
     }
 
     /// The document as [`Self::try_to_json`] writes it.
@@ -998,12 +1108,12 @@ impl Envelope {
     /// features serde_json is built with, so a document's bytes (and digest) depend on its content
     /// only.
     ///
-    /// It is written at [`VERSION`], but for a `replay_receipt` without a statement digest,
-    /// which only a version before 2.4 states: one read at such a version is written at it, in its
-    /// shape, so it reads back as itself; one at 2.4 or with what that version cannot state (a
-    /// `companion`) is refused ([`WriteError`]). A document at [`VERSION`] that the decoder of
-    /// its kind would refuse beyond its shape (an `asm_cert` whose route's fields do not hold,
-    /// say) is refused the same way, with the reason that decoder gives.
+    /// It is written at its version ([`Document::version`]), but for a `replay_receipt` without a
+    /// statement digest, which only a version before 2.4 states: one read at such a version is
+    /// written at it, in its shape, so it reads back as itself; one at 2.4 or with what that
+    /// version cannot state (a `companion`) is refused ([`WriteError`]). A document that the
+    /// decoder of its kind would refuse beyond its shape (an `asm_cert` whose route's fields do not
+    /// hold, say) is refused the same way, with the reason that decoder gives.
     pub fn try_to_json(&self) -> Result<String, WriteError> {
         let mut s = serde_json::to_string_pretty(&self.write_envelope()?)
             .expect("a JSON value always serializes");
@@ -1038,7 +1148,7 @@ impl Envelope {
             }
             document => {
                 rules(document).map_err(|why| WriteError { kind, version: self.version, why })?;
-                (VERSION, document.body().expect("a schema type always serializes"))
+                (document.version(), document.body().expect("a schema type always serializes"))
             }
         };
         sort_keys(&mut body);
@@ -1125,7 +1235,7 @@ pub trait Body: Sized + Into<Document> {
             .ok_or(ReadError::Kind { expected: Self::KIND, found })
     }
 
-    /// Writes the body as a document at [`VERSION`] ([`Envelope::to_json`]).
+    /// Writes the body as a document at its version ([`Document::version`], [`Envelope::to_json`]).
     ///
     /// # Panics
     ///
@@ -1136,7 +1246,8 @@ pub trait Body: Sized + Into<Document> {
         Envelope::new(self).to_json()
     }
 
-    /// Writes the body as a document at [`VERSION`] ([`Envelope::try_to_json`]), or why no
+    /// Writes the body as a document at its version ([`Document::version`],
+    /// [`Envelope::try_to_json`]), or why no
     /// version it writes states it.
     fn try_write(self) -> Result<String, WriteError> {
         Envelope::new(self).try_to_json()

@@ -43,6 +43,7 @@ Every file is an envelope:
 | `certify_request` | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names, the succeeds-if witness, each loop function's route, any-caller, constructor widths, the negative control it is, and the Lean budget of its parts and of each module that needs its own |
 | `solc_ast` | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end; in a closure run, the closure's listing and every unit's AST |
 | `source_differential` | driver (the differential harness) | driver, reviewers | the differential harness's report of one contract: solc's bytecode, solar's runtime bytecode and SolidCore's semantics of the source compared call by call |
+| `creation_code` | driver (`CERTIFY_EMIT_CREATION_CODE=1`) | Lean | a request's creation code without constructor arguments, its SHA-256, and the request's `constructor_args` as 32-byte words; only at 2.7, named at most once by a 2.7 request |
 | `binding_inventory`, `binding_report` | the stage-pair binding's owner; driver | driver; reviewers | the exact jobs and stage pairs a binding run must check, and the fail-closed report of checking them |
 
 ## The driver and Lean
@@ -231,6 +232,15 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   (`checkBudgets`) checks only the budgets, so a request whose own `heartbeats` or
   `max_rec_depth` is 0 or above its cap reads there and is refused here. Every other kind's 2.5
   shape is its 2.6 shape, and reads with the same types.
+- **2.7**: the new kind `creation_code` (`creation::CreationCode`) holds a request's creation
+  code without constructor arguments (`init_hex`, lowercase hex without `0x`, never empty), its
+  SHA-256 (`init_sha256`) and the constructor arguments appended at deployment (`args_hex`:
+  exactly the request's `constructor_args` as 32-byte big-endian words, `""` when none). It reads
+  only at 2.7, and `CreationCode::read_for` refuses one whose digest is not its bytes', about
+  another contract or with other arguments. A 2.7 request names at most one; a 2.0 to 2.6 request
+  that names one is refused. Every other kind's 2.6 shape is its 2.7 shape, so writers write a
+  document at 2.7 only when it is a `creation_code` or a request that names one, and every other
+  document at 2.6 (`BASE_VERSION`, `Document::version`), which a reader of 2.6 still reads.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

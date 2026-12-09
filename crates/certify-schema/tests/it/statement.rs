@@ -6,7 +6,8 @@ use super::{
     written::{Object, Written, edit_object, member, raw_text},
 };
 use solar_certify_schema::{
-    Document, Envelope, Kind, ReadError, VERSION, Version, lean::ReplayReceipt, readable_versions,
+    BASE_VERSION, Document, Envelope, Kind, ReadError, VERSION, Version, lean::ReplayReceipt,
+    readable_versions,
 };
 
 /// The kinds that hold a replay: the receipt itself, and the record and run manifest.
@@ -170,7 +171,7 @@ fn replays_before_the_digest_write_back_readably() {
 fn replay_receipt_without_a_digest_is_not_written_at_the_current_version() {
     let envelope = Envelope::new(without_statement_digest(examples::example(Kind::ReplayReceipt)));
     let err = envelope.try_to_json().unwrap_err();
-    assert_eq!((err.kind, err.version), (Kind::ReplayReceipt, VERSION));
+    assert_eq!((err.kind, err.version), (Kind::ReplayReceipt, BASE_VERSION));
     assert!(err.why.contains("binds no statement digest"), "{err}");
     let written = std::panic::catch_unwind(|| envelope.to_json());
     assert!(written.is_err(), "written: {}", written.unwrap());

@@ -4,7 +4,7 @@
 use super::written::{Object, Written, edit_object, member, raw_text};
 use snapbox::{assert_data_eq, str};
 use solar_certify_schema::{
-    Body, Envelope, Kind, VERSION, Version,
+    BASE_VERSION, Body, Envelope, Kind, VERSION, Version,
     request::{Budget, CertifyRequest},
 };
 
@@ -199,7 +199,7 @@ fn a_request_out_of_cap_is_not_written() {
         for e in [envelope.try_to_json().unwrap_err(), envelope.try_to_json_compact().unwrap_err()]
         {
             assert_eq!(e.kind, Kind::CertifyRequest);
-            assert_eq!(e.version, VERSION);
+            assert_eq!(e.version, BASE_VERSION);
             assert!(e.why.contains(why), "{e}");
         }
     }

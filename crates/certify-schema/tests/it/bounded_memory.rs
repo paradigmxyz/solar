@@ -4,7 +4,7 @@
 
 use super::{examples, written::unwritable};
 use solar_certify_schema::{
-    Document, Envelope, Int, Kind, ReadError, VERSION,
+    BASE_VERSION, Document, Envelope, Int, Kind, ReadError,
     cert::{AsmCert, AsmRoute, LengthDecode},
 };
 
@@ -231,7 +231,7 @@ const EARLIER: [&str; 5] = ["2.0", "2.1", "2.2", "2.3", "2.4"];
 
 /// `text` at an earlier `version`.
 fn at(text: &str, version: &str) -> String {
-    let current = format!(r#""version": "{VERSION}""#);
+    let current = format!(r#""version": "{BASE_VERSION}""#);
     let at = text.replacen(&current, &format!(r#""version": "{version}""#), 1);
     assert_ne!(at, text);
     at

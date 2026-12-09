@@ -16,6 +16,7 @@ use solar_certify_schema::{
         StageDigest,
     },
     cert::{AsmCert, AsmRoute, Cert, Frames, LengthDecode, Limit, MemBound, MemFuel},
+    creation::CreationCode,
     differential::SourceDifferential,
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
@@ -861,7 +862,30 @@ pub(crate) fn example(kind: Kind) -> Document {
             receipts: [("record.json".to_string(), digest(ENTRY_RECORD_SHA256))].into(),
         }
         .into(),
+        // Illustrative creation code: Entry's constructor takes no arguments.
+        Kind::CreationCode => {
+            CreationCode::new("Entry", "60806040525f5ffd".parse().unwrap(), &[]).unwrap().into()
+        }
     }
+}
+
+/// A `creation_code` of a constructor with two arguments, 7 and 2^256 - 1 (illustrative).
+pub(crate) fn creation_code_with_arguments() -> Document {
+    let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+    let args = [7.into(), max.parse().unwrap()];
+    CreationCode::new("Counter", "60806040525f5ffd".parse().unwrap(), &args).unwrap().into()
+}
+
+/// Entry's request naming the `creation_code` example beside its other documents, which 2.7
+/// writes (illustrative digest).
+pub(crate) fn request_with_creation_code() -> Document {
+    let Document::CertifyRequest(mut request) = request() else { unreachable!() };
+    request.documents.push(DocumentRef {
+        kind: Kind::CreationCode,
+        path: "creation_code.json".into(),
+        sha256: illustrative(0xcc),
+    });
+    request.into()
 }
 
 fn request() -> Document {
