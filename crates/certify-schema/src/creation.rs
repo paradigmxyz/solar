@@ -6,11 +6,16 @@
 //! `constructor_args` as 32-byte big-endian words. A request without one keeps its runtime-only
 //! meaning. Only 2.7 has the kind, and only a request of 2.7 may name it.
 //!
-//! A document is read for its request ([`CreationCode::read_for`]): strictly, at 2.7, its
-//! `init_hex` nonempty and the bytes `init_sha256` digests ([`CreationCode::validate`]), about the
-//! request's contract and with the request's arguments ([`CreationCode::check_request`]).
+//! A document is read for its request ([`CreationCode::read_for`]): its bytes the SHA-256 the
+//! request's one `creation_code` reference lists ([`CreationCode::reference`]), then strictly, at
+//! 2.7, its `init_hex` nonempty and the bytes `init_sha256` digests ([`CreationCode::validate`]),
+//! about the request's contract and with the request's arguments
+//! ([`CreationCode::check_request`]).
 
-use crate::{Body, Hex, Int, Sha256, request::CertifyRequest};
+use crate::{
+    Body, Hex, Int, Kind, Sha256,
+    request::{CertifyRequest, DocumentRef},
+};
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -82,13 +87,38 @@ impl CreationCode {
         Ok(())
     }
 
-    /// Reads the `creation_code` document `text` for `request`: strictly, at 2.7 and checked by
-    /// itself ([`Self::validate`], which its decoder runs), then against the request
-    /// ([`Self::check_request`]).
+    /// Reads the `creation_code` document `text` for `request`, which names it: refused unless the
+    /// request names exactly one ([`Self::reference`]) and `text`'s bytes are the SHA-256 it lists;
+    /// then read strictly, at 2.7 and checked by itself ([`Self::validate`], which its decoder
+    /// runs), and against the request ([`Self::check_request`]).
     pub fn read_for(text: &str, request: &CertifyRequest) -> Result<Self, String> {
+        let reference =
+            Self::reference(request)?.ok_or("the request names no creation_code document")?;
+        let got = Sha256(sha2::Sha256::digest(text.as_bytes()).into());
+        if got != reference.sha256 {
+            return Err(format!(
+                "creation_code {}: its bytes' SHA-256 is {got}; the request lists {}",
+                reference.path, reference.sha256
+            ));
+        }
         let doc = Self::read(text).map_err(|e| format!("creation_code: {e}"))?;
         doc.check_request(request)?;
         Ok(doc)
+    }
+
+    /// The one `creation_code` document `request` names: `None` when it names none, refused when it
+    /// names several.
+    pub fn reference(request: &CertifyRequest) -> Result<Option<&DocumentRef>, String> {
+        let named: Vec<_> =
+            request.documents.iter().filter(|d| d.kind == Kind::CreationCode).collect();
+        match named[..] {
+            [] => Ok(None),
+            [one] => Ok(Some(one)),
+            _ => Err(format!(
+                "the request names {} creation_code documents; it names at most one",
+                named.len()
+            )),
+        }
     }
 }
 

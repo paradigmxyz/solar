@@ -13,12 +13,25 @@ use solar_certify_schema::{
     request::{CertifyRequest, DocumentRef},
 };
 
-/// The example request (Entry's), with `args` as its constructor arguments.
-fn request(args: &[Int]) -> CertifyRequest {
+/// The example request (Entry's), with `args` as its constructor arguments, naming no
+/// `creation_code`.
+fn plain(args: &[Int]) -> CertifyRequest {
     let Document::CertifyRequest(mut r) = examples::example(Kind::CertifyRequest) else {
         unreachable!()
     };
     r.constructor_args = args.to_vec();
+    r
+}
+
+/// The example request with `args`, naming the `creation_code` document `text` once, by the
+/// SHA-256 of its bytes.
+fn request(text: &str, args: &[Int]) -> CertifyRequest {
+    let mut r = plain(args);
+    r.documents.push(DocumentRef {
+        kind: Kind::CreationCode,
+        path: "creation_code.json".into(),
+        sha256: super::sha256_hex(text.as_bytes()).parse().unwrap(),
+    });
     r
 }
 
@@ -39,18 +52,18 @@ fn word(n: &str) -> String {
 /// 2.7; the writer refuses an empty creation code and arguments that are not static words.
 #[test]
 fn creation_code_reads_for_its_request() {
-    let none = request(&[]);
     let doc = CreationCode::new("Entry", INIT.parse().unwrap(), &[]).unwrap();
     let written = doc.clone().write();
     assert!(written.contains(r#""version": "2.7""#), "{written}");
-    assert_eq!(CreationCode::read_for(&written, &none).unwrap(), doc);
+    assert_eq!(CreationCode::read_for(&written, &request(&written, &[])).unwrap(), doc);
     assert_eq!(doc.init_sha256.to_string(), SHA);
 
     let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
     let args: Vec<Int> = vec![7.into(), max.parse().unwrap()];
     let doc = CreationCode::new("Entry", INIT.parse().unwrap(), &args).unwrap();
     assert_eq!(doc.args_hex.to_string(), format!("{}{}", word("7"), "f".repeat(64)));
-    assert_eq!(CreationCode::read_for(&doc.clone().write(), &request(&args)).unwrap(), doc);
+    let written = doc.clone().write();
+    assert_eq!(CreationCode::read_for(&written, &request(&written, &args)).unwrap(), doc);
 
     let refused = [
         CreationCode::new("Entry", "".parse().unwrap(), &[]).unwrap_err(),
@@ -118,7 +131,7 @@ fn creation_code_refusals() {
     let lines: Vec<String> = cases
         .into_iter()
         .map(|(case, text, args)| {
-            let why = CreationCode::read_for(&text, &request(args)).unwrap_err();
+            let why = CreationCode::read_for(&text, &request(&text, args)).unwrap_err();
             format!("{case}: {why}")
         })
         .collect();
@@ -144,6 +157,46 @@ args_hex another word: creation_code: args_hex "ffffffffffffffffffffffffffffffff
 args_hex short: creation_code: args_hex "00000000000000000000000000000000000000000000000000000000000007" is not the request's constructor_args as words, "0000000000000000000000000000000000000000000000000000000000000007"
 args_hex a word more: creation_code: args_hex "00000000000000000000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000000000000000000007" is not the request's constructor_args as words, "0000000000000000000000000000000000000000000000000000000000000007"
 a negative argument: creation_code: constructor_args[0] -1 is not a static word (0 <= v < 2^256), so it is not one word of args_hex
+"#]]
+    );
+}
+
+/// A document is read only for a request that names it once, by its bytes: a request that names
+/// none or two is refused, and so is a document whose bytes are not the ones the request lists,
+/// even one that holds by itself (another creation code with its own digest) or the same body
+/// written with other whitespace.
+#[test]
+fn creation_code_is_the_one_its_request_names() {
+    let text = CreationCode::new("Entry", INIT.parse().unwrap(), &[]).unwrap().write();
+    let named = request(&text, &[]);
+    let other = CreationCode::new("Entry", "60806040525f5ffe".parse().unwrap(), &[]).unwrap();
+    let replaced = other.clone().write();
+    // The replacement holds by itself, and reads for a request that names it.
+    assert_eq!(CreationCode::read_for(&replaced, &request(&replaced, &[])).unwrap(), other);
+    let respaced = text.replacen("{", "{ ", 1);
+    assert!(CreationCode::read_for(&respaced, &request(&respaced, &[])).is_ok());
+    let mut two = named.clone();
+    let again = DocumentRef { path: "again.json".into(), ..two.documents.last().unwrap().clone() };
+    two.documents.push(again);
+    let cases = [
+        ("names none", &text, &plain(&[])),
+        ("names two", &text, &two),
+        ("another creation code", &replaced, &named),
+        ("the same body respaced", &respaced, &named),
+    ];
+    let lines: Vec<String> = cases
+        .into_iter()
+        .map(|(case, text, request)| {
+            format!("{case}: {}", CreationCode::read_for(text, request).unwrap_err())
+        })
+        .collect();
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+names none: the request names no creation_code document
+names two: the request names 2 creation_code documents; it names at most one
+another creation code: creation_code creation_code.json: its bytes' SHA-256 is 865a1484e08c5e1eaf1615542bbdb2f3eee4c0bc60689b93910e78d93fdbddd7; the request lists 7ce11db08bd73aa5c0b6a7507d05e836000126bcafe0ef9d37370da84d2b1c87
+the same body respaced: creation_code creation_code.json: its bytes' SHA-256 is b8c01a9073799f7e6f5da5251625c6c7efb8fa8ed765d8b8fab468bcf3df999d; the request lists 7ce11db08bd73aa5c0b6a7507d05e836000126bcafe0ef9d37370da84d2b1c87
 "#]]
     );
 }
