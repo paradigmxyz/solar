@@ -440,6 +440,46 @@ pub fn provenance_caveats(
     Ok(caveats)
 }
 
+/// Run the optional differential cross-check. The tool elaborates Lean derived from
+/// the run's source, so a full run calls this only after its checker is frozen and a
+/// clean build has removed any untrusted artifacts.
+#[allow(clippy::too_many_arguments)]
+fn run_diff(
+    dir: &Path,
+    args: &RunArgs,
+    source: &Path,
+    source_bytes: &[u8],
+    lean_dir: &Path,
+    solar_path: &Path,
+    solc_sha256: solar_certify_schema::Sha256,
+    options: &[String],
+    export: &run::Export,
+    memory_mb: Option<u64>,
+    out: &mut dyn std::io::Write,
+) -> Result<bool> {
+    let (Some(tool), Some(solc)) = (&args.diff_tool, &args.diff_solc) else {
+        return Ok(false);
+    };
+    let compared = diff::run(
+        dir,
+        &diff::Check {
+            tool,
+            source,
+            source_sha256: util::sha256(source_bytes),
+            lean_dir,
+            lake: &args.lake,
+            lean_memory_mb: memory_mb,
+            solar: solar_path,
+            solc,
+            solc_sha256,
+            options,
+            export,
+        },
+    )?;
+    let _ = writeln!(out, "DIFF-AGREE {}: {compared} calls", export.contract);
+    Ok(true)
+}
+
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
 /// record, verdict and receipt manifest. Prints the steps' lines to `out` and the verdict's line
 /// last; returns the exit status.
@@ -586,25 +626,7 @@ pub fn run_prepare(
             .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())?;
         Some(settings)
     };
-    if let (Some(tool), Some(solc)) = (&args.diff_tool, &args.diff_solc) {
-        let compared = diff::run(
-            &dir,
-            &diff::Check {
-                tool,
-                source: &source,
-                source_sha256: util::sha256(&source_bytes),
-                lean_dir: &lean_dir,
-                lake: &args.lake,
-                lean_memory_mb: settings.as_ref().map(|s| s.memory_mb),
-                solar: &solar_path,
-                solc,
-                solc_sha256: args.diff_solc_sha256.unwrap_or(pins.solc.sha256),
-                options: &options,
-                export: &export,
-            },
-        )?;
-        let _ = writeln!(out, "DIFF-AGREE {}: {compared} calls", export.contract);
-    }
+    let solc_sha256 = args.diff_solc_sha256.unwrap_or(pins.solc.sha256);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
         name: name.clone(),
@@ -613,6 +635,19 @@ pub fn run_prepare(
         ..Default::default()
     };
     let Some(settings) = settings else {
+        run_diff(
+            &dir,
+            args,
+            &source,
+            &source_bytes,
+            &lean_dir,
+            &solar_path,
+            solc_sha256,
+            &options,
+            &export,
+            None,
+            out,
+        )?;
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
@@ -667,6 +702,19 @@ pub fn run_prepare(
         crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
+    let diff_ran = run_diff(
+        &dir,
+        args,
+        &source,
+        &source_bytes,
+        &lean_dir,
+        &solar_path,
+        solc_sha256,
+        &options,
+        &export,
+        Some(settings.memory_mb),
+        out,
+    )?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
@@ -731,7 +779,7 @@ pub fn run_prepare(
     let record = run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     let mut receipts = vec![layout.request.clone()];
-    if args.diff_tool.is_some() {
+    if diff_ran {
         receipts.push(diff::RECEIPT.to_string());
     }
     if dir.join(&layout.replay).is_file() {
