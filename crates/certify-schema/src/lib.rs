@@ -54,6 +54,7 @@ pub mod differential;
 pub mod interface;
 pub mod invariant;
 pub mod lean;
+pub mod library_pins;
 pub mod loops;
 pub mod manifest;
 pub mod num;

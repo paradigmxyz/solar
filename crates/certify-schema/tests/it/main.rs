@@ -8,6 +8,7 @@ mod differential;
 mod differential_sweep;
 mod examples;
 mod known_contexts;
+mod library_pins;
 mod loops;
 mod nonvacuity;
 mod run_contexts;
