@@ -1,0 +1,14 @@
+{
+  "dyn": {
+    "err": "error: the stack heights of the final EVM IR have no bound the assembly checker accepts: the cycle bb1 -> bb1 gains stack words on every round"
+  },
+  "fuel10": {
+    "err": "the final EVM IR has 2 loops; the fixed-fuel stage takes exactly one"
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "err": "error: the stack heights of the final EVM IR have no bound the assembly checker accepts: the cycle bb1 -> bb1 gains stack words on every round"
+  },
+  "stage": "Evm8.json"
+}

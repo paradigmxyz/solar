@@ -1,0 +1,117 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "36",
+        "4",
+        "8",
+        "10"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "2",
+                "0"
+              ],
+              [
+                "3",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "2",
+            "need": "2",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false,
+              false
+            ]
+          }
+        ]
+      ],
+      "env": false,
+      "offsets": [
+        "0",
+        "52",
+        "56",
+        "65"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "ok": {
+      "F": [],
+      "bound10": "7956006",
+      "costs": [
+        "36",
+        "4",
+        "8",
+        "10"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "64"
+    }
+  },
+  "ctxgas_slice2": {
+    "ok": {
+      "F": [
+        "3"
+      ],
+      "bound10": "7956003",
+      "costs": [
+        "36",
+        "4",
+        "8",
+        "0"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "32"
+    }
+  }
+}

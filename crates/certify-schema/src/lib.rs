@@ -1,0 +1,639 @@
+//! The versioned JSON interchange of solar's certification.
+//!
+//! Everything solar's exporters hand to Lean, and everything the certification driver reads back,
+//! crosses as one of the [`Document`]s here, never as text another program scrapes. Each file is
+//! an [`Envelope`]: the schema's identifier, its [`Version`], the document's [`Kind`] and its
+//! body.
+//!
+//! The types that mirror a Lean inductive (the backend stages in [`stage`], the specification in
+//! [`spec`]) use the JSON that Lean's `deriving ToJson, FromJson` writes and reads for it: a
+//! constructor without fields is its name as a string, one with fields is an object with the
+//! constructor's name as its only key and an object of its named fields as the value, a structure
+//! is an object of its fields, a pair is a two-element array and `Option` is `null` or the
+//! value. A product of three or more components is right-nested pairs, as Lean's `α × β × γ` is
+//! `α × (β × γ)`: `[a, [b, c]]`. Numbers that can exceed 2^53 never cross as JSON numbers: a
+//! 256-bit word is a [`Word`] and an integer of the specification language an [`Int`], both
+//! strings.
+//!
+//! # Reading
+//!
+//! Readers are strict ([`strict`]): a document with a key twice, a struct written as an array, a
+//! constructor in another shape than the one above, a missing field or an unknown one is refused,
+//! so a document is never half read.
+//!
+//! # Versioning
+//!
+//! [`VERSION`] is `major.minor`. A reader decodes a document with the decoder [`DECODERS`] lists
+//! for its kind at exactly its version; a document at a version without its own decoder is
+//! refused, never read as another version. A release that changes a kind's wire shape adds a
+//! decoder for that kind at the new version and keeps the earlier ones, each reading its own
+//! version's shape. A change that only adds (a new kind, a new field) raises the minor version;
+//! any other change raises the major one. Versions before 2.0 were unreleased drafts on
+//! development branches and are not readable.
+//!
+//! `schema/solar-certify.schema.json` is the JSON Schema of this crate's types, a byte copy of
+//! `schema/history/<VERSION>.schema.json`, and `schema/versions.json` the SHA-256 of the history
+//! file of every released version: the crate's tests fail when the types change without a new
+//! version, or when a released version's schema changes. See the crate's README.
+
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(test)]
+use snapbox as _;
+
+pub mod binding;
+pub mod cert;
+pub mod interface;
+pub mod invariant;
+pub mod lean;
+pub mod loops;
+pub mod manifest;
+pub mod num;
+pub mod pins;
+pub mod request;
+pub mod run;
+pub mod source;
+pub mod spec;
+pub mod spec_apply;
+pub mod stage;
+pub mod strict;
+
+pub use num::{Hex, Int, Sha256, Word};
+
+use serde::{
+    Deserialize, Serialize,
+    de::{self, Error as _, MapAccess, Visitor},
+};
+use serde_json::value::RawValue;
+use std::{fmt, str::FromStr};
+
+/// The schema's identifier, the `schema` field of every [`Envelope`].
+pub const SCHEMA_ID: &str = "solar-certify";
+
+/// The schema's version, which every document this crate writes carries.
+pub const VERSION: Version = V2_1;
+
+/// A schema version, written `"major.minor"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    /// Raised by any change that is not purely additive.
+    pub major: u32,
+    /// Raised by an addition: a new document kind or a new field.
+    pub minor: u32,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+impl FromStr for Version {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bad = || format!("version {s:?} is not MAJOR.MINOR");
+        let (major, minor) = s.split_once('.').ok_or_else(bad)?;
+        let part = |p: &str| -> Result<u32, String> {
+            if p.is_empty()
+                || (p.len() > 1 && p.starts_with('0'))
+                || !p.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(bad());
+            }
+            p.parse().map_err(|_| bad())
+        };
+        Ok(Self { major: part(major)?, minor: part(minor)? })
+    }
+}
+
+impl Serialize for Version {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Version {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(D::Error::custom)
+    }
+}
+
+/// A document of a kind at a version this reader has no decoder for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionError {
+    /// The document's kind.
+    pub kind: Kind,
+    /// The document's version.
+    pub version: Version,
+}
+
+impl fmt::Display for VersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{SCHEMA_ID} has no decoder for a {} document at version {} (it reads one at",
+            self.kind, self.version
+        )?;
+        for (i, v) in readable_versions(self.kind).enumerate() {
+            write!(f, "{}{v}", if i == 0 { " " } else { ", " })?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl std::error::Error for VersionError {}
+
+macro_rules! documents {
+    ($($(#[$doc:meta])* $variant:ident($ty:ty) = $name:literal,)*) => {
+        /// The kind of a document, the `kind` field of its [`Envelope`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+        pub enum Kind {
+            $($(#[$doc])* #[serde(rename = $name)] $variant,)*
+        }
+
+        impl Kind {
+            /// Every kind, in the order they are declared.
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            /// The kind's name, as the `kind` field writes it.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+        }
+
+        /// A document's body, by kind.
+        #[derive(Clone, Debug, PartialEq)]
+        #[allow(clippy::large_enum_variant)]
+        pub enum Document {
+            $($(#[$doc])* $variant($ty),)*
+        }
+
+        impl Document {
+            /// The document's kind.
+            pub const fn kind(&self) -> Kind {
+                match self {
+                    $(Self::$variant(_) => Kind::$variant,)*
+                }
+            }
+
+            fn body(&self) -> serde_json::Result<serde_json::Value> {
+                match self {
+                    $(Self::$variant(b) => serde_json::to_value(b),)*
+                }
+            }
+        }
+
+        $(
+            impl From<$ty> for Document {
+                fn from(body: $ty) -> Self {
+                    Self::$variant(body)
+                }
+            }
+
+            impl Body for $ty {
+                const KIND: Kind = Kind::$variant;
+
+                fn from_document(document: Document) -> Option<Self> {
+                    match document {
+                        Document::$variant(b) => Some(b),
+                        _ => None,
+                    }
+                }
+            }
+        )*
+
+        /// The JSON Schema of every document at [`VERSION`]: an [`Envelope`] whose `body` matches
+        /// its `kind`. Every property of every object is required.
+        #[cfg(feature = "schema")]
+        pub fn json_schema() -> schemars::Schema {
+            let mut generator = schemars::SchemaGenerator::new(
+                schemars::generate::SchemaSettings::draft2020_12(),
+            );
+            let variants: Vec<serde_json::Value> = vec![$({
+                let body = generator.subschema_for::<$ty>();
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "schema": { "const": SCHEMA_ID },
+                        "version": { "const": VERSION.to_string() },
+                        "kind": { "const": $name },
+                        "body": body,
+                    },
+                    "additionalProperties": false,
+                })
+            },)*];
+            let mut root = schemars::json_schema!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
+                "title": "solar-certify",
+                "description": format!(
+                    "The JSON interchange of solar's certification, version {VERSION}. Generated from crates/certify-schema; do not edit."
+                ),
+                "oneOf": variants,
+            });
+            let defs = generator.take_definitions(true);
+            root.insert("$defs".into(), serde_json::Value::Object(defs));
+            let mut value = root.to_value();
+            require_every_property(&mut value);
+            sort_keys(&mut value);
+            schemars::Schema::try_from(value).expect("the schema is an object")
+        }
+    };
+}
+
+documents! {
+    /// One backend stage: lowered MIR, scheduled EVM IR or EVM IR after a pass ([`stage::Stage`]).
+    Stage(stage::Stage) = "stage",
+    /// What binds a contract's stages to its source, compiler, options and bytecode
+    /// ([`manifest::StageManifest`]).
+    StageManifest(manifest::StageManifest) = "stage_manifest",
+    /// Where stack scheduling put each MIR block and value ([`manifest::Schedule`]).
+    Schedule(manifest::Schedule) = "schedule",
+    /// A contract's external interface, linearization and NatSpec ([`interface::Interface`]).
+    Interface(interface::Interface) = "interface",
+    /// solar-verify's export of a source's specifications ([`spec::SpecExport`]).
+    SpecExport(spec::SpecExport) = "spec_export",
+    /// What each SSA term at every loop head denotes ([`loops::LoopHeads`]).
+    LoopHeads(loops::LoopHeads) = "loop_heads",
+    /// The source's loops, recursion and the features outside the certified subset
+    /// ([`source::SourceFacts`]).
+    SourceFacts(source::SourceFacts) = "source_facts",
+    /// The pinned inputs of a run ([`pins::Pins`]).
+    Pins(pins::Pins) = "pins",
+    /// An untrusted assembly certificate the kernel re-checks ([`cert::AsmCert`]).
+    AsmCert(cert::AsmCert) = "asm_cert",
+    /// What Lean checked of a generated module ([`lean::LeanReport`]).
+    LeanReport(lean::LeanReport) = "lean_report",
+    /// The kernel replay of a theorem's closure ([`lean::ReplayReceipt`]).
+    ReplayReceipt(lean::ReplayReceipt) = "replay_receipt",
+    /// A memory-capped cgroup's admission ([`run::Admission`]).
+    Admission(run::Admission) = "admission",
+    /// A run's verdict ([`run::Verdict`]).
+    Verdict(run::Verdict) = "verdict",
+    /// A run's record ([`run::Record`]).
+    Record(run::Record) = "record",
+    /// A run's receipt manifest: what was run, on what, and the digests of its outputs
+    /// ([`run::RunManifest`]).
+    RunManifest(run::RunManifest) = "run_manifest",
+    /// What the driver asks Lean to prove ([`request::CertifyRequest`]).
+    CertifyRequest(request::CertifyRequest) = "certify_request",
+    /// solc's compact AST of a source, from the pinned solc ([`source::SolcAst`]).
+    SolcAst(source::SolcAst) = "solc_ast",
+    /// The binding gate's inventory ([`binding::BindingInventory`]).
+    BindingInventory(binding::BindingInventory) = "binding_inventory",
+    /// The binding gate's report ([`binding::BindingReport`]).
+    BindingReport(binding::BindingReport) = "binding_report",
+    /// Untrusted loop resource numbers the kernel re-checks ([`cert::LoopFuel`]).
+    LoopFuel(cert::LoopFuel) = "loop_fuel",
+    /// A loop function's invariant candidates ([`invariant::LoopCandidate`]).
+    LoopCandidate(invariant::LoopCandidate) = "loop_candidate",
+    /// The backend proof modules a run composes with ([`request::BackendOutput`]).
+    BackendOutput(request::BackendOutput) = "backend_output",
+    /// A loop function's cut-point leaves, from Lean, for invariant inference
+    /// ([`invariant::LoopLeaves`]).
+    LoopLeaves(invariant::LoopLeaves) = "loop_leaves",
+    /// Specifications applied to a pinned source tree ([`spec_apply::SpecApplication`]).
+    SpecApplication(spec_apply::SpecApplication) = "spec_application",
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Reads a document's body, the JSON text of its envelope's `body`, as one version wrote it.
+pub type Decoder = fn(&str) -> serde_json::Result<Document>;
+
+/// The decoder of a version whose wire shape for `T` is this crate's.
+fn decode<T: Body + de::DeserializeOwned>(body: &str) -> serde_json::Result<Document> {
+    strict::from_str::<T>(body).map(Into::into)
+}
+
+/// A 2.0 `spec_export`, read as the current version states it ([`spec::v2_0::upgrade`]), or
+/// refused with why it cannot be.
+fn decode_spec_export_2_0(body: &str) -> serde_json::Result<Document> {
+    let export = strict::from_str::<spec::v2_0::SpecExport>(body)?;
+    let export = spec::v2_0::upgrade(export).map_err(|e| {
+        serde_json::Error::custom(format_args!(
+            "a version 2.0 spec_export that 2.1 cannot state: {e}"
+        ))
+    })?;
+    Ok(export.into())
+}
+
+const V2_0: Version = Version { major: 2, minor: 0 };
+const V2_1: Version = Version { major: 2, minor: 1 };
+
+/// Every document this crate reads: its kind, the version it was written at, and the decoder of
+/// that version's wire shape. A version is read only by its own row; a kind at a version without
+/// a row is refused.
+///
+/// 2.1 added `spec_export`'s `ContractExport.ghost_sets` and `FnFacts.unclassified`, and moved
+/// the ghost assignments out of the bundle; every other kind's 2.0 shape is its 2.1 shape.
+pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_1, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_1, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_1, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_1, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_1, decode::<spec::SpecExport>),
+    (Kind::LoopHeads, V2_1, decode::<loops::LoopHeads>),
+    (Kind::SourceFacts, V2_1, decode::<source::SourceFacts>),
+    (Kind::Pins, V2_1, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_1, decode::<cert::AsmCert>),
+    (Kind::LeanReport, V2_1, decode::<lean::LeanReport>),
+    (Kind::ReplayReceipt, V2_1, decode::<lean::ReplayReceipt>),
+    (Kind::Admission, V2_1, decode::<run::Admission>),
+    (Kind::Verdict, V2_1, decode::<run::Verdict>),
+    (Kind::Record, V2_1, decode::<run::Record>),
+    (Kind::RunManifest, V2_1, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_1, decode::<request::CertifyRequest>),
+    (Kind::SolcAst, V2_1, decode::<source::SolcAst>),
+    (Kind::BindingInventory, V2_1, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_1, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_1, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_1, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_1, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_1, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_1, decode::<spec_apply::SpecApplication>),
+    (Kind::Stage, V2_0, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_0, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_0, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_0, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_0, decode_spec_export_2_0),
+    (Kind::LoopHeads, V2_0, decode::<loops::LoopHeads>),
+    (Kind::SourceFacts, V2_0, decode::<source::SourceFacts>),
+    (Kind::Pins, V2_0, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_0, decode::<cert::AsmCert>),
+    (Kind::LeanReport, V2_0, decode::<lean::LeanReport>),
+    (Kind::ReplayReceipt, V2_0, decode::<lean::ReplayReceipt>),
+    (Kind::Admission, V2_0, decode::<run::Admission>),
+    (Kind::Verdict, V2_0, decode::<run::Verdict>),
+    (Kind::Record, V2_0, decode::<run::Record>),
+    (Kind::RunManifest, V2_0, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_0, decode::<request::CertifyRequest>),
+    (Kind::SolcAst, V2_0, decode::<source::SolcAst>),
+    (Kind::BindingInventory, V2_0, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_0, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_0, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_0, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_0, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_0, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_0, decode::<spec_apply::SpecApplication>),
+];
+
+/// The decoder of `kind` at exactly `version`, if this crate has one.
+pub fn decoder(kind: Kind, version: Version) -> Option<Decoder> {
+    DECODERS.iter().find(|(k, v, _)| *k == kind && *v == version).map(|(_, _, d)| *d)
+}
+
+/// The versions this crate reads `kind` at, in the order [`DECODERS`] lists them.
+pub fn readable_versions(kind: Kind) -> impl Iterator<Item = Version> {
+    DECODERS.iter().filter(move |(k, _, _)| *k == kind).map(|(_, v, _)| *v)
+}
+
+/// One file of the interchange: the schema, its version, the document's kind and its body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Envelope {
+    /// The version the document was written at. [`Envelope::to_json`] always writes [`VERSION`],
+    /// the version of this crate's types.
+    pub version: Version,
+    /// The document.
+    pub document: Document,
+}
+
+/// An envelope as written: its fields in order, the body's keys sorted.
+#[derive(Serialize)]
+struct WriteEnvelope {
+    schema: &'static str,
+    version: Version,
+    kind: Kind,
+    body: serde_json::Value,
+}
+
+/// An envelope as read, its body left as text for the decoder of its kind and version.
+struct ReadEnvelope<'a> {
+    schema: String,
+    version: Version,
+    kind: Kind,
+    body: &'a RawValue,
+}
+
+impl<'a> ReadEnvelope<'a> {
+    const FIELDS: &'static [&'static str] = &["schema", "version", "kind", "body"];
+
+    fn read(text: &'a str) -> serde_json::Result<Self> {
+        let mut de = serde_json::Deserializer::from_str(text);
+        let envelope = de::Deserializer::deserialize_map(&mut de, EnvelopeVisitor)?;
+        de.end()?;
+        Ok(envelope)
+    }
+}
+
+struct EnvelopeVisitor;
+
+impl<'de> Visitor<'de> for EnvelopeVisitor {
+    type Value = ReadEnvelope<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a {SCHEMA_ID} envelope")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        fn once<T, E: de::Error>(slot: &mut Option<T>, key: &str, value: T) -> Result<(), E> {
+            match slot.replace(value) {
+                None => Ok(()),
+                Some(_) => Err(E::custom(format_args!("duplicate key `{key}`"))),
+            }
+        }
+        fn strict<'de, T: Deserialize<'de>, A: MapAccess<'de>>(map: &mut A) -> Result<T, A::Error> {
+            struct Seed<T>(std::marker::PhantomData<T>);
+            impl<'de, T: Deserialize<'de>> de::DeserializeSeed<'de> for Seed<T> {
+                type Value = T;
+                fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<T, D::Error> {
+                    T::deserialize(strict::Strict(d))
+                }
+            }
+            map.next_value_seed(Seed(std::marker::PhantomData))
+        }
+
+        let (mut schema, mut version, mut kind, mut body) = (None, None, None, None);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "schema" => once(&mut schema, &key, strict(&mut map)?)?,
+                "version" => once(&mut version, &key, strict(&mut map)?)?,
+                "kind" => once(&mut kind, &key, strict(&mut map)?)?,
+                "body" => once(&mut body, &key, map.next_value::<&'de RawValue>()?)?,
+                _ => return Err(A::Error::unknown_field(&key, ReadEnvelope::FIELDS)),
+            }
+        }
+        Ok(ReadEnvelope {
+            schema: schema.ok_or_else(|| A::Error::missing_field("schema"))?,
+            version: version.ok_or_else(|| A::Error::missing_field("version"))?,
+            kind: kind.ok_or_else(|| A::Error::missing_field("kind"))?,
+            body: body.ok_or_else(|| A::Error::missing_field("body"))?,
+        })
+    }
+}
+
+/// Why a document could not be read.
+#[derive(Debug)]
+pub enum ReadError {
+    /// Not JSON, not an envelope, or a body that does not match its kind at its version.
+    Json(serde_json::Error),
+    /// Another schema's document.
+    Schema(String),
+    /// A kind at a version this reader has no decoder for.
+    Version(VersionError),
+    /// A document of another kind than the one asked for.
+    Kind {
+        /// The kind asked for.
+        expected: Kind,
+        /// The document's kind.
+        found: Kind,
+    },
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(e) => write!(f, "not a {SCHEMA_ID} document: {e}"),
+            Self::Schema(s) => write!(f, "a document of schema {s:?}, not {SCHEMA_ID:?}"),
+            Self::Version(e) => e.fmt(f),
+            Self::Kind { expected, found } => write!(f, "a {found} document, not {expected}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl From<serde_json::Error> for ReadError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
+}
+
+impl Envelope {
+    /// A document at this crate's [`VERSION`].
+    pub fn new(document: impl Into<Document>) -> Self {
+        Self { version: VERSION, document: document.into() }
+    }
+
+    /// The document at [`VERSION`] as pretty-printed JSON with a trailing newline, as files hold
+    /// it: the envelope's fields in order, then the body with every object's keys sorted, whatever
+    /// features serde_json is built with, so a document's bytes (and digest) depend on its content
+    /// only.
+    pub fn to_json(&self) -> String {
+        let mut s = serde_json::to_string_pretty(&self.write_envelope())
+            .expect("a JSON value always serializes");
+        s.push('\n');
+        s
+    }
+
+    /// The document as compact JSON with a trailing newline, keys ordered as [`Self::to_json`]
+    /// orders them (the envelope's in its fixed order, the body's sorted): for large documents
+    /// such as stages.
+    pub fn to_json_compact(&self) -> String {
+        let mut s =
+            serde_json::to_string(&self.write_envelope()).expect("a JSON value always serializes");
+        s.push('\n');
+        s
+    }
+
+    fn write_envelope(&self) -> WriteEnvelope {
+        let mut body = self.document.body().expect("a schema type always serializes");
+        sort_keys(&mut body);
+        WriteEnvelope { schema: SCHEMA_ID, version: VERSION, kind: self.document.kind(), body }
+    }
+
+    /// Reads a document with the decoder of its kind at its version ([`DECODERS`]), strictly.
+    pub fn from_json(text: &str) -> Result<Self, ReadError> {
+        let raw = ReadEnvelope::read(text)?;
+        if raw.schema != SCHEMA_ID {
+            return Err(ReadError::Schema(raw.schema));
+        }
+        let decode = decoder(raw.kind, raw.version)
+            .ok_or(ReadError::Version(VersionError { kind: raw.kind, version: raw.version }))?;
+        Ok(Self { version: raw.version, document: decode(raw.body.get())? })
+    }
+}
+
+/// The text of `schema/solar-certify.schema.json`: [`json_schema`] pretty-printed with every
+/// object's keys sorted and a trailing newline.
+#[cfg(feature = "schema")]
+pub fn json_schema_text() -> String {
+    let mut value = json_schema().to_value();
+    sort_keys(&mut value);
+    let mut s = serde_json::to_string_pretty(&value).expect("a JSON value always serializes");
+    s.push('\n');
+    s
+}
+
+/// Sorts every object's keys, recursively.
+pub fn sort_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = std::mem::take(map).into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (k, mut v) in entries {
+                sort_keys(&mut v);
+                map.insert(k, v);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(sort_keys),
+        _ => {}
+    }
+}
+
+/// Marks every property of every object schema required: the interchange writes every field,
+/// and readers refuse a document without one.
+#[cfg(feature = "schema")]
+fn require_every_property(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Object(properties)) = map.get("properties") {
+                let mut names: Vec<String> = properties.keys().cloned().collect();
+                names.sort();
+                map.insert("required".into(), names.into());
+                if let Some(serde_json::Value::Object(properties)) = map.get_mut("properties") {
+                    properties.values_mut().for_each(require_every_property);
+                }
+            }
+            for (key, v) in map.iter_mut() {
+                if key != "properties" {
+                    require_every_property(v);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(require_every_property),
+        _ => {}
+    }
+}
+
+/// A document's body type, with its [`Kind`].
+pub trait Body: Sized + Into<Document> {
+    /// The kind of documents with this body.
+    const KIND: Kind;
+
+    /// The body of `document` when it is of this kind.
+    fn from_document(document: Document) -> Option<Self>;
+
+    /// Reads a document of this kind.
+    fn read(text: &str) -> Result<Self, ReadError> {
+        let envelope = Envelope::from_json(text)?;
+        let found = envelope.document.kind();
+        Self::from_document(envelope.document)
+            .ok_or(ReadError::Kind { expected: Self::KIND, found })
+    }
+
+    /// Writes the body as a document at [`VERSION`].
+    fn write(self) -> String {
+        Envelope::new(self).to_json()
+    }
+}

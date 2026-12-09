@@ -1,0 +1,887 @@
+== Control/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Control",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_break",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1139,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 30,
+              "start": 1111
+            },
+            "tag": "custom:ensures",
+            "text": "result <= 10"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "i",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 216874927,
+        "signature": "ok_break(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1326,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 31,
+          "start": 1144
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_no_invariant",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 588,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 17,
+              "start": 509
+            },
+            "tag": "notice",
+            "text": "Inference cannot prove a false postcondition: the loop exits with `i == n`."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 628,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 18,
+              "start": 597
+            },
+            "tag": "custom:ensures",
+            "text": "result == n + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 426309362,
+        "signature": "bad_no_invariant(uint256)",
+        "span": {
+          "column": 5,
+          "end": 779,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 19,
+          "start": 633
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_while",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 79,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 3,
+              "start": 52
+            },
+            "tag": "custom:ensures",
+            "text": "result == n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1081275856,
+        "signature": "ok_while(uint256)",
+        "span": {
+          "column": 5,
+          "end": 259,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 4,
+          "start": 84
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_noninductive_candidate",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 923,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 24,
+              "start": 784
+            },
+            "tag": "notice",
+            "text": "`s == 0` holds on entry but the body does not preserve it, so Houdini drops it and the postcondition it would have given fails."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 959,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 26,
+              "start": 932
+            },
+            "tag": "custom:ensures",
+            "text": "result == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1224582662,
+        "signature": "bad_noninductive_candidate(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1102,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 27,
+          "start": 964
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_assert_ghost",
+        "natspec": [],
+        "outputs": [],
+        "selector": 1244794278,
+        "signature": "bad_assert_ghost(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2280,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 63,
+          "start": 2176
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_no_invariant",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 318,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 10,
+              "start": 264
+            },
+            "tag": "notice",
+            "text": "No invariant is written: inference finds `i <= n`."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 354,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 11,
+              "start": 327
+            },
+            "tag": "custom:ensures",
+            "text": "result == n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1883199284,
+        "signature": "ok_no_invariant(uint256)",
+        "span": {
+          "column": 5,
+          "end": 504,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 12,
+          "start": 359
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_early_return",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1861,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 52,
+              "start": 1820
+            },
+            "tag": "custom:ensures",
+            "text": "result == (x > 5 ? 1 : 2)"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1939733917,
+        "signature": "ok_early_return(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1990,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 53,
+          "start": 1866
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_continue",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1581,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 44,
+              "start": 1559
+            },
+            "tag": "custom:ensures",
+            "text": "s <= n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1970511756,
+        "signature": "ok_continue(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1811,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 45,
+          "start": 1586
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_decreases",
+        "natspec": [],
+        "outputs": [],
+        "selector": 2900664096,
+        "signature": "bad_decreases(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2171,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 57,
+          "start": 1995
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_require_assume",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3239613908,
+        "signature": "ok_require_assume(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2414,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 67,
+          "start": 2285
+        }
+      },
+      {
+        "declared_in": "Control",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_break",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1362,
+              "file": "crates/verify/tests/cases/control.sol",
+              "line": 37,
+              "start": 1335
+            },
+            "tag": "custom:ensures",
+            "text": "result == 5"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "i",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 4165418621,
+        "signature": "bad_break(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1550,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 38,
+          "start": 1367
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Control"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Control/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Control",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "ok_while: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 235,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 7,
+          "start": 213
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_no_invariant: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 480,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 14,
+          "start": 458
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_no_invariant: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 755,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 21,
+          "start": 733
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_noninductive_candidate: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1096,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 28,
+          "start": 1053
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_break: outside the source erasure's counted loop: break in the loop: an iteration must run to its end",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1320,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 33,
+          "start": 1253
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_break: outside the source erasure's counted loop: break in the loop: an iteration must run to its end",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1544,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 40,
+          "start": 1477
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_continue: outside the source erasure's counted loop: continue in the loop: an iteration must run to its end",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1805,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 47,
+          "start": 1707
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_decreases: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 2165,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 61,
+          "start": 2143
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.ok_while",
+        "invariants": [
+          "i <= n"
+        ],
+        "kind": "while",
+        "span": {
+          "column": 9,
+          "end": 235,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 7,
+          "start": 213
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.ok_no_invariant",
+        "invariants": [],
+        "kind": "while",
+        "span": {
+          "column": 9,
+          "end": 480,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 14,
+          "start": 458
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.bad_no_invariant",
+        "invariants": [],
+        "kind": "while",
+        "span": {
+          "column": 9,
+          "end": 755,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 21,
+          "start": 733
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.bad_noninductive_candidate",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1096,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 28,
+          "start": 1053
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "break"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.ok_break",
+        "invariants": [
+          "i <= 10"
+        ],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1320,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 33,
+          "start": 1253
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "break"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.bad_break",
+        "invariants": [
+          "i <= 10"
+        ],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1544,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 40,
+          "start": 1477
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "continue"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.ok_continue",
+        "invariants": [
+          "i <= n && s <= i"
+        ],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1805,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 47,
+          "start": 1707
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "Control.bad_decreases",
+        "invariants": [
+          "i <= n"
+        ],
+        "kind": "while",
+        "span": {
+          "column": 9,
+          "end": 2165,
+          "file": "crates/verify/tests/cases/control.sol",
+          "line": 61,
+          "start": 2143
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

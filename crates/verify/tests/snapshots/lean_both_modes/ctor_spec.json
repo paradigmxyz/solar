@@ -1,0 +1,525 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Limit",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "2"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "2"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "1"
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Limit.bump",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1745947439,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "bin": {
+                    "a": {
+                      "bin": {
+                        "a": {
+                          "load": {
+                            "offset": {
+                              "lit": {
+                                "v": "0"
+                              }
+                            },
+                            "place": {
+                              "slot": {
+                                "n": "0"
+                              }
+                            },
+                            "size": 32,
+                            "ty": {
+                              "uint": {
+                                "bits": 256
+                              }
+                            }
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "eq"
+                      }
+                    },
+                    "b": {
+                      "bin": {
+                        "a": {
+                          "load": {
+                            "offset": {
+                              "lit": {
+                                "v": "0"
+                              }
+                            },
+                            "place": {
+                              "slot": {
+                                "n": "1"
+                              }
+                            },
+                            "size": 20,
+                            "ty": "address"
+                          }
+                        },
+                        "b": {
+                          "env": {
+                            "v": "sender"
+                          }
+                        },
+                        "op": "eq"
+                      }
+                    },
+                    "op": "and"
+                  }
+                },
+                "b": {
+                  "bin": {
+                    "a": {
+                      "load": {
+                        "offset": {
+                          "lit": {
+                            "v": "0"
+                          }
+                        },
+                        "place": {
+                          "slot": {
+                            "n": "2"
+                          }
+                        },
+                        "size": 32,
+                        "ty": {
+                          "uint": {
+                            "bits": 256
+                          }
+                        }
+                      }
+                    },
+                    "b": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "op": "eq"
+                  }
+                },
+                "op": "and"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [
+            {
+              "bin": {
+                "a": {
+                  "arg": {
+                    "i": 0
+                  }
+                },
+                "b": {
+                  "lit": {
+                    "v": "0"
+                  }
+                },
+                "op": "gt"
+              }
+            }
+          ],
+          "succeeds_if": []
+        },
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "Limit.bump",
+            "selector": 1745947439,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "Limit"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Doubled",
+            "specs": []
+          }
+        },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "bin": {
+                    "a": {
+                      "lit": {
+                        "v": "2"
+                      }
+                    },
+                    "b": {
+                      "arg": {
+                        "i": 0
+                      }
+                    },
+                    "op": "mul"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [],
+          "succeeds_if": []
+        },
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "Doubled"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Old",
+            "specs": []
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": "`old` in a constructor's spec reads the state before deployment",
+        "facts": [],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "Old"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Helped",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Helped.keep",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3838864770,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "call": {
+                    "args": [
+                      {
+                        "arg": {
+                          "i": 0
+                        }
+                      }
+                    ],
+                    "fn": "twice"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [
+            {
+              "body": {
+                "bin": {
+                  "a": {
+                    "lit": {
+                      "v": "2"
+                    }
+                  },
+                  "b": {
+                    "var": {
+                      "name": "a"
+                    }
+                  },
+                  "op": "mul"
+                }
+              },
+              "isOpaque": false,
+              "name": "twice",
+              "params": [
+                [
+                  "a",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ]
+              ],
+              "ret": {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            }
+          ],
+          "fuel": 1,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [],
+          "succeeds_if": []
+        },
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "Helped.keep",
+            "selector": 3838864770,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "Helped"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/ctor_spec.sol",
+      "sourceSha256": "8aa7b05374468b527588464a62eab24dad70d9ff5b6d8fc78f1e76efba7a5dba"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

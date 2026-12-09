@@ -1,0 +1,74 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xa444f5e9 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xa444f5e9"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "5"
+      }
+    },
+    "limit": {
+      "ok": {
+        "bound": [
+          "arg",
+          "0"
+        ],
+        "shape": "up(k=0, j=2)"
+      }
+    },
+    "nargs": 1,
+    "sel": "0xa444f5e9"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "5"
+      }
+    },
+    "limit": {
+      "ok": {
+        "bound": [
+          "arg",
+          "0"
+        ],
+        "shape": "up(k=0, j=2)"
+      }
+    },
+    "nargs": 2,
+    "sel": "0xa444f5e9"
+  }
+]

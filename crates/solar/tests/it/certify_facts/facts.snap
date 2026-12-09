@@ -1,0 +1,1843 @@
+== Base/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "Base",
+    "events": [
+      {
+        "signature": "Moved(address,uint256)",
+        "topic": "0x5f8c326f855a74f7f47586fc81870663692268d15d98e8f20c0ab3847641a6e7"
+      },
+      {
+        "signature": "Raw(uint256)",
+        "topic": null
+      }
+    ],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Base",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "total",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 769380666,
+        "signature": "total()",
+        "span": {
+          "column": 5,
+          "end": 493,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 22,
+          "start": 473
+        }
+      },
+      {
+        "declared_in": "Base",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "base",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1342305205,
+        "signature": "base()",
+        "span": {
+          "column": 5,
+          "end": 828,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 35,
+          "start": 750
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Base"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Base",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Base",
+        "name": "owner",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_address"
+      }
+    ]
+  }
+}
+== Base/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Base",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "times: outside the source erasure's counted loop: a loop in modifier times: the erasure covers a loop in an external function's own body",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 727,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 29,
+          "start": 660
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Base.times",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 727,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 29,
+          "start": 660
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}
+== Child/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Child",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Child",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "x",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 206924188,
+        "signature": "x()",
+        "span": {
+          "column": 5,
+          "end": 3756,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 159,
+          "start": 3736
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Child"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Child",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Child/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Child",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Facts/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "s",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": true
+    },
+    "contract": "Facts",
+    "events": [
+      {
+        "signature": "Moved(address,uint256)",
+        "topic": "0x5f8c326f855a74f7f47586fc81870663692268d15d98e8f20c0ab3847641a6e7"
+      },
+      {
+        "signature": "Raw(uint256)",
+        "topic": null
+      }
+    ],
+    "fallback": "nonpayable",
+    "functions": [
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint8",
+            "name": "m",
+            "words": [
+              {
+                "enum": {
+                  "count": 3
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "bytes4",
+            "name": "tag",
+            "words": [
+              {
+                "fixedBytes": {
+                  "bytes": 4
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "uint16[2]",
+            "name": "xs",
+            "words": [
+              {
+                "uint": {
+                  "bits": 16
+                }
+              },
+              {
+                "uint": {
+                  "bits": 16
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "(uint128,bool)",
+            "name": "p",
+            "words": [
+              {
+                "uint": {
+                  "bits": 128
+                }
+              },
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "setMode",
+        "natspec": [],
+        "outputs": [],
+        "selector": 11196899,
+        "signature": "setMode(uint8,bytes4,uint16[2],(uint128,bool))",
+        "span": {
+          "column": 5,
+          "end": 2384,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 96,
+          "start": 2194
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "creator",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 47209791,
+        "signature": "creator()",
+        "span": {
+          "column": 5,
+          "end": 1080,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 51,
+          "start": 1048
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "names",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "string",
+            "name": "",
+            "words": null
+          }
+        ],
+        "selector": 91070536,
+        "signature": "names()",
+        "span": {
+          "column": 5,
+          "end": 2476,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 102,
+          "start": 2390
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "odd",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "bool",
+            "name": "",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "selector": 100844394,
+        "signature": "odd(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2944,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 119,
+          "start": 2841
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "fact",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 2615,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 110,
+              "start": 2596
+            },
+            "tag": "custom:decreases",
+            "text": "n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 194368040,
+        "signature": "fact(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2727,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 111,
+          "start": 2620
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "to",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "pay",
+        "natspec": [],
+        "outputs": [],
+        "selector": 202497757,
+        "signature": "pay(address)",
+        "span": {
+          "column": 5,
+          "end": 3098,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 123,
+          "start": 2950
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "sum",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1540,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 69,
+              "start": 1507
+            },
+            "tag": "notice",
+            "text": "Sums the first `n` words."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 1573,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 70,
+              "start": 1549
+            },
+            "tag": "custom:requires",
+            "text": "n <= 10"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "acc",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 411796916,
+        "signature": "sum(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1764,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 71,
+          "start": 1578
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "balances",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 669136355,
+        "signature": "balances(address)",
+        "span": {
+          "column": 5,
+          "end": 1129,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 52,
+          "start": 1086
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "mode",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint8",
+            "name": "",
+            "words": [
+              {
+                "enum": {
+                  "count": 3
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 693785106,
+        "signature": "mode()",
+        "span": {
+          "column": 5,
+          "end": 1151,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 53,
+          "start": 1135
+        }
+      },
+      {
+        "declared_in": "Base",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "total",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 769380666,
+        "signature": "total()",
+        "span": {
+          "column": 5,
+          "end": 493,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 22,
+          "start": 473
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "base",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1342305205,
+        "signature": "base()",
+        "span": {
+          "column": 5,
+          "end": 3648,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 149,
+          "start": 3558
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "v",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ask",
+        "natspec": [],
+        "outputs": [],
+        "selector": 1677022779,
+        "signature": "ask(address)",
+        "span": {
+          "column": 5,
+          "end": 3295,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 133,
+          "start": 3197
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256[]",
+            "name": "xs",
+            "words": null
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "list",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256[]",
+            "name": "",
+            "words": null
+          }
+        ],
+        "selector": 2091213295,
+        "signature": "list(uint256[])",
+        "span": {
+          "column": 5,
+          "end": 2586,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 106,
+          "start": 2482
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "even",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "bool",
+            "name": "",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "selector": 2599387646,
+        "signature": "even(uint256)",
+        "span": {
+          "column": 5,
+          "end": 2835,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 115,
+          "start": 2733
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "amount",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "deposit",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1345,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 63,
+              "start": 1327
+            },
+            "tag": "inheritdoc",
+            "text": "IVault"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 159,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 6,
+              "start": 133
+            },
+            "tag": "notice",
+            "text": "Deposits `amount`."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 191,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 7,
+              "start": 168
+            },
+            "tag": "param",
+            "text": "amount How much."
+          }
+        ],
+        "outputs": [],
+        "selector": 3065339685,
+        "signature": "deposit(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1497,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 64,
+          "start": 1350
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "lib",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3152738209,
+        "signature": "lib(uint256)",
+        "span": {
+          "column": 5,
+          "end": 3411,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 138,
+          "start": 3301
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "start",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3197789525,
+        "signature": "start()",
+        "span": {
+          "column": 5,
+          "end": 1042,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 50,
+          "start": 1012
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "raw",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3231098418,
+        "signature": "raw()",
+        "span": {
+          "column": 5,
+          "end": 3552,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 142,
+          "start": 3417
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "make",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3336228994,
+        "signature": "make()",
+        "span": {
+          "column": 5,
+          "end": 3191,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 129,
+          "start": 3104
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "countdown",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "k",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3618763442,
+        "signature": "countdown(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1951,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 78,
+          "start": 1770
+        }
+      },
+      {
+        "declared_in": "Facts",
+        "inputs": [
+          {
+            "abi_type": "uint8",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 8
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "nested",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3948168169,
+        "signature": "nested(uint8)",
+        "span": {
+          "column": 5,
+          "end": 2188,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 87,
+          "start": 1957
+        }
+      }
+    ],
+    "immutables": [
+      {
+        "abi_type": "uint256",
+        "id": 0,
+        "name": "start"
+      },
+      {
+        "abi_type": "address",
+        "id": 1,
+        "name": "creator"
+      }
+    ],
+    "linearization": [
+      "Facts",
+      "IVault",
+      "Base"
+    ],
+    "natspec": [
+      {
+        "span": {
+          "column": 5,
+          "end": 848,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 40,
+          "start": 836
+        },
+        "tag": "title",
+        "text": "Facts"
+      },
+      {
+        "span": {
+          "column": 5,
+          "end": 881,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 41,
+          "start": 853
+        },
+        "tag": "custom:invariant",
+        "text": "total >= 0"
+      }
+    ],
+    "receive": true,
+    "storage": [
+      {
+        "declared_in": "Base",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Base",
+        "name": "owner",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_address"
+      },
+      {
+        "declared_in": "Facts",
+        "name": "balances",
+        "offset": 0,
+        "slot": "2",
+        "type": "t_mapping(t_address,t_uint256)"
+      },
+      {
+        "declared_in": "Facts",
+        "name": "mode",
+        "offset": 0,
+        "slot": "3",
+        "type": "t_enum(Mode)99"
+      }
+    ]
+  }
+}
+== Facts/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Facts",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "Math.shared is a public library function: the call runs the deployed library Math by DELEGATECALL, a sibling's code outside the certified contract",
+        "feature": "external call",
+        "span": {
+          "column": 32,
+          "end": 3404,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 139,
+          "start": 3390
+        }
+      },
+      {
+        "creation_only": true,
+        "detail": "constructor  is payable",
+        "feature": "value transfer",
+        "span": {
+          "column": 5,
+          "end": 1317,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 55,
+          "start": 1158
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "sum: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1758,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 73,
+          "start": 1692
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "countdown: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1945,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 79,
+          "start": 1844
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "nested: outside the source erasure's counted loop: a nested loop: the erasure covers one loop, whose body has none",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 2182,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 88,
+          "start": 2026
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "nested: outside the source erasure's counted loop: break in the loop: an iteration must run to its end",
+        "feature": "loop",
+        "span": {
+          "column": 13,
+          "end": 2172,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 89,
+          "start": 2070
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": ".balance on an address",
+        "feature": "account read",
+        "span": {
+          "column": 21,
+          "end": 3035,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 124,
+          "start": 3014
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": ".transfer on an address",
+        "feature": "external call",
+        "span": {
+          "column": 9,
+          "end": 3013,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 124,
+          "start": 3002
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": ".call on an address",
+        "feature": "external call",
+        "span": {
+          "column": 22,
+          "end": 3066,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 125,
+          "start": 3059
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "new Child creates a contract (CREATE)",
+        "feature": "contract creation",
+        "span": {
+          "column": 24,
+          "end": 3181,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 130,
+          "start": 3172
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "a call of an external function (function (uint256) external)",
+        "feature": "external call",
+        "span": {
+          "column": 9,
+          "end": 3251,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 134,
+          "start": 3239
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "try/catch makes an external call",
+        "feature": "external call",
+        "span": {
+          "column": 9,
+          "end": 3289,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 135,
+          "start": 3261
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "a call of an external function (function (uint256) external)",
+        "feature": "external call",
+        "span": {
+          "column": 13,
+          "end": 3277,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 135,
+          "start": 3265
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "assembly blocks have no SolidCore source semantics here (Yul: calls sload; Solidity names r)",
+        "feature": "inline assembly",
+        "span": {
+          "column": 9,
+          "end": 3522,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 143,
+          "start": 3476
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "gasleft is outside the source semantics' environment",
+        "feature": "environment",
+        "span": {
+          "column": 14,
+          "end": 3543,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 146,
+          "start": 3536
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "receive  is payable",
+        "feature": "value transfer",
+        "span": {
+          "column": 5,
+          "end": 3683,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 153,
+          "start": 3654
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "receive function: calls outside the ABI's functions",
+        "feature": "fallback",
+        "span": {
+          "column": 5,
+          "end": 3683,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 153,
+          "start": 3654
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "fallback function: calls outside the ABI's functions",
+        "feature": "fallback",
+        "span": {
+          "column": 5,
+          "end": 3711,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 155,
+          "start": 3689
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "times: outside the source erasure's counted loop: a loop in modifier times: the erasure covers a loop in an external function's own body",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 727,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 29,
+          "start": 660
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: even and odd can call each other (only one function calling itself, with @custom:decreases, has cut points)",
+        "feature": "recursion",
+        "span": {
+          "column": 32,
+          "end": 2828,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 116,
+          "start": 2818
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "list(uint256[]): parameter `uint256[]`: a dynamic array (calldata of any length)",
+        "feature": "ABI types: dynamic parameter",
+        "span": {
+          "column": 5,
+          "end": 2586,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 106,
+          "start": 2482
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "list(uint256[]): result `uint256[]`: a dynamic array (returndata of any length)",
+        "feature": "ABI types: dynamic return",
+        "span": {
+          "column": 5,
+          "end": 2586,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 106,
+          "start": 2482
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "immutable start with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+        "feature": "constructor parameters",
+        "span": {
+          "column": 5,
+          "end": 1317,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 55,
+          "start": 1158
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "immutable creator with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+        "feature": "constructor parameters",
+        "span": {
+          "column": 5,
+          "end": 1317,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 55,
+          "start": 1158
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "literal": "3"
+          },
+          "step": "increment",
+          "var": "j"
+        },
+        "creation_only": true,
+        "depth": 0,
+        "function": "Facts.constructor",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1311,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 58,
+          "start": 1248
+        },
+        "trip_count": "3"
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Facts.sum",
+        "invariants": [
+          "acc <= i * 10"
+        ],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 1758,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 73,
+          "start": 1692
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "decrement"
+        ],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "Facts.countdown",
+        "invariants": [],
+        "kind": "while",
+        "span": {
+          "column": 9,
+          "end": 1945,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 79,
+          "start": 1844
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "loop",
+          "break",
+          "increment of other than a uint256"
+        ],
+        "counter": {
+          "bits": 8,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "literal": "4"
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Facts.nested",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 2182,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 88,
+          "start": 2026
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "break",
+          "increment of other than a uint256"
+        ],
+        "counter": {
+          "bits": 8,
+          "checked": true,
+          "cmp": "ne",
+          "init": {
+            "other": "i"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "j"
+        },
+        "creation_only": false,
+        "depth": 1,
+        "function": "Facts.nested",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 13,
+          "end": 2172,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 89,
+          "start": 2070
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Base.times",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 727,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 29,
+          "start": 660
+        },
+        "trip_count": "2"
+      }
+    ],
+    "recursion": [
+      {
+        "decreases": "n",
+        "functions": [
+          "fact"
+        ],
+        "span": {
+          "column": 33,
+          "end": 2720,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 112,
+          "start": 2709
+        }
+      },
+      {
+        "decreases": null,
+        "functions": [
+          "even",
+          "odd"
+        ],
+        "span": {
+          "column": 32,
+          "end": 2828,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 116,
+          "start": 2818
+        }
+      }
+    ]
+  }
+}
+== IVault/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "IVault",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "IVault",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "amount",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "deposit",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 159,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 6,
+              "start": 133
+            },
+            "tag": "notice",
+            "text": "Deposits `amount`."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 191,
+              "file": "crates/solar/tests/it/certify_facts/facts.sol",
+              "line": 7,
+              "start": 168
+            },
+            "tag": "param",
+            "text": "amount How much."
+          }
+        ],
+        "outputs": [],
+        "selector": 3065339685,
+        "signature": "deposit(uint256)",
+        "span": {
+          "column": 5,
+          "end": 238,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 8,
+          "start": 196
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "IVault"
+    ],
+    "natspec": [
+      {
+        "span": {
+          "column": 5,
+          "end": 105,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 4,
+          "start": 62
+        },
+        "tag": "title",
+        "text": "A base with documented entry points."
+      }
+    ],
+    "receive": false,
+    "storage": []
+  }
+}
+== IVault/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "IVault",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Math/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "Math",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Math",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "shared",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1920918010,
+        "signature": "shared(uint256)",
+        "span": {
+          "column": 5,
+          "end": 440,
+          "file": "crates/solar/tests/it/certify_facts/facts.sol",
+          "line": 16,
+          "start": 354
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Math"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Math/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Math",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}

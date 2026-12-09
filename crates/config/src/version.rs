@@ -41,6 +41,42 @@ pub const VERSION: &str = concat!(
 pub const SOLC_VERSION: &str =
     concat!(env!("SOLC_LONG_VERSION0"), "\n", env!("SOLC_LONG_VERSION1"));
 
+/// The full commit Solar was built from, 40 lowercase hex digits, as `git rev-parse HEAD` names
+/// it, or `None` when it was built outside git. No variable of the environment changes it.
+#[cfg(feature = "version")]
+pub fn commit_sha() -> Option<&'static str> {
+    let sha = env!("SOLAR_COMMIT_SHA");
+    (!sha.is_empty()).then_some(sha)
+}
+
+/// Whether Solar's sources (`crates/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`,
+/// `rust-toolchain.toml`) had no change from its commit, untracked files included, when it was
+/// built. Only a build with `SOLAR_BUILD_PROVENANCE=1` checks, and reruns its build script
+/// whenever one of them changes; every other build, a build outside git, and a build with a
+/// variable that overrides what git says ([`provenance_overrides`]) report `false`, so `true` is
+/// never claimed for a dirty build.
+#[cfg(feature = "version")]
+pub fn tree_clean() -> bool {
+    env!("SOLAR_TREE_CLEAN") == "true"
+}
+
+/// Whether Solar was built with `SOLAR_BUILD_PROVENANCE=1` ([`tree_clean`]).
+#[cfg(feature = "version")]
+pub fn provenance_tracked() -> bool {
+    env!("SOLAR_BUILD_PROVENANCE_TRACKED") == "true"
+}
+
+/// The variables that override what git says of a build (`VERGEN_GIT_SHA`, `VERGEN_GIT_DIRTY`,
+/// `SOLAR_COMMIT_SHA`...) that were set when Solar was built, which make [`tree_clean`] `false`.
+#[cfg(feature = "version")]
+pub fn provenance_overrides() -> impl Iterator<Item = &'static str> {
+    env!("SOLAR_PROVENANCE_OVERRIDES").split(',').filter(|name| !name.is_empty())
+}
+
+/// The cargo profile Solar was built with (`debug`, `release`...).
+#[cfg(feature = "version")]
+pub const BUILD_PROFILE: &str = env!("SOLAR_BUILD_PROFILE");
+
 /// The semver version information.
 pub const SEMVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -124,4 +160,48 @@ pub fn solc_semver_version() -> &'static semver::Version {
     static VERSION: LazyLock<semver::Version> =
         LazyLock::new(|| semver::Version::parse(SOLC_SEMVER_VERSION).unwrap());
     &VERSION
+}
+
+#[cfg(all(test, feature = "version"))]
+mod tests {
+    use std::process::Command;
+
+    /// The commit a build records is the checkout's `HEAD`, in every profile.
+    #[test]
+    fn commit_is_head() {
+        let head = Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success());
+        // NOTE: outside git (a published crate), there is no checkout to compare with.
+        let Some(head) = head else { return };
+        let head = String::from_utf8(head.stdout).unwrap();
+        assert_eq!(super::commit_sha(), Some(head.trim()));
+    }
+
+    /// Without provenance tracking, or with an override, the tree is never clean; otherwise it
+    /// is clean exactly when the sources have no change, which the build script recomputes
+    /// whenever they change.
+    #[test]
+    fn tree_clean_is_conservative() {
+        if !super::provenance_tracked() || super::provenance_overrides().next().is_some() {
+            assert!(!super::tree_clean());
+            return;
+        }
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let sources = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+        let status = Command::new("git")
+            .args(["-C", root, "status", "--porcelain", "--untracked-files=all", "--"])
+            .args(sources)
+            .output()
+            .ok()
+            .filter(|output| output.status.success());
+        // NOTE: outside git (a published crate), the tree is never clean.
+        let Some(status) = status else {
+            assert!(!super::tree_clean());
+            return;
+        };
+        assert_eq!(super::tree_clean(), status.stdout.is_empty());
+    }
 }

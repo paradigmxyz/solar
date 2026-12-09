@@ -1,0 +1,40 @@
+[package]
+name = "solar-verify"
+description = "SMT-based deductive verifier for Solidity, built on Solar"
+publish = false
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "solar-verify"
+path = "src/main.rs"
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-primitives.workspace = true
+evm2.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+solar-certify-schema = { path = "../certify-schema" }
+solar-cli.workspace = true
+solar-parse.workspace = true
+solar-sema.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+snapbox.workspace = true

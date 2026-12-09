@@ -1,0 +1,23 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0xb3de648b reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xb3de648b"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 3)"
+    },
+    "nargs": 1,
+    "sel": "0xb3de648b"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 3)"
+    },
+    "nargs": 2,
+    "sel": "0xb3de648b"
+  }
+]

@@ -1,0 +1,71 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "5"
+      }
+    },
+    "limit": {
+      "err": "no loop shape closes: rotated(k=0, j=None): a rotated loop reaches its header without testing its counter word nonzero; rotated(k=1, j=None): an iteration returns to the header without stepping the counter by one; rotated(k=2, j=None): an iteration returns to the header without stepping the counter by one"
+    },
+    "nargs": 0,
+    "sel": "0xc0406226"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "5"
+      }
+    },
+    "limit": {
+      "err": "no loop shape closes: rotated(k=0, j=None): a rotated loop reaches its header without testing its counter word nonzero; rotated(k=1, j=None): an iteration returns to the header without stepping the counter by one; rotated(k=2, j=None): an iteration returns to the header without stepping the counter by one"
+    },
+    "nargs": 1,
+    "sel": "0xc0406226"
+  },
+  {
+    "fuel": {
+      "ok": {
+        "B": "2",
+        "E": "1",
+        "F": "6",
+        "X": "3",
+        "header": "5"
+      }
+    },
+    "limit": {
+      "err": "no loop shape closes: rotated(k=0, j=None): a rotated loop reaches its header without testing its counter word nonzero; rotated(k=1, j=None): an iteration returns to the header without stepping the counter by one; rotated(k=2, j=None): an iteration returns to the header without stepping the counter by one"
+    },
+    "nargs": 2,
+    "sel": "0xc0406226"
+  }
+]

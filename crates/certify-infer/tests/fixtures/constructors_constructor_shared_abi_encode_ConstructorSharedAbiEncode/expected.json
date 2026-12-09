@@ -1,0 +1,96 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "12",
+          "3",
+          "2",
+          "10"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "0",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "19",
+          "23",
+          "31"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "bb3: an instruction the stage does not follow: .effect (.call .staticcall) 6"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "12",
+          "3",
+          "2",
+          "10"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "0",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "19",
+          "23",
+          "31"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "96",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm6.json"
+}

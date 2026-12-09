@@ -1,0 +1,654 @@
+== DoWhile/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "DoWhile",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "DoWhile",
+        "inputs": [
+          {
+            "abi_type": "bool",
+            "name": "c",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_runs_once",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 879,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 34,
+              "start": 857
+            },
+            "tag": "custom:ensures",
+            "text": "r == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 552387685,
+        "signature": "bad_runs_once(bool)",
+        "span": {
+          "column": 5,
+          "end": 1019,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 35,
+          "start": 884
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_break",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1458,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 57,
+              "start": 1436
+            },
+            "tag": "custom:ensures",
+            "text": "r == 5"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 697520158,
+        "signature": "ok_break()",
+        "span": {
+          "column": 5,
+          "end": 1612,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 58,
+          "start": 1463
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [
+          {
+            "abi_type": "bool",
+            "name": "c",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_runs_once",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 708,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 27,
+              "start": 686
+            },
+            "tag": "custom:ensures",
+            "text": "r == 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1448331440,
+        "signature": "ok_runs_once(bool)",
+        "span": {
+          "column": 5,
+          "end": 847,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 28,
+          "start": 713
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_break",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1644,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 65,
+              "start": 1622
+            },
+            "tag": "custom:ensures",
+            "text": "r == 6"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1912565118,
+        "signature": "bad_break()",
+        "span": {
+          "column": 5,
+          "end": 1799,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 66,
+          "start": 1649
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_count",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1073,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 41,
+              "start": 1029
+            },
+            "tag": "custom:ensures",
+            "text": "r == n || (n == 0 && r == 1)"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3611279855,
+        "signature": "ok_count(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1233,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 42,
+          "start": 1078
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_count",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1265,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 49,
+              "start": 1243
+            },
+            "tag": "custom:ensures",
+            "text": "r == n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3878049721,
+        "signature": "bad_count(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1426,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 50,
+          "start": 1270
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "bad_continue",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 454,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 16,
+              "start": 432
+            },
+            "tag": "custom:ensures",
+            "text": "r == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3885445143,
+        "signature": "bad_continue()",
+        "span": {
+          "column": 5,
+          "end": 676,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 17,
+          "start": 459
+        }
+      },
+      {
+        "declared_in": "DoWhile",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_continue",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 201,
+              "file": "crates/verify/tests/cases/do_while.sol",
+              "line": 5,
+              "start": 178
+            },
+            "tag": "custom:ensures",
+            "text": "r == 42"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 4147185333,
+        "signature": "ok_continue()",
+        "span": {
+          "column": 5,
+          "end": 422,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 6,
+          "start": 206
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "DoWhile"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== DoWhile/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "DoWhile",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "ok_continue: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 397,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 8,
+          "start": 296
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_continue: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 651,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 19,
+          "start": 550
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_runs_once: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 841,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 29,
+          "start": 787
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_runs_once: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1013,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 36,
+          "start": 959
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_count: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1227,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 44,
+          "start": 1178
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_count: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1420,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 52,
+          "start": 1371
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "ok_break: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1606,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 59,
+          "start": 1527
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_break: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1793,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 67,
+          "start": 1714
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [
+          "return",
+          "continue"
+        ],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.ok_continue",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 397,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 8,
+          "start": 296
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "return",
+          "continue"
+        ],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.bad_continue",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 651,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 19,
+          "start": 550
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.ok_runs_once",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 841,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 29,
+          "start": 787
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.bad_runs_once",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 1013,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 36,
+          "start": 959
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.ok_count",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 1227,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 44,
+          "start": 1178
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.bad_count",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 1420,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 52,
+          "start": 1371
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "break"
+        ],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.ok_break",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 1606,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 59,
+          "start": 1527
+        },
+        "trip_count": null
+      },
+      {
+        "body": [
+          "break"
+        ],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "function": "DoWhile.bad_break",
+        "invariants": [],
+        "kind": "doWhile",
+        "span": {
+          "column": 9,
+          "end": 1793,
+          "file": "crates/verify/tests/cases/do_while.sol",
+          "line": 67,
+          "start": 1714
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

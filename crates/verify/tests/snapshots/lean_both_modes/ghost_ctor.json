@@ -1,0 +1,118 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "g"
+            ],
+            "invariants": [],
+            "name": "B1",
+            "specs": []
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [
+          [
+            "g",
+            [
+              [],
+              {
+                "lit": {
+                  "v": "2"
+                }
+              }
+            ]
+          ]
+        ],
+        "ctor_ghost_sets_declared": true,
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "B1"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "g"
+            ],
+            "invariants": [],
+            "name": "C1",
+            "specs": []
+          }
+        },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "lit": {
+                    "v": "2"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [],
+          "requires": [],
+          "succeeds_if": []
+        },
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [
+          [
+            "C1.constructor",
+            "the constructor of base `B1` updates a ghost variable"
+          ]
+        ],
+        "ghost_sets": [],
+        "name": "C1"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/ghost_ctor.sol",
+      "sourceSha256": "0e053956ed285eb818327425a0fc27763d124add1096ca8422ace3c0572f32da"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

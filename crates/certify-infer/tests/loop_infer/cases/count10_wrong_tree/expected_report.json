@@ -1,0 +1,31 @@
+{
+  "counterexample": {
+    "call": [],
+    "iterations": 11,
+    "mir": {
+      "output": "10",
+      "success": true,
+      "writes": []
+    },
+    "property": {
+      "output": "11",
+      "success": true,
+      "writes": []
+    }
+  },
+  "discovery": "refuted",
+  "engines": {
+    "interval": {
+      "I_math": [
+        "x0 <= 10"
+      ],
+      "failed": 1,
+      "mu_math": "(10 - x0)",
+      "verdict": "candidate fails"
+    }
+  },
+  "exit": 2,
+  "fn": null,
+  "format": "loop infer 1",
+  "target": "the source's tree (erasure)"
+}

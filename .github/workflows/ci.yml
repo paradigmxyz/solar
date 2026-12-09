@@ -463,6 +463,84 @@ jobs:
             target/solsymdiff-campaign/*.md
           if-no-files-found: ignore
 
+  verify-mutation:
+    name: verify mutation soundness (sampled)
+    runs-on: depot-ubuntu-latest-8
+    timeout-minutes: 60
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@d5402286a7abdfb7232173b3228d56473feb8a66 # 2026-09-29T02-04-45Z-d5402286
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select mutation testing
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+            echo 'files=40' >> "$GITHUB_OUTPUT"
+          else
+            # Every workspace crate solar-verify builds from (tests/ci_inputs.rs checks this list
+            # against cargo metadata), the manifests and lockfile, Cargo's configuration and
+            # toolchain files, and this job.
+            inputs=(
+              crates/ast crates/certify-schema crates/cli crates/codegen crates/config
+              crates/data-structures crates/evmir crates/interface crates/ir crates/lsp
+              crates/macros crates/mir crates/parse crates/sema crates/verify
+              Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml
+              .github/scripts/run_verify_mutation.sh .github/workflows/ci.yml
+            )
+            changed=$(git diff --name-only HEAD^1 HEAD -- "${inputs[@]}")
+            if [[ -n "$changed" ]]; then
+              echo 'run=true' >> "$GITHUB_OUTPUT"
+              echo 'files=6' >> "$GITHUB_OUTPUT"
+            else
+              echo 'Verifier inputs unchanged; skipping mutation testing.'
+            fi
+          fi
+      - uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@d5402286a7abdfb7232173b3228d56473feb8a66 # 2026-09-29T02-04-45Z-d5402286
+        if: steps.select.outputs.run == 'true'
+        with:
+          toolchain: stable
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: steps.select.outputs.run == 'true'
+        with:
+          version: ${{ env.PINNED_SCCACHE_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.select.outputs.run == 'true'
+        with:
+          cache-on-failure: true
+          cache-targets: false
+      - name: Install z3
+        if: steps.select.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+      - name: Build solar-verify
+        if: steps.select.outputs.run == 'true'
+        run: cargo build --locked --release -p solar-verify
+      # The controls: a verifier that proves too much, a broken assumption and a broken
+      # constructor must be caught, or the sampled run below shows nothing.
+      - name: Soundness controls
+        if: steps.select.outputs.run == 'true'
+        run: cargo test --locked --release -p solar-verify --test soundness
+        env:
+          SOLAR_VERIFY_REQUIRE_Z3: 1
+      # Results stay in the job: no mutants or counterexamples are uploaded or printed.
+      - name: Sampled mutation run
+        if: steps.select.outputs.run == 'true'
+        run: .github/scripts/run_verify_mutation.sh
+        env:
+          MUTATION_SEED: ${{ github.run_id }}
+          MUTATION_FILES: ${{ steps.select.outputs.files }}
+          MUTATION_PER_FILE: 12
+
   feature-checks:
     if: github.event_name != 'schedule'
     name: features
@@ -642,6 +720,7 @@ jobs:
       - fmt
       - deny
       - solsymdiff
+      - verify-mutation
     steps:
       - name: Decide whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
