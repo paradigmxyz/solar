@@ -63,8 +63,10 @@ contract LiveCalls {
     function bad_contracted_outside() external view { _d(); }
     /// @custom:succeeds_if msg.value == 0
     function bad_external() external { i.g(); }
-    /// @custom:succeeds_if msg.value == 0
+    /// @custom:succeeds_if msg.value == 0 && address(i).code.length > 0
     function ok_try() external { try i.g() {} catch {} }
+    /// @custom:succeeds_if msg.value == 0
+    function bad_try_no_code() external { try i.g() {} catch {} }
     /// @custom:succeeds_if msg.value == 0
     function ok_iface_live() external { i.h(); }
 }

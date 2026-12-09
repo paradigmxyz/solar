@@ -1387,6 +1387,11 @@ fn modifies() {
     check("tests/cases/modifies.sol")
 }
 
+#[test]
+fn try_catch() {
+    check("tests/cases/try_catch.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

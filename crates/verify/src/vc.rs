@@ -88,6 +88,25 @@ struct ModPath {
     span: Span,
 }
 
+/// Active `try` statement context while evaluating its external call or `new` expression.
+struct TryCtx {
+    span: Span,
+    sel: String,
+    catch_all: bool,
+    catch_state: Option<(String, Env)>,
+}
+
+/// Previous binding for a local declared in an inner lexical scope, restored on block exit.
+struct SavedLocal<'p, 'a> {
+    name: String,
+    env: Option<Var>,
+    alias: Option<&'a Expr<'a>>,
+    slocal: Option<Ty>,
+    alias_env: Option<Env>,
+    alias_owner: Option<&'p Contract<'a>>,
+    raw_enum: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Var {
     pub ty: Ty,
@@ -178,9 +197,11 @@ pub(crate) struct Vc<'p, 'a> {
     /// succeeds_if proof shows none is reachable. Loop havoc over-approximates the reachable
     /// states, so proving them unreachable is sound.
     pub(crate) revert_sites: Vec<String>,
-    /// The span of the call a try statement makes: a revert there runs a catch clause instead of
-    /// reverting us.
-    try_call: Option<Span>,
+    /// Active `try` statement context while evaluating its external call or creation.
+    try_ctx: Option<TryCtx>,
+    /// Stack of lexical scopes recording declarations so inner locals are removed (and any
+    /// shadowed outer bindings restored) on block exit.
+    local_scopes: Vec<Vec<SavedLocal<'p, 'a>>>,
     /// In a spec, the conditions under which the subexpression being evaluated matters: a
     /// ternary's arm, the right operand of `&&`, `||` or `==>`. A fact a spec-side call adds
     /// (its target has code, its interface's ensures) holds only under them.
@@ -400,7 +421,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             call_value: None,
             inv_entry: FxHashSet::default(),
             revert_sites: vec![],
-            try_call: None,
+            try_ctx: None,
+            local_scopes: vec![],
             spec_cond: vec![],
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
@@ -2514,6 +2536,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         for k in keys {
             let first = live[0].1[&k].clone();
+            // A local declared with different types in sibling scopes (and captured by early
+            // returns) cannot be live after the merge and would produce an ill-sorted `ite`.
+            if !live.iter().all(|(_, e)| e[&k].ty.sort() == first.ty.sort()) {
+                continue;
+            }
             let pick = |f: &dyn Fn(&Var) -> Option<String>| -> Option<String> {
                 let ts: Vec<Option<String>> = live.iter().map(|(_, e)| f(&e[&k])).collect();
                 if ts.iter().all(|t| *t == ts[0]) {
@@ -2815,7 +2842,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 if let Some(b) = &bf.body {
                     self.frames.push(Frame { rets: vec![], exits: vec![] });
-                    self.exec_block(b)?;
+                    let saved_scopes = std::mem::take(&mut self.local_scopes);
+                    let r = self.in_scope(|vc| vc.exec_block(b));
+                    self.local_scopes = saved_scopes;
+                    r?;
                     let fr = self.frames.pop().unwrap();
                     let mut st = fr.exits;
                     st.push((self.guard.clone(), self.env.clone()));
@@ -3422,6 +3452,13 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn exec_fn_body(&mut self, f: &'p Func<'a>, mi: usize) -> R<()> {
+        let saved_scopes = std::mem::take(&mut self.local_scopes);
+        let r = self.exec_fn_body_inner(f, mi);
+        self.local_scopes = saved_scopes;
+        r
+    }
+
+    fn exec_fn_body_inner(&mut self, f: &'p Func<'a>, mi: usize) -> R<()> {
         if mi == 0 {
             self.mem_alias_check(f)?;
         }
@@ -3509,6 +3546,81 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     // ---------------------------------------------------------------- statements
+    fn record_local_decl(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        let Some(scope) = self.local_scopes.last_mut() else {
+            return;
+        };
+        if scope.iter().any(|s| s.name == name) {
+            return;
+        }
+        scope.push(SavedLocal {
+            name: name.to_string(),
+            env: self.env.get(name).cloned(),
+            alias: self.aliases.get(name).copied(),
+            slocal: self.slocals.get(name).cloned(),
+            alias_env: self.alias_env.get(name).cloned(),
+            alias_owner: self.alias_owner.get(name).copied(),
+            raw_enum: self.raw_enums.contains(name),
+        });
+    }
+
+    fn in_scope(&mut self, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        self.local_scopes.push(vec![]);
+        let res = f(self);
+        let saved = self.local_scopes.pop().unwrap_or_default();
+        for s in saved.into_iter().rev() {
+            match s.env {
+                Some(x) => {
+                    self.env.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.env.remove(&s.name);
+                }
+            }
+            match s.alias {
+                Some(x) => {
+                    self.aliases.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.aliases.remove(&s.name);
+                }
+            }
+            match s.slocal {
+                Some(x) => {
+                    self.slocals.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.slocals.remove(&s.name);
+                }
+            }
+            match s.alias_env {
+                Some(x) => {
+                    self.alias_env.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.alias_env.remove(&s.name);
+                }
+            }
+            match s.alias_owner {
+                Some(x) => {
+                    self.alias_owner.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.alias_owner.remove(&s.name);
+                }
+            }
+            if s.raw_enum {
+                self.raw_enums.insert(s.name);
+            } else {
+                self.raw_enums.remove(&s.name);
+            }
+        }
+        res
+    }
+
     fn exec_block(&mut self, b: &'a ast::Block<'a>) -> R<()> {
         for s in b.stmts.iter() {
             if self.guard == "false" {
@@ -3596,6 +3708,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 };
                 let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
                 self.slocals.insert(name.clone(), ty);
                 match cap {
@@ -3628,6 +3741,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ));
                 };
                 let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
                 self.slocals.insert(name.clone(), ty);
                 self.alias_env.insert(name.clone(), env);
@@ -3648,6 +3762,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ));
                 }
                 let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
                 self.slocals.insert(name, ty);
             }
@@ -3667,6 +3782,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     None => self.zero_var(&ty),
                 };
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+                self.record_local_decl(&name);
                 self.bind(&name, ty, val);
             }
             StmtKind::DeclMulti(vars, e) => {
@@ -3675,6 +3791,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if let Some(v) = v.as_ref().unspan() {
                         let ty = self.ty_of_decl(&v.ty);
                         let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+                        self.record_local_decl(&name);
                         self.bind(&name, ty, val);
                     }
                 }
@@ -3682,12 +3799,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             StmtKind::Expr(e) => {
                 self.eval_multi(e)?;
             }
-            StmtKind::Block(b) => self.exec_block(b)?,
+            StmtKind::Block(b) => self.in_scope(|vc| vc.exec_block(b))?,
             StmtKind::UncheckedBlock(b) => {
                 let u = self.unchecked;
                 self.unchecked = true;
-                self.exec_block(b)?;
+                let r = self.in_scope(|vc| vc.exec_block(b));
                 self.unchecked = u;
+                r?;
             }
             StmtKind::If(c, a, b) => {
                 let cv = self.eval(c)?;
@@ -3719,10 +3837,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             StmtKind::While(c, body) => self.exec_loop(s, Some(c), None, body)?,
             StmtKind::For { init, cond, next, body } => {
-                if let Some(i) = init {
-                    self.exec_stmt(i)?;
-                }
-                self.exec_loop(s, cond.as_deref(), next.as_deref(), body)?;
+                self.in_scope(|vc| {
+                    if let Some(i) = init {
+                        vc.exec_stmt(i)?;
+                    }
+                    vc.exec_loop(s, cond.as_deref(), next.as_deref(), body)
+                })?;
             }
             StmtKind::Return(e) => {
                 let rets = self.frames.last().map(|f| f.rets.clone()).unwrap_or_default();
@@ -3827,43 +3947,62 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             StmtKind::Assembly(a) => self.exec_asm(a, s.span)?,
             StmtKind::Try(t) => {
-                // The callee either returns (the first clause runs with its results) or reverts,
-                // undoing everything it did, and one of the catch clauses runs. Which one is
-                // chosen nondeterministically; a failure no clause catches reverts us too.
+                // Arguments, target and call options evaluate before the call (outside the try:
+                // any revert or side effect there happens before branching). For a high-level call,
+                // solc also checks code existence outside the try, and the CALL itself runs (and
+                // increments call counters) before failing into catch. On a callee revert, storage
+                // and ETH balance changes roll back, so catch resumes from `ctx.catch_state` (the
+                // post-pre-call state with updated call counters, before value debit and havoc).
                 let sel = self.decl("try_path", &Ty::Uint(8));
+                let catch_all = t.clauses.iter().skip(1).any(|c| c.name.is_none());
                 let (g0, env0) = (self.guard.clone(), self.env.clone());
                 let mut states = vec![];
-                self.assume(&format!("(= {sel} 0)"));
-                let saved_try = self.try_call.replace(t.expr.span);
+                let saved_try = self.try_ctx.replace(TryCtx {
+                    span: t.expr.peel_parens().span,
+                    sel: sel.clone(),
+                    catch_all,
+                    catch_state: None,
+                });
                 let vals = self.eval_multi(t.expr);
-                self.try_call = saved_try;
+                let ctx = self.try_ctx.take().unwrap();
+                self.try_ctx = saved_try;
                 let vals = vals?;
-                if let Some(c) = t.clauses.first() {
-                    for (p, val) in c.args.iter().zip(vals) {
-                        if let Some(n) = p.name {
-                            let ty = self.ty_of_decl(&p.ty);
-                            self.bind(n.as_str(), ty, val);
-                        }
-                    }
-                    self.exec_block(&c.block)?;
+                if ctx.catch_state.is_none() {
+                    self.assume(&format!("(= {sel} 0)"));
                 }
+                if let Some(c) = t.clauses.first() {
+                    self.in_scope(|vc| {
+                        for (p, val) in c.args.iter().zip(vals) {
+                            if let Some(n) = p.name {
+                                let ty = vc.ty_of_decl(&p.ty);
+                                vc.record_local_decl(n.as_str());
+                                vc.bind(n.as_str(), ty, val);
+                            }
+                        }
+                        vc.exec_block(&c.block)
+                    })?;
+                }
+                let (gc, envc) = ctx.catch_state.unwrap_or((g0, env0));
                 states.push((
-                    std::mem::replace(&mut self.guard, g0.clone()),
-                    std::mem::replace(&mut self.env, env0.clone()),
+                    std::mem::replace(&mut self.guard, gc.clone()),
+                    std::mem::replace(&mut self.env, envc.clone()),
                 ));
                 for (i, c) in t.clauses.iter().enumerate().skip(1) {
                     self.assume(&format!("(= {sel} {i})"));
-                    for p in c.args.iter() {
-                        if let Some(n) = p.name {
-                            let ty = self.ty_of_decl(&p.ty);
-                            let v = self.fresh_var(n.as_str(), &ty);
-                            self.bind(n.as_str(), ty, v);
+                    self.in_scope(|vc| {
+                        for p in c.args.iter() {
+                            if let Some(n) = p.name {
+                                let ty = vc.ty_of_decl(&p.ty);
+                                let v = vc.fresh_var(n.as_str(), &ty);
+                                vc.record_local_decl(n.as_str());
+                                vc.bind(n.as_str(), ty, v);
+                            }
                         }
-                    }
-                    self.exec_block(&c.block)?;
+                        vc.exec_block(&c.block)
+                    })?;
                     states.push((
-                        std::mem::replace(&mut self.guard, g0.clone()),
-                        std::mem::replace(&mut self.env, env0.clone()),
+                        std::mem::replace(&mut self.guard, gc.clone()),
+                        std::mem::replace(&mut self.env, envc.clone()),
                     ));
                 }
                 let (g, e) = self.merge(states);
@@ -6145,10 +6284,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         // The creation fails, and `new` reverts, where the constructor reverts,
                         // the value exceeds this contract's balance, or (with a salt) the address
-                        // already holds code. None of that is decided here: outside a `try`, the
-                        // failure counts as possible.
-                        if self.try_call != Some(e.span) {
+                        // already holds code. None of that is decided here: outside a `try` (or
+                        // inside a `try` without a catch-all clause), the failure counts as
+                        // possible.
+                        let in_try = self.try_ctx.as_ref().is_some_and(|c| c.span == e.span);
+                        if !in_try {
                             self.reverts_if("true");
+                        } else {
+                            let (catch_all, sel) = {
+                                let ctx = self.try_ctx.as_mut().unwrap();
+                                ctx.catch_state = Some((self.guard.clone(), self.env.clone()));
+                                (ctx.catch_all, ctx.sel.clone())
+                            };
+                            if !catch_all {
+                                self.reverts_if("true");
+                            }
+                            self.assume(&format!("(= {sel} 0)"));
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.assume(&format!("(not {short})"));
+                            }
                         }
                         if let Some(v) = value {
                             self.send_value(&v, None);
@@ -6549,17 +6705,6 @@ impl<'p, 'a> Vc<'p, 'a> {
                         };
                         // a high-level call with value reverts unless the value is sent
                         let value_t = value.clone();
-                        // the CALL itself fails, before the callee runs (so whatever its
-                        // interface promises), where the value exceeds this contract's balance
-                        if let Some(v) = value.as_deref()
-                            && self.try_call != Some(e.span)
-                            && let Some(short) = self.unfunded(v)
-                        {
-                            self.reverts_if(&short);
-                        }
-                        if let Some(v) = value {
-                            self.send_value(&v, None);
-                        }
                         // An interface's exported contract (its functions' requires/ensures, over
                         // their parameters and returns): callers are checked against it, and its
                         // ensures are trusted of whatever code answers.
@@ -6573,10 +6718,71 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some(f) = iface {
                             self.iface_requires(f, &avals, e.span)?;
                         }
-                        // Any external call may revert (the callee reverts, runs out of gas, or
-                        // isn't a contract), unless a try catches it or the interface promises it
-                        // returns under its succeeds-if.
-                        if self.try_call != Some(e.span) {
+                        let counter = if st { "__staticcalls" } else { "__calls" };
+                        let in_try = self.try_ctx.as_ref().is_some_and(|c| c.span == e.span);
+                        if in_try {
+                            // High-level calls to a codeless target revert outside the `try` (solc
+                            // checks `extcodesize(t) > 0` for void returns, and empty return data
+                            // fails ABI decoding uncaught for non-void returns). Only assume
+                            // `code.length > 0` for void returns, since precompiles have empty code
+                            // yet may return data for non-void calls.
+                            if let Some(clen) = self.code_len(&bv.t) {
+                                self.reverts_if(&format!("(= {clen} 0)"));
+                                if rets.is_empty() {
+                                    self.assume(&format!("(> {clen} 0)"));
+                                }
+                            } else {
+                                self.reverts_if("true");
+                            }
+                            self.assume(&format!("(not (= {} 0))", bv.t));
+                            let catch_all = self.try_ctx.as_ref().unwrap().catch_all;
+                            // Without a catch-all clause, an unfunded CALL fails with empty return
+                            // data and reverts uncaught regardless of interface succeeds-if.
+                            if !catch_all
+                                && let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.reverts_if(&short);
+                            }
+                            // Without a catch-all clause, an arbitrary revert escapes; with return
+                            // values, malformed/short return data also reverts uncaught on decode.
+                            if !catch_all || !rets.is_empty() {
+                                let live = match target.filter(|f| !f.succeeds.is_empty()) {
+                                    Some(f) => Some(self.iface_succeeds(f, &avals)?),
+                                    None => None,
+                                };
+                                match live {
+                                    Some(p) => self.reverts_if(&format!("(not {p})")),
+                                    None => self.reverts_if("true"),
+                                }
+                            }
+                            // The CALL/STATICCALL itself executes before failing into catch, so
+                            // both success and catch paths see the incremented call counters.
+                            self.count_call(counter, &bv.t, value_t.as_deref());
+                            let sel = {
+                                let ctx = self.try_ctx.as_mut().unwrap();
+                                ctx.catch_state = Some((self.guard.clone(), self.env.clone()));
+                                ctx.sel.clone()
+                            };
+                            self.assume(&format!("(= {sel} 0)"));
+                            // An unfunded call fails before entering the callee, so it cannot
+                            // take the success branch.
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.assume(&format!("(not {short})"));
+                            }
+                        } else {
+                            // the CALL itself fails, before the callee runs (so whatever its
+                            // interface promises), where the value exceeds this contract's balance
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.reverts_if(&short);
+                            }
+                            // Any external call may revert (the callee reverts, runs out of gas, or
+                            // isn't a contract), unless its interface promises it returns under its
+                            // succeeds-if.
                             let live = match target.filter(|f| !f.succeeds.is_empty()) {
                                 Some(f) => Some(self.iface_succeeds(f, &avals)?),
                                 None => None,
@@ -6585,9 +6791,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 Some(p) => self.reverts_if(&format!("(not {p})")),
                                 None => self.reverts_if("true"),
                             }
+                            self.count_call(counter, &bv.t, value_t.as_deref());
                         }
-                        let counter = if st { "__staticcalls" } else { "__calls" };
-                        self.count_call(counter, &bv.t, value_t.as_deref());
+                        if let Some(v) = value {
+                            self.send_value(&v, None);
+                        }
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
                         let mut out = self.external_call(rets, st || quiet, e.span)?;
@@ -7798,6 +8006,23 @@ impl<'p, 'a> Vc<'p, 'a> {
             warnings: vec![],
             inferred: vec![],
         }
+    }
+
+    /// The code length term `(sv_blen (sv_code addr __code_epoch))` for `addr`, matching
+    /// `addr.code.length`. Also asserts that the zero address has empty code at this epoch.
+    fn code_len(&mut self, addr: &str) -> Option<String> {
+        let ep =
+            self.env.get("__code_epoch").or_else(|| self.env.get("@host.__code_epoch"))?.t.clone();
+        self.declare_fun("sv_code", 2, "Int");
+        self.declare_fun("sv_blen", 1, "Int");
+        if self.declared_funs.insert(format!("sv_code_zero/{ep}")) {
+            self.smt.send(&format!("(assert (= (sv_blen (sv_code 0 {ep})) 0))\n"));
+        }
+        let len = format!("(sv_blen (sv_code {addr} {ep}))");
+        if self.bound.is_empty() {
+            self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&len).unwrap()));
+        }
+        Some(len)
     }
 
     /// Where this contract's balance can't cover sending `v`, when the balance is tracked.

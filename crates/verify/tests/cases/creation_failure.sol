@@ -75,8 +75,13 @@ contract Creator {
         p.take{value: v}();
     }
 
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if address(p).code.length > 0
     function ok_call_value_try(IPay p, uint128 v) external payable {
+        try p.take{value: v}() {} catch {}
+    }
+
+    /// @custom:succeeds-if true
+    function bad_call_value_try_no_code(IPay p, uint128 v) external payable {
         try p.take{value: v}() {} catch {}
     }
 }
