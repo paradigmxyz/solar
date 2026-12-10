@@ -536,7 +536,7 @@ def evaluate_case(
             flags = (
                 ()
                 if region["stack_height"] is None
-                else ("--stack-height", str(region["stack_height"]))
+                else ("--region", region["name"], "--stack-height", str(region["stack_height"]))
             )
             record = check_entry(
                 solar,
