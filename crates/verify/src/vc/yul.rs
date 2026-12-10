@@ -2443,6 +2443,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 one(r)
             }
+            "delegatecall" => {
+                want(6)?;
+                if self.spec {
+                    return unsupported(span, "assembly `delegatecall` inside a spec evaluation");
+                }
+                // runs arbitrary external code in this contract's storage context
+                self.y_clobber(cx, span, &a[4], &a[5])?;
+                self.count_call("__delegatecalls", &a[1], None);
+                self.delegate_call(vec![], span)?;
+                let ok = self.decl("delegatecall", &Ty::Bool);
+                one(Self::y_flagt(&ok))
+            }
             "staticcall" => {
                 want(6)?;
                 if self.spec {
@@ -2694,7 +2706,11 @@ pub(super) fn asm_effects(
                 // under a held reentrancy lock a call or creation reaches only the entry points
                 // still open, whose writes the caller adds (modset_under_lock)
                 "call" if lock => {}
-                "call" | "callcode" | "delegatecall" | "selfdestruct" => *all = true,
+                "delegatecall" => {
+                    out.insert("__delegatecalls".into());
+                    *all = true;
+                }
+                "call" | "callcode" | "selfdestruct" => *all = true,
                 _ => {}
             }
             for a in c.arguments.iter() {

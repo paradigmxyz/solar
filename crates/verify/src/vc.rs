@@ -6704,11 +6704,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some(v) = value {
                             self.send_value(&v, Some(&ok));
                         }
-                        let mut r = self.external_call(
-                            vec![Ty::Bool, Ty::Opaque],
-                            m == "staticcall",
-                            e.span,
-                        )?;
+                        let mut r = if m == "delegatecall" {
+                            self.delegate_call(vec![Ty::Bool, Ty::Opaque], e.span)?
+                        } else {
+                            self.external_call(
+                                vec![Ty::Bool, Ty::Opaque],
+                                m == "staticcall",
+                                e.span,
+                            )?
+                        };
                         r[0] = Self::val(Ty::Bool, ok);
                         Ok(r)
                     }
@@ -8399,6 +8403,53 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assume(&v.t);
             }
             self.assume_call_stable(pre_call)?;
+        }
+        Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
+    }
+
+    /// A `delegatecall` executes arbitrary external code directly in this contract's storage
+    /// context (bypassing entry points and any reentrancy lock). It may mutate any non-constant,
+    /// non-immutable contract storage, raw/transient storage, ETH balance, and code epoch, and does
+    /// not necessarily preserve contract invariants, `lock-stable`, or `call-stable` relations.
+    pub(super) fn delegate_call(&mut self, rets: Vec<Ty>, span: Span) -> R<Vec<Val>> {
+        if self.in_library() {
+            return self.with_host(|s| s.delegate_call(rets, span));
+        }
+        self.call_value = None;
+        if self.spec {
+            return Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect());
+        }
+        self.bump_code_epoch();
+        self.known_code.clear();
+        let in_ctor = self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor");
+        if !in_ctor && !self.c.invariants.is_empty() {
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (reentrancy)",
+                span,
+            );
+        }
+        let c = self.c;
+        for sv in c.state.iter().filter(|s| {
+            !s.constant
+                && !s.immutable
+                && s.name != "__time"
+                && !c.frame_ghosts.contains(&s.name)
+                && !crate::prog::CALL_COUNTERS.contains(&s.name.as_str())
+        }) {
+            let v = self.fresh_var(&sv.name, &sv.ty);
+            self.env.insert(sv.name.clone(), v);
+        }
+        for raw in ["__raw", "__traw", "__balance"] {
+            if let Some(cur) = self.env.get(raw).cloned() {
+                let v = self.fresh_var(raw, &cur.ty);
+                self.env.insert(raw.into(), v);
+            }
         }
         Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
     }

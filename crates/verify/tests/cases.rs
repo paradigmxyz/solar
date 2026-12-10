@@ -1407,6 +1407,11 @@ fn readonly_reentrancy() {
     check("tests/cases/readonly_reentrancy.sol")
 }
 
+#[test]
+fn yul_delegatecall() {
+    check("tests/cases/yul_delegatecall.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]
