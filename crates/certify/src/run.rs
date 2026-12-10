@@ -246,10 +246,12 @@ pub fn contracts_with_runtime_in(source: &str, json: &str) -> Result<Vec<String>
         .collect())
 }
 
-/// The key (`FILE:CONTRACT`) of `contract` in solar's `--emit=bin-runtime` JSON for a closure
-/// whose entry is `source`: the one file of the closure that declares it. A name several
-/// contracts of the closure share is refused, naming them: the facts exporter writes documents
-/// for none of them, and a run names its contract's documents by name.
+/// The key (`SOURCE:CONTRACT`) of `contract` in solar's `--emit=bin-runtime` JSON for a closure
+/// whose entry is `source`, which must declare it: the pinned checker certifies only a contract
+/// the entry declares (`Joined.select` in solidity-lean's `Certify/Frontend/Closure.lean`), so a
+/// contract only an imported file declares is refused before any request is staged. A name
+/// several contracts of the closure share is refused, naming them: the facts exporter writes
+/// documents for none of them, and a run names its contract's documents by name.
 pub fn closure_key(source: &str, json: &str, contract: &str) -> Result<String> {
     let out: serde_json::Value = serde_json::from_str(json).map_err(|_| {
         Error::refused(format!("cannot read solar's output for {source} as its JSON"))
@@ -263,7 +265,13 @@ pub fn closure_key(source: &str, json: &str, contract: &str) -> Result<String> {
         .collect();
     match keys.as_slice() {
         [] => Ok(format!("{source}:{contract}")),
-        [key] => Ok(key.to_string()),
+        [key] => match key.rsplit_once(':') {
+            Some((file, _)) if file == source => Ok(key.to_string()),
+            declared => Err(Error::refused(format!(
+                "--closure: {contract} is not a contract the entry {source} declares ({} declares it)",
+                declared.map_or(key.as_str(), |(file, _)| file)
+            ))),
+        },
         several => {
             let files: Vec<&str> =
                 several.iter().filter_map(|k| k.rsplit_once(':').map(|(f, _)| f)).collect();
@@ -1957,5 +1965,26 @@ verdict.json
             ]
         );
         assert!(!tmp.path().join(&layout.request).exists());
+    }
+
+    /// A closure's contract is one its entry declares: one only an imported file declares is
+    /// refused, as the pinned checker refuses it, and so is a name two files share.
+    #[test]
+    fn a_closure_contract_is_the_entrys() {
+        let json = r#"{"contracts":{"Entry.sol:E":{"bin-runtime":"00"},"lib/Lib.sol:L":{"bin-runtime":"00"},"lib/Lib.sol:E2":{"bin-runtime":"00"},"Entry.sol:E2":{"bin-runtime":"00"}}}"#;
+        assert_eq!(closure_key("Entry.sol", json, "E").unwrap(), "Entry.sol:E");
+        assert_eq!(closure_key("Entry.sol", json, "X").unwrap(), "Entry.sol:X");
+        assert_data_eq!(
+            refusal(closure_key("Entry.sol", json, "L")),
+            str![
+                "--closure: L is not a contract the entry Entry.sol declares (lib/Lib.sol declares it)"
+            ]
+        );
+        assert_data_eq!(
+            refusal(closure_key("Entry.sol", json, "E2")),
+            str![
+                "no facts documents for E2: 2 contracts of the closure are named E2 (Entry.sol, lib/Lib.sol), and the exporter writes documents for none of them"
+            ]
+        );
     }
 }

@@ -656,37 +656,8 @@ fn a_closure_run_stages_the_closure() {
     if !s.can_prepare() {
         return;
     }
-    let files = [
-        (
-            "Entry.sol",
-            "import \"./lib/Lib.sol\";\ncontract E is L {\n    function f() external pure returns (uint256) { return 1; }\n}\n",
-        ),
-        (
-            "lib/Lib.sol",
-            "contract L {\n    function g() external pure returns (uint256) { return 2; }\n}\n",
-        ),
-    ];
-    let sources: Vec<_> = files
-        .iter()
-        .map(|(p, t)| solar_certify_schema::manifest::SourceFile {
-            path: (*p).into(),
-            sha256: solar_certify::util::sha256(t.as_bytes()),
-        })
-        .collect();
-    let closure = solar_certify::closure::Closure {
-        entry: "Entry.sol".into(),
-        source_closure_sha256: solar_certify_schema::manifest::closure_sha256(&sources, &[])
-            .unwrap(),
-        sources,
-        remappings: vec![],
-    };
     let input = s.tmp.path().join("frozen");
-    for (p, t) in files {
-        let path = input.join("closure").join(p);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, t).unwrap();
-    }
-    std::fs::write(input.join("closure.json"), closure.write()).unwrap();
+    let closure = write_closure(&input);
     let name = format!("closure_{:08x}", std::process::id());
     let mut cmd = s.driver();
     cmd.envs(s.allow()).args(["run", "--closure"]).arg(&input).args([
@@ -727,6 +698,152 @@ fn a_closure_run_stages_the_closure() {
     let mut read: Vec<_> = manifest.sources.iter().map(|s| s.path.as_str()).collect();
     read.sort();
     assert_eq!(read, ["Entry.sol", "lib/Lib.sol"]);
+}
+
+/// A rerun of a closure run whose `--closure` is that run's own directory, under the same
+/// (default) name, compiles its copy in place and leaves the listing and the files as they were;
+/// a closure inside the run's directory is refused without removing the run's copy.
+#[test]
+fn a_closure_rerun_in_place_keeps_the_closure() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
+    let closure = write_closure(&s.tmp.path().join("frozen"));
+    let name =
+        solar_certify::run::default_closure_name(&closure.entry, &closure.source_closure_sha256);
+    let run_dir = s.tmp.path().join("lean/Examples").join(&name);
+    let snapshot = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut files =
+            vec![("closure.json".to_string(), std::fs::read(dir.join("closure.json")).unwrap())];
+        for source in &closure.sources {
+            let path = format!("closure/{}", source.path);
+            files.push((path.clone(), std::fs::read(dir.join(&path)).unwrap()));
+        }
+        files
+    };
+    let prepare = |from: &Path| {
+        let mut cmd = s.driver();
+        cmd.envs(s.allow()).args(["run", "--closure"]).arg(from).args([
+            "--contract",
+            "E",
+            "--tier",
+            "compiled",
+            "--prepare-only",
+        ]);
+        cmd.output().unwrap()
+    };
+    let out = prepare(&s.tmp.path().join("frozen"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let before = snapshot(&run_dir);
+    let out = prepare(&run_dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(solar_certify::closure::check(&run_dir).unwrap().0, closure);
+    assert_eq!(snapshot(&run_dir), before);
+    let (staged, _) = solar_certify::closure::check(&s.request_dir(&stdout)).unwrap();
+    assert_eq!(staged, closure);
+
+    let nested = run_dir.join("nested");
+    write_closure(&nested);
+    let line = s.expect(
+        "a closure inside the run's directory",
+        &s.allow(),
+        &[
+            "--closure",
+            &nested.display().to_string(),
+            "--contract",
+            "E",
+            "--tier",
+            "compiled",
+            "--prepare-only",
+            "--name",
+            &name,
+        ],
+    );
+    assert!(line.contains("overlaps the run's directory"), "{line}");
+    assert_eq!(snapshot(&run_dir), before);
+}
+
+/// A closure run certifies only a contract its entry declares, as the pinned checker does: one
+/// only an imported file declares is refused before any request is staged.
+#[test]
+fn a_closure_run_refuses_a_contract_the_entry_imports() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
+    let input = s.tmp.path().join("frozen");
+    write_closure(&input);
+    let name = format!("closure_lib_{:08x}", std::process::id());
+    let line = s.expect(
+        "an imported contract",
+        &s.allow(),
+        &[
+            "--closure",
+            &input.display().to_string(),
+            "--contract",
+            "L",
+            "--tier",
+            "compiled",
+            "--prepare-only",
+            "--name",
+            &name,
+        ],
+    );
+    assert_data_eq!(
+        line,
+        str![
+            "an imported contract: certify: error: --closure: L is not a contract the entry Entry.sol declares (lib/Lib.sol declares it) (exit 1)"
+        ]
+    );
+    assert!(!s.any_request(&name));
+}
+
+/// Writes a frozen closure into `dir` (`closure.json` and `closure/`): `Entry.sol`, whose
+/// contract `E` inherits the contract `L` of the `lib/Lib.sol` it imports.
+fn write_closure(dir: &Path) -> solar_certify::closure::Closure {
+    let files = [
+        (
+            "Entry.sol",
+            "import \"./lib/Lib.sol\";\ncontract E is L {\n    function f() external pure returns (uint256) { return 1; }\n}\n",
+        ),
+        (
+            "lib/Lib.sol",
+            "contract L {\n    function g() external pure returns (uint256) { return 2; }\n}\n",
+        ),
+    ];
+    let sources: Vec<_> = files
+        .iter()
+        .map(|(p, t)| solar_certify_schema::manifest::SourceFile {
+            path: (*p).into(),
+            sha256: solar_certify::util::sha256(t.as_bytes()),
+        })
+        .collect();
+    let closure = solar_certify::closure::Closure {
+        entry: "Entry.sol".into(),
+        source_closure_sha256: solar_certify_schema::manifest::closure_sha256(&sources, &[])
+            .unwrap(),
+        sources,
+        remappings: vec![],
+    };
+    for (p, t) in files {
+        let path = dir.join("closure").join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, t).unwrap();
+    }
+    std::fs::write(dir.join("closure.json"), closure.write()).unwrap();
+    closure
 }
 
 /// Writes the executable `path` through another process (`install`), so that no

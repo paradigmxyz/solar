@@ -329,12 +329,12 @@ pub struct RunArgs {
     #[arg(required_unless_present = "closure")]
     pub file: Option<PathBuf>,
     /// Compiles the frozen source closure in DIR (`closure.json` and `closure/`) instead of one
-    /// file: the closure is checked, copied whole into the run, compiled from its entry, and its
-    /// digest bound in the request.
+    /// file: the closure is checked, copied whole into the run (or, when DIR is the run's own
+    /// directory, used in place), compiled from its entry, and its digest bound in the request.
     #[arg(long, value_name = "DIR", conflicts_with = "file")]
     pub closure: Option<PathBuf>,
     /// The contract; default: the one contract of FILE (or of the closure's entry) with runtime
-    /// code.
+    /// code. A closure's contract must be one its entry declares.
     #[arg(long)]
     pub contract: Option<String>,
     /// The run's name, `[a-z][a-z0-9_]*_` and 8 hex digits; default: FILE's stem in lowercase
@@ -880,7 +880,10 @@ pub fn run_prepare(
     let inputs = held.path();
     // What solar compiles: the run's copy of its source, relative to the checkout, or a closure's
     // entry, relative to the run's copy of the closure (`inputs/closure`), which replaces any
-    // closure an earlier run left there.
+    // closure an earlier run left there. A closure that is already the run's copy (a rerun of an
+    // earlier run's directory under its name) is compiled in place, checked again, and a closure
+    // inside the run's directory or holding it is refused before anything is removed: replacing
+    // the copy would delete or change the very closure being read.
     let source_rel = match &input {
         RunInput::File(file) => {
             let source = inputs.join(format!("{name}.sol"));
@@ -892,8 +895,19 @@ pub fn run_prepare(
             format!("{run_rel}/{name}.sol")
         }
         RunInput::Closure(from, c) => {
-            closure::remove(inputs)?;
-            let copied = closure::copy(from, inputs)?;
+            let here =
+                inputs.canonicalize().map_err(|e| Error::io("reading the run's directory", e))?;
+            let copied = if *from == here {
+                closure::check(inputs)?.0
+            } else if from.starts_with(&here) || here.starts_with(from) {
+                return Err(Error::refused(format!(
+                    "--closure {} overlaps the run's directory {run_rel}: name another run, or copy the closure elsewhere",
+                    from.display()
+                )));
+            } else {
+                closure::remove(inputs)?;
+                closure::copy(from, inputs)?
+            };
             if copied != *c {
                 return Err(Error::refused(format!(
                     "{} changed after it was checked",
