@@ -1,0 +1,6 @@
+@module ZeroStride
+fn @f() -> i256 {
+bb0:
+    v0 = storage_array_element_slot 3, 7, 0
+    ret v0
+}
