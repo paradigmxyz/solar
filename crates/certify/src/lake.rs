@@ -2744,7 +2744,7 @@ sysroot lake -KleanMemory=3000 build certify (CERTIFY_REAL_LEAN=[..]/tests/fixtu
     /// command line lines the argv tests read: a pin that changes them fails until the copy and
     /// this digest are taken from the new pin (`CERTIFY_LEAN_CHECKOUT`, below).
     const LEAN_CLI_SHA256: &str =
-        "0bc612d05e1b1edf7518dab045b317c05dd3b84cfc6ecc5b490184b9c0b25813";
+        "6fda7cd624c1b664ec136f9e7b68a12548ff5153a3cd4eaccd8da0d4626d2147";
 
     /// The copy's blocks: each file, its SHA-256 at the pin and its lines, in order.
     fn lean_cli() -> Vec<(String, String, Vec<String>)> {

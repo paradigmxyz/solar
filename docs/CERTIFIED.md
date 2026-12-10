@@ -30,7 +30,7 @@ Terms used below:
 | What | Pin |
 |---|---|
 | Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c` for the legacy runs below, `942b3668d90457c2c7796833169846b27180a2b9` for the whilesum run |
-| solidity-lean, the Lean side | `06e5da0847cd7ba7aafe354ac17b92262e12eec9`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev); `0751c3cc4a99ca775628d758be813af85921ab66` for the runs below |
+| solidity-lean, the Lean side | `863ac7ed38e495a6e86934b2a3e3ad2fcd7123d2`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev); `0751c3cc4a99ca775628d758be813af85921ab66` for the runs below |
 | solidity-lean for the generic driver | `46492dc3e4eb4f99f45b7f8e33af72d56d01bd49`, from [solidity-lean.shell.rev](../tools/certify/solidity-lean.shell.rev), read by [generic.py](../tools/certify/generic.py) and [scripts/certify](../scripts/certify) only |
 | Lean | `leanprover/lean4:v4.35.0` ([lean-toolchain](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/lean-toolchain)) |
 | Mathlib | `v4.35.0`, `56a005855ea17e0b0958f73ec801ae140b0a1679` |
@@ -188,7 +188,7 @@ requires nor verifies the compiler's recorded build provenance, so it cannot sho
 was built from a clean tree, and no record it writes counts as a result on this page. The Rust
 driver (`crates/certify`) is to replace it as the record writer. Regeneration through it is pending: it
 calls the checker's `modules` command, which the checker at solidity-lean `0751c3cc` did not
-expose; the driver now pins `06e5da084`, which does. The Rust driver writes schema 2.6 and reads 2.0 to 2.6, refusing an earlier
+expose; the driver now pins `863ac7ed3`, which does. The Rust driver writes schema 2.6 and reads 2.0 to 2.6, refusing an earlier
 document 2.6 cannot state; 2.2 added each lake package's content digest to the pins, 2.3 the
 source closure's digest, each source loop's parent and exits, and the loop that a loop's leaves or
 candidate invariant are about, and 2.4 solc's closure units, the spec export's closure, `mod` in
@@ -196,7 +196,7 @@ the tree words, the source differential and the non-vacuity companions, and 2.5 
 `asm_cert` routes `runContexts`, `knownContexts` and `boundedMemory` and its memory bound, and
 2.6 each Lean module's own budget in the request. The checker at
 `0751c3cc` reads exactly 2.1; the checkers at `46492dc3e`, the generic driver's pin, and
-`06e5da084`, the Rust driver's, read 2.4 to 2.7. `scripts/certify` stops with an error when a
+`863ac7ed3`, the Rust driver's, read 2.4 to 2.7. `scripts/certify` stops with an error when a
 step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
 `CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the

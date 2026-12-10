@@ -1,7 +1,7 @@
 # The lines of solidity-lean's command line that the driver's argv must parse under, verbatim
-# from the pin (tools/certify/solidity-lean.rev, 06e5da0847cd7ba7aafe354ac17b92262e12eec9).
+# from the pin (tools/certify/solidity-lean.rev, 863ac7ed38e495a6e86934b2a3e3ad2fcd7123d2).
 # Each block is "== FILE SHA256", SHA256 the file's at the pin, then its lines in file order.
-== Certify/Cli.lean fbbc02ca355651f1170d1e286b787af4b8aef7d9c431c1dcf1ed9da274eb40c0
+== Certify/Cli.lean 8265b46193f2b474e282ba1ed3d62c4fdf2f22afd1ec046d45f8f465157a7703
   { name := "modules", usage := "REQUEST", run := Certify.Modules.main },
   { name := "replay", usage := Certify.Audit.Replay.replayUsage,
   { name := "check-final", usage := Certify.Audit.CheckFinal.usageText,
@@ -24,9 +24,9 @@
     | some s => match positive? s with
   let some mbS := optVal o "--memory" | usage cmd "--memory MB (each shard's memory cap) is required"
   let some mb := positive? mbS | usage cmd s!"--memory {mbS} is not a positive number"
-== Certify/Audit/CheckFinal.lean 0bdaf870000ed2bcbb360fab228c9bed33d896edbda54f99710e3771191fb2a3
-  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST"
-  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0)] args with
+== Certify/Audit/CheckFinal.lean 9b0172020de659b0603e28c64e669dc13f7b998652b0881525badbed326e4c28
+  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST; with a storage invariant, also --init HEX and (without a request) --ctor-args W,W,…"
+  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0), ("--init", 1), ("--ctor-args", 1)] args with
     | none, r :: rest => if r.endsWith ".json" then (some r, rest) else (none, r :: rest)
     | none, [n, p] | some n, [p] => pure (n, p, none)
     | none, [n, p, h] | some n, [p, h] => pure (n, p, some h)

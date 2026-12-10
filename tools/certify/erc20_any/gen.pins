@@ -1,5 +1,5 @@
 # The solidity-lean files gen.py runs or reads to run solc, at tools/certify/solidity-lean.rev
-# (06e5da0847cd7ba7aafe354ac17b92262e12eec9): the importer, the frontend it runs and the module the
+# (863ac7ed38e495a6e86934b2a3e3ad2fcd7123d2): the importer, the frontend it runs and the module the
 # frontend loads, and the recipe that pins solc (and so the solc binary's SHA-256).
 9b9a3f658e077dc35c13799eafd39127ef3630759f57323e2798835d6e13b03e  scripts/verify/uniswap_v2_sources.py
 a29f190286260019241136c32545c3ca08f998418c6d3f00b65103237e1417a5  scripts/solc_ast_to_lean_source.py
