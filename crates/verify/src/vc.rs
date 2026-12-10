@@ -1039,6 +1039,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         ));
     }
 
+    /// Exact powers of 10 that fit in `uint256` (`10^0`..`10^77`; `10^77 < 2^256 < 10^78`).
+    fn ensure_pow10(&mut self) {
+        if !self.declared_funs.insert("|pow10|".into()) {
+            return;
+        }
+        let ten = BigInt::from(10u32);
+        let mut t = num(&pow2(256));
+        for k in (0..78u32).rev() {
+            t = format!("(ite (= e {k}) {} {t})", num(&ten.pow(k)));
+        }
+        self.smt.send(&format!("(define-fun |pow10| ((e Int)) Int {t})\n"));
+    }
+
     /// The type range of a value read from an array, a mapping or a struct. A value held on a
     /// feasible path is in range, but the term read may be one a write built under a path
     /// condition (checked arithmetic is in range only where it didn't revert), so the fact holds
@@ -5871,6 +5884,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let e = format!("(* {j} {y})");
                         format!(
                             "(ite (and (<= 0 {e}) (< {e} 256)) (|pow2| {e}) (ite (< {e} 0) (sv_pow {x} {y}) (sv_pow2big {e})))"
+                        )
+                    }
+                    (Some(bx), None) if bx == BigInt::from(10u32) => {
+                        // 10^e is exact through the pow10 table for 0 <= e < 78, and for larger e
+                        // an uninterpreted value known to be at least 2^256 (so checked uint256
+                        // reverts iff e >= 78, and unchecked wraps without assuming 0 mod 2^256).
+                        self.ensure_pow10();
+                        if self.declared_funs.insert("sv_pow10big/1".into()) {
+                            self.smt.send(&format!(
+                                "(declare-fun sv_pow10big (Int) Int)\n(assert (forall ((e Int)) (! (>= (sv_pow10big e) {}) :pattern ((sv_pow10big e)))))\n",
+                                num(&pow2(256))
+                            ));
+                        }
+                        self.declare_fun("sv_pow", 2, "Int");
+                        format!(
+                            "(ite (and (<= 0 {y}) (< {y} 78)) (|pow10| {y}) (ite (< {y} 0) (sv_pow {x} {y}) (sv_pow10big {y})))"
                         )
                     }
                     _ => {
