@@ -385,6 +385,7 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
         }
     }
 
+    let mut continuations = Vec::new();
     for &exit in &loop_data.exit_blocks {
         if exit_rolls_back(func, exit) {
             continue;
@@ -392,21 +393,21 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
         for candidate in candidates {
             let temp_addr = temps[&candidate.slot];
             match dirty {
-                Some((dirty_addr, _)) => {
-                    let continuation = insert_conditional_final_store(
-                        func,
-                        exit,
-                        candidate.slot_value,
-                        temp_addr,
-                        dirty_addr,
-                    );
-                    if candidate.needs_initial_load {
-                        forward_exit_loads(func, continuation, candidate.slot, temp_addr);
-                    }
-                }
+                Some((dirty_addr, _)) => continuations.push(insert_conditional_final_store(
+                    func,
+                    exit,
+                    candidate.slot_value,
+                    temp_addr,
+                    dirty_addr,
+                )),
                 None => insert_final_store(func, exit, candidate.slot_value, temp_addr),
             }
         }
+    }
+    if let [candidate] = candidates
+        && candidate.needs_initial_load
+    {
+        forward_exit_loads(func, &continuations, candidate.slot, temps[&candidate.slot]);
     }
 }
 
@@ -534,49 +535,75 @@ fn insert_conditional_final_store(
     continuation
 }
 
-/// Turns the loads of `slot` that follow a dirty-guarded flush into loads of its temporary, along
-/// the chain of single-predecessor blocks from `block` and up to the first call or write to storage
-/// or memory, which may overwrite the temporary. The temporary holds the slot's value on both
-/// paths into `block`, which storage load CSE cannot prove across the join.
+/// Turns the loads of `slot` that follow a dirty-guarded flush into loads of its temporary, in the
+/// blocks reachable from the exit `continuations` through jumps and branches. The temporary holds
+/// the slot's value on both paths into a continuation, and on every edge out of a clean block, one
+/// scanned to its end without a call or a write to storage or memory, which may overwrite the
+/// temporary. A block other than a continuation is scanned once all its predecessors are clean, so
+/// a path that bypasses the loop or clobbers the temporary keeps the loads behind it. Storage load
+/// CSE cannot prove this across a join.
 fn forward_exit_loads(
     func: &mut Function,
-    mut block: BlockId,
+    continuations: &[BlockId],
     slot: StorageAlias,
     temp_addr: ValueId,
 ) {
     let alias = AliasAnalysis::new(func);
     let mut loads = Vec::new();
-    'chain: loop {
-        for &inst_id in &func.blocks[block].instructions {
-            match &func.inst(inst_id).kind {
-                InstKind::Load(load_slot, PtrLocation::Storage) => {
-                    if func.storage_alias(inst_id, *load_slot) == slot {
-                        loads.push(inst_id);
-                    }
-                }
-                kind => {
-                    let effects = alias.instruction_mod_ref(func, inst_id);
-                    if is_call(kind)
-                        || effects.writes_space(AddressSpace::Storage)
-                        || effects.writes_space(AddressSpace::Memory)
-                    {
-                        break 'chain;
-                    }
-                }
-            }
+    let mut scanned = FxHashSet::default();
+    let mut clean = FxHashSet::default();
+    let mut worklist = continuations.to_vec();
+    while let Some(block) = worklist.pop() {
+        if scanned.contains(&block)
+            || !(continuations.contains(&block)
+                || func.blocks[block].predecessors.iter().all(|pred| clean.contains(pred)))
+        {
+            continue;
         }
-        match func.blocks[block].terminator {
-            Some(Terminator::Jump(next))
-                if func.blocks[next].predecessors.as_slice() == [block] =>
-            {
-                block = next;
-            }
-            _ => break,
+        scanned.insert(block);
+        if !scan_exit_block(func, &alias, block, slot, &mut loads) {
+            continue;
+        }
+        clean.insert(block);
+        if let Some(terminator @ (Terminator::Jump(_) | Terminator::Branch { .. })) =
+            &func.blocks[block].terminator
+        {
+            worklist.extend(terminator.successors());
         }
     }
     for inst_id in loads {
         retarget_to_temp(func, inst_id, temp_addr);
     }
+}
+
+/// Collects the loads of `slot` in `block` that precede its first call or write to storage or
+/// memory, and returns whether there is none.
+fn scan_exit_block(
+    func: &Function,
+    alias: &AliasAnalysis,
+    block: BlockId,
+    slot: StorageAlias,
+    loads: &mut Vec<InstId>,
+) -> bool {
+    for &inst_id in &func.blocks[block].instructions {
+        match &func.inst(inst_id).kind {
+            InstKind::Load(load_slot, PtrLocation::Storage) => {
+                if func.storage_alias(inst_id, *load_slot) == slot {
+                    loads.push(inst_id);
+                }
+            }
+            kind => {
+                let effects = alias.instruction_mod_ref(func, inst_id);
+                if is_call(kind)
+                    || effects.writes_space(AddressSpace::Storage)
+                    || effects.writes_space(AddressSpace::Memory)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 // NOTE: The temporary is an absolute address in the entry's local region, and `lower-abi`
