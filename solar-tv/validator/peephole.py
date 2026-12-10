@@ -252,9 +252,17 @@ def check(
         include, tail = low_mask_tail(tail, catalog)
         edits[-1].extend(include)
         middles = [middle + include for middle in middles]
-    observers = sorted({line for line in tail if observes_resources(line, catalog)})
+    # A funded call proves up to the parent resuming after GAS;CALL, so a resource
+    # read after the call is outside that certificate. Only paired observations
+    # may cross that boundary.
+    observed = tail[2:] if funded_call else tail
+    observers = sorted({line for line in observed if observes_resources(line, catalog)})
     layout = code_relocations.bind(models, texts, solar, version, timeout, catalog)
-    if observers and not (paired_observers or funded_call):
+    if observers and not paired_observers:
+        if funded_call:
+            raise Unsupported(
+                "funded-call continuation observes resources after the call"
+            )
         if edits is not None:
             raise UnpairedContinuation(
                 "low-mask continuation requires paired observations for "

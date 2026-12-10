@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from itertools import zip_longest
@@ -48,9 +49,14 @@ def inputs(case):
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
-        project = module.load_project(path)
-        sources = module.project_slice(project, case["source"])
-        remappings = project["settings"].get("remappings", [])
+        # load_project reopens its argument; stage the bytes already digested so
+        # a file swapped after the pin check cannot be the one compiled.
+        with tempfile.TemporaryDirectory(prefix="solar-tv-inputs-") as folder:
+            staged = Path(folder) / path.name
+            staged.write_bytes(data)
+            project = module.load_project(staged)
+            sources = module.project_slice(project, case["source"])
+            remappings = project["settings"].get("remappings", [])
     else:
         sources = {case["source"]: {"content": data.decode()}}
         remappings = []
@@ -559,6 +565,11 @@ def evaluate_case(
             and region
             and region["kind"] in {"window", "region"}
             and default_status == "unsupported"
+            and row["rejection"]
+            not in {
+                "incoming EVM stack height is unknown",
+                "incoming EVM stack height changed",
+            }
         ):
             scoped = folder / f"funded-call-{index:03}.json"
             candidate = check_entry(
@@ -711,7 +722,8 @@ def main():
     if args.output.exists():
         parser.error("output must be a fresh directory")
     args.output = args.output.resolve()
-    manifest = json.loads(args.manifest.read_text())
+    manifest_bytes = args.manifest.read_bytes()
+    manifest = json.loads(manifest_bytes)
     if manifest.get("version") != 1:
         parser.error("unsupported evaluation manifest")
     cases = [
@@ -738,7 +750,7 @@ def main():
             [solar, "--version"], text=True
         ).strip(),
         "semantics": audit.semantics(),
-        "manifest_sha256": digest(args.manifest.read_bytes()),
+        "manifest_sha256": digest(manifest_bytes),
         "seed": args.seed,
         "limit": args.limit,
         "timeout": args.timeout,
