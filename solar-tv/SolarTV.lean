@@ -21,6 +21,7 @@ import SolarTV.EVMIR.Precompiles.RIPEMD160
 import SolarTV.EVMIR.Precompiles.SHA256
 import SolarTV.EVMIR.Precompiles.Safety
 import SolarTV.EVMIR.Precompiles.Signatures
+import SolarTV.EVMIR.SourceGraph
 import SolarTV.EVMIR.StackSafety
 import SolarTV.EVMIR.State.Create
 import SolarTV.EVMIR.State.Decode
