@@ -47,14 +47,6 @@ MIR_GAS_TRACE_UNFOLD = (
     "MIR.State.executeGasTrace, MIR.State.runGasTrace, MIR.State.gasTraceStep, "
     "MIR.State.gasSite, MIR.State.layoutOperation, Except.toOption"
 )
-AMSTERDAM_UNFOLD = (
-    UNFOLD + ", EVM.State.Amsterdam.equivalent, EVM.State.Amsterdam.execute, "
-    "EVM.State.Amsterdam.run, EVM.State.Amsterdam.instruction, EVM.State.Amsterdam.exitKind, "
-    "EVM.State.Amsterdam.finalize, EVM.State.isExtendedStack, "
-    "EVM.Transaction.Reservoir.FrameMeter.settle"
-)
-
-
 def check(
     a: Program,
     b: Program,
@@ -83,7 +75,6 @@ def check(
         raise Unsupported(build.stderr or build.stdout)
     policy = "effects" if a.gas is None else a.gas
     direct_mir = a.world.get("direct_mir", False)
-    split_gas = "amsterdam_reservoir" in a.world
     declarations = (
         PRELUDE
         + "set_option maxRecDepth 16384\nset_option maxHeartbeats 2000000\n"
@@ -104,21 +95,17 @@ def check(
                 f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
                 f"(MIR.State.withinReplayMemory ({right}))"
             )
-        if split_gas:
-            return f"EVM.State.Amsterdam.equivalent tvWorldConfig .{policy} ({left}) ({right})"
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
         if direct_mir:
             return f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
-        if split_gas:
-            return f"EVM.State.Amsterdam.describe tvWorldConfig ({term})"
         return f"EVM.State.describe tvWorldConfig .{policy} ({term})"
 
     statement = f"theorem pair_correct {binders} : {relation('before ' + arguments, 'after ' + arguments)} := by\n"
     # Closed executions use kernel evaluation directly. Trying definitional
     # equality first duplicates hash evaluation and is much slower for creation.
-    unfold = MIR_UNFOLD if direct_mir else AMSTERDAM_UNFOLD if split_gas else UNFOLD
+    unfold = MIR_UNFOLD if direct_mir else UNFOLD
     if "mir_gas_samples" in a.world:
         unfold += ", " + MIR_GAS_TRACE_UNFOLD
     if not a.inputs:
@@ -269,21 +256,7 @@ def check(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
             try:
-                if split_gas:
-                    from .amsterdam_storage import replay_frame
-
-                    native_outputs = [
-                        replay_frame(
-                            program,
-                            program.world["image"],
-                            program.world["amsterdam_reservoir"],
-                            values,
-                            replay_executable,
-                            timeout,
-                        )
-                        for program in (a, b)
-                    ]
-                elif "mir_gas_samples" in a.world:
+                if "mir_gas_samples" in a.world:
                     native_outputs = [
                         json.loads(
                             native.replay(

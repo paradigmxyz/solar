@@ -469,17 +469,8 @@ def translate(
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
     )
     from_assembly = {}
-    if version == "amsterdam":
-        reservoir = fixture.get("reservoir", 0)
-        body += (
-            f"EVM.State.Amsterdam.execute tvWorldConfig {fixture['fuel']} world "
-            f"{frame} ⟨{fixture['gas']}, {reservoir}, 0, 0⟩"
-        )
-        result_type = "Except String EVM.State.Amsterdam.Outcome"
-        from_assembly = {"amsterdam_reservoir": reservoir, "image": code}
-    else:
-        body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
-        result_type = "EVM.State.Run"
+    body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
+    result_type = "EVM.State.Run"
     return Program(
         ("world-entry", kind, str(height), fixture["fixture_sha256"]),
         inputs,
