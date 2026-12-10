@@ -47,22 +47,29 @@
       jump bb1
   }
   
-  fn @do_not_speculate_symbolic_offset_sload(arg0: i256, arg1: i1) -> i256 {
+  fn @guard_symbolic_offset_sload(arg0: i256, arg1: i1) -> i256 {
     bb0:
 +     v1 = add arg0, 1
 +     v3 = add arg0, 2
++     jumpi arg1, bb4, bb3
++   bb4:                                            ; preds = bb0
++     v2 = sload v1 !metadata(storage=offset(arg0, 1))
       jump bb1
-    bb1:                                            ; preds = bb0, bb2
-      v0 = phi [bb0: 0], [bb2: v2]
+-   bb1:                                            ; preds = bb0, bb2
+-     v0 = phi [bb0: 0], [bb2: v2]
++   bb1:                                            ; preds = bb4, bb2
++     v0 = phi [bb4: 0], [bb2: v2]
       jumpi arg1, bb2, bb3
-    bb3:                                            ; preds = bb1
-      ret v0
+-   bb3:                                            ; preds = bb1
+-     ret v0
++   bb3:                                            ; preds = bb1, bb0
++     v4 = phi [bb1: v0], [bb0: 0]
++     ret v4
     bb2:                                            ; preds = bb1
 -     v1 = add arg0, 1
 -     v2 = sload v1
 -     v3 = add arg0, 2
 -     sstore v3, 9
-+     v2 = sload v1 !metadata(storage=offset(arg0, 1))
 +     sstore v3, 9 !metadata(storage=offset(arg0, 2))
       jump bb1
   }

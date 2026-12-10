@@ -2,12 +2,13 @@
 //@filecheck:
 @module LicmZeroTrip
 
-// The bound is unknown, so the loop may run zero times: speculating the sload
-// into the always-executed preheader is a pure gas pessimization.
-// CHECK-LABEL: {{^[ +].*}}fn @keep_sload_zero_trip{{[( ]}}
-// CHECK: {{^[ +].*}}jumpi
+// The bound is unknown, so the loop may run zero times: the sload moves behind
+// a copy of the loop's entry test, which a zero-trip entry fails, not into the
+// always-executed preheader.
+// CHECK-LABEL: {{^[ +].*}}fn @guard_sload_zero_trip{{[( ]}}
+// CHECK: + {{.*}}jumpi
 // CHECK: + [[LOAD:v[0-9]+]] = sload 5
-fn @keep_sload_zero_trip() -> i256 {
+fn @guard_sload_zero_trip() -> i256 {
   bb0:
     v0 = calldatasize
     jump bb1
