@@ -1,0 +1,24 @@
+// CHECK: "errors": [
+// CHECK: "message": "invalid `settings.solar.flags`: invalid value 'bogus' for '--optimize <OPTIMIZATION>'
+// CHECK-NOT: "sources"
+// CHECK-NOT: "contracts"
+{
+  "language": "Solidity",
+  "sources": {
+    "A.sol": {
+      "content": "contract A {}"
+    }
+  },
+  "settings": {
+    "solar": {
+      "flags": ["optimize=bogus"]
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "evm.bytecode.object"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "errors": [
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Warning",
+      "component": "general",
+      "severity": "warning",
+      "errorCode": "2264",
+      "message": "code generation is experimental",
+      "formattedMessage": "warning[2264]: code generation is experimental\n\n"
+    }
+  ],
+  "sources": {
+    "A.sol": {
+      "id": 0
+    }
+  },
+  "contracts": {
+    "A.sol": {
+      "A": {
+        "metadata": "{\"compiler\":{\"name\":\"solar\",\"version\":\"SOLC_VERSION+commit.00000000.solar.VERSION\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[{\"internalType\":\"uint256\",\"name\":\"x\",\"type\":\"uint256\"}],\"name\":\"f\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"r\",\"type\":\"uint256\"}],\"stateMutability\":\"pure\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{},\"version\":1}},\"settings\":{\"compilationTarget\":{\"A.sol\":\"A\"},\"evmVersion\":\"osaka\",\"libraries\":{},\"metadata\":{\"bytecodeHash\":\"ipfs\"},\"optimizer\":{\"enabled\":true,\"runs\":1},\"remappings\":[],\"solar\":{\"flags\":[\"optimize=size\",\"optimize-runs=1\"]}},\"sources\":{\"A.sol\":{\"keccak256\":\"0xb6d7e9303ca0b2912c8c7732602dd3b9f47ec7cde76e9ab40e2647f56a995c87\",\"urls\":[\"bzz-raw://e329a6c77635b4eba265e2bacb425c92443a81a6b98c749c2b0933136e22348c\",\"dweb:/ipfs/QmPuPZs1PF1365X56bRqk3BMPWqsJM3HhLJq7BThwHeZry\"]}},\"version\":1}",
+        "evm": {
+          "deployedBytecode": {
+            "object": "34602c575f3560e01c8063b3de648b03602c5760243610602c575f5f5b6004358110603057505f5260205ff35b5f5ffd5b600381028201918210604357600101601c565b6011602052634e487b715f526024601cfdfea2646970667358221220e879d83c047de8d6ea0cd12bdb255ff074c0a0c288df7d50a8a5eedb118524c165736f6c6172430000000034"
+          }
+        }
+      }
+    }
+  }
+}
