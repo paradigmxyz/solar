@@ -165,14 +165,16 @@ impl<'p, 'a> Vc<'p, 'a> {
         if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() && self.trial == 0 {
             eprintln!("infer: loop writes {target_paths:?}");
         }
-        // NOTE: a call in the body that writes a memory array passed to it havocs that array at
-        // the head, but the frame of what the call leaves unchanged is then quantified, and the
-        // solver answers unknown where a concrete counterexample exists. Refuse such loops until
-        // the call's writes are modelled precisely. Only a name live at the head counts: the
-        // walk also records the arrays a callee passes on from its own body, under the callee's
-        // local names, which the loop doesn't havoc.
-        let refused =
-            self.mem_call_writes.borrow_mut().drain(..).find(|(_, a)| targets.contains(a));
+        // NOTE: a call in the body that writes a memory array (or struct containing one) passed to
+        // it havocs that array at the head, but the frame of what the call leaves unchanged is then
+        // quantified, and the solver answers unknown where a concrete counterexample exists. Refuse
+        // such loops until the call's writes are modelled precisely. Scalar-field memory structs
+        // (no arrays/bytes/mappings) need no quantified frame and are havocked directly at the head.
+        // Only a name live at the head counts: the walk also records objects a callee passes on
+        // from its own body, under the callee's local names, which the loop doesn't havoc.
+        let refused = self.mem_call_writes.borrow_mut().drain(..).find(|(_, a)| {
+            targets.contains(a) && entry_env.get(a).is_none_or(|v| !self.is_scalar_struct(&v.ty))
+        });
         if let Some((callee, arg)) = refused {
             return Err((
                 s.span,

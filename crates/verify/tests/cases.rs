@@ -1432,6 +1432,11 @@ fn selectors() {
     check("tests/cases/selectors.sol")
 }
 
+#[test]
+fn loop_mem_struct() {
+    check("tests/cases/loop_mem_struct.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

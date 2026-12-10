@@ -7472,6 +7472,30 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// May the body of `f` change the memory object its parameter `n` refers to? Syntactic and
     /// conservative: a write rooted at `n`, passing it on to a call, any assembly, or copying the
     /// reference into another variable (which may then write it) all count.
+    /// Whether `ty` is a struct whose fields (recursively) are all value types (no arrays,
+    /// mappings, or dynamic `bytes`/`string`), so loop-head havoc needs no quantified frame.
+    pub(super) fn is_scalar_struct(&self, ty: &Ty) -> bool {
+        fn scalar_ty(prog: &Program<'_>, ty: &Ty, depth: usize) -> bool {
+            if depth > 16 {
+                return false;
+            }
+            match ty {
+                Ty::Bool
+                | Ty::Uint(_)
+                | Ty::Int(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Bytes(_)
+                | Ty::Enum(..) => true,
+                Ty::Struct(sn) => prog
+                    .struct_fields(sn)
+                    .is_some_and(|fs| fs.iter().all(|(_, fty)| scalar_ty(prog, fty, depth + 1))),
+                Ty::Arr(..) | Ty::Map(..) | Ty::Opaque | Ty::Lit | Ty::Fn(_) => false,
+            }
+        }
+        matches!(ty, Ty::Struct(_)) && scalar_ty(self.prog, ty, 0)
+    }
+
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
         // a cycle of calls passing the reference on: assume it written
         let key = format!("{}.{}.{n}", f.contract, f.name);
