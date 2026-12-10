@@ -567,6 +567,10 @@ def check(
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "summarize":
         return audit.summarize(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "indexed-tables":
+        from . import indexed_tables
+
+        return indexed_tables.main(sys.argv[2:])
     parser = argparse.ArgumentParser(
         description="Validate a pair of MIR or EVM IR programs with Lean."
     )
@@ -723,7 +727,7 @@ def main() -> int:
                 paths, solar, rust_replay, version, args.timeout
             )
             programs = list(result.pair)
-        elif args.interaction_trace and args.ir == "mir":
+        elif args.interaction_trace and not args.entry_stack and args.ir == "mir":
             if (
                 not args.function
                 or args.gas is not None
@@ -745,7 +749,7 @@ def main() -> int:
                 args.function,
             )
             programs = list(result.pair)
-        elif args.interaction_trace:
+        elif args.interaction_trace and not args.entry_stack:
             if (
                 args.ir != "evmir"
                 or not args.region
@@ -792,6 +796,10 @@ def main() -> int:
         elif args.region:
             if args.ir != "evmir":
                 raise Unsupported("--region requires EVM IR")
+            if args.gas is not None or args.world is not None or args.stack_height is not None:
+                raise Unsupported(
+                    "--region does not implement --gas, --world, or --stack-height"
+                )
             if args.before.resolve() == args.after.resolve():
                 raise Unsupported(
                     "region and prefix proofs are not implemented in this checker"
