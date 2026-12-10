@@ -510,6 +510,8 @@ fn is_cold_terminal_block(block: &Block) -> bool {
 }
 
 /// Retains the input fallthrough where an adjacent storage-writing block shares its successor.
+/// A join that itself writes storage keeps its input order: reserving it for another
+/// predecessor would move a jump before that write's gas sentry.
 fn shared_store_fallthroughs(module: &Module) -> FxHashMap<BlockId, BlockId> {
     let mut preferred = FxHashMap::default();
     for (predecessor, successor) in module.blocks.indices().zip(module.blocks.indices().skip(1)) {
@@ -517,6 +519,10 @@ fn shared_store_fallthroughs(module: &Module) -> FxHashMap<BlockId, BlockId> {
         if jump_target(block) == Some(successor)
             && !block.metadata.hotness.is_cold()
             && block.instructions.iter().any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
+            && !module.blocks[successor]
+                .instructions
+                .iter()
+                .any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
         {
             preferred.insert(successor, predecessor);
         }
