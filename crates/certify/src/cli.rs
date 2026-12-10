@@ -331,6 +331,8 @@ pub struct RunArgs {
     /// Compiles the frozen source closure in DIR (`closure.json` and `closure/`) instead of one
     /// file: the closure is checked, copied whole into the run (or, when DIR is the run's own
     /// directory, used in place), compiled from its entry, and its digest bound in the request.
+    /// Without SOLIDITY_LEAN_DIR, a closure inside the driver's own checkout, which the run
+    /// resets, is refused.
     #[arg(long, value_name = "DIR", conflicts_with = "file")]
     pub closure: Option<PathBuf>,
     /// The contract; default: the one contract of FILE (or of the closure's entry) with runtime
@@ -859,6 +861,23 @@ pub fn run_prepare(
         return Err(Error::refused(format!("--loops {l} is not a number")));
     }
     let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
+    // NOTE: without SOLIDITY_LEAN_DIR, step 1 resets the driver's own checkout (`git checkout
+    // --force`, then `git clean -fdx`), which deletes an untracked closure in it, such as one an
+    // earlier run left under its `Certified/`, before the run reads it again: a closure that
+    // overlaps that checkout is refused before the checkout is touched.
+    if let RunInput::Closure(dir, _) = &input
+        && env.get("SOLIDITY_LEAN_DIR").is_none()
+    {
+        let owned = root.join(pins::OWNED_CHECKOUT);
+        let owned = owned.canonicalize().unwrap_or(owned);
+        if dir.starts_with(&owned) || owned.starts_with(dir.join(closure::CLOSURE_DIR)) {
+            return Err(Error::refused(format!(
+                "--closure {} overlaps the driver's own solidity-lean checkout {}, which a run without SOLIDITY_LEAN_DIR resets, deleting what it does not track: copy the closure outside it first, or set SOLIDITY_LEAN_DIR",
+                dir.display(),
+                owned.display()
+            )));
+        }
+    }
 
     let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
     let run_rel = format!("{examples}/{name}");
@@ -2187,5 +2206,66 @@ error: the argument '--wp-dir <DIR>' cannot be used with '--no-sandbox'
 error: the following required argument was not provided: wp_dir
 "#]]
         );
+    }
+
+    /// Without SOLIDITY_LEAN_DIR, a closure an earlier run left in the driver's own checkout is
+    /// refused before step 1 resets that checkout, and survives: its listing and files are as they
+    /// were, under the run's own name as under another.
+    #[test]
+    fn a_closure_in_the_owned_checkout_survives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, upstream) = (tmp_path.join("root"), tmp_path.join("upstream"));
+        std::fs::create_dir_all(&upstream).unwrap();
+        g(&upstream, &["init", "-q"]);
+        std::fs::write(upstream.join("lakefile.lean"), "base\n").unwrap();
+        g(&upstream, &["add", "-A"]);
+        g(&upstream, &["commit", "-q", "-m", "base"]);
+        let pin = g(&upstream, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+        std::fs::write(root.join(pins::REV_PATH), format!("{pin}\n")).unwrap();
+        let owned = root.join(pins::OWNED_CHECKOUT);
+        std::fs::create_dir_all(owned.parent().unwrap()).unwrap();
+        g(&tmp_path, &["clone", "-q", upstream.to_str().unwrap(), owned.to_str().unwrap()]);
+
+        let text = "contract E {}\n";
+        let sources = vec![solar_certify_schema::manifest::SourceFile {
+            path: "Entry.sol".into(),
+            sha256: util::sha256(text.as_bytes()),
+        }];
+        let listing = closure::Closure {
+            entry: "Entry.sol".into(),
+            source_closure_sha256: solar_certify_schema::manifest::closure_sha256(&sources, &[])
+                .unwrap(),
+            sources,
+            remappings: vec![],
+        };
+        let name = run::default_closure_name(&listing.entry, &listing.source_closure_sha256);
+        let dir = owned.join("Certified").join(&name);
+        util::write(&dir.join("closure/Entry.sol"), text).unwrap();
+        util::write(&dir.join(closure::CLOSURE_JSON), listing.write()).unwrap();
+        let (json, entry) = (
+            std::fs::read(dir.join("closure.json")).unwrap(),
+            std::fs::read(dir.join("closure/Entry.sol")).unwrap(),
+        );
+
+        for named in [None, Some("other_0000abcd")] {
+            let mut argv = vec!["solar-certify", "run", "--closure", dir.to_str().unwrap()];
+            argv.extend(named.iter().flat_map(|n| ["--name", *n]));
+            let Cmd::Run(args) = Cli::parse_from(argv).command else { unreachable!("a run") };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let vars = env(&[("SOLAR", "/nonexistent-solar")]);
+            let e = run_prepare(&root, &vars, &args, &[], &mut out, &mut err).unwrap_err();
+            assert_eq!(
+                e.to_string().replace(tmp_path.to_str().unwrap(), "<tmp>"),
+                format!(
+                    "--closure <tmp>/root/target/certify/solidity-lean/Certified/{name} overlaps the driver's own solidity-lean checkout <tmp>/root/target/certify/solidity-lean, which a run without SOLIDITY_LEAN_DIR resets, deleting what it does not track: copy the closure outside it first, or set SOLIDITY_LEAN_DIR"
+                )
+            );
+            assert!(out.is_empty() && err.is_empty(), "step 1 began");
+            assert_eq!(closure::check(&dir).unwrap().0, listing);
+            assert_eq!(std::fs::read(dir.join("closure.json")).unwrap(), json);
+            assert_eq!(std::fs::read(dir.join("closure/Entry.sol")).unwrap(), entry);
+        }
     }
 }
