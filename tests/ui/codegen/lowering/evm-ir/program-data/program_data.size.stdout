@@ -242,19 +242,14 @@ bb12 [cold]:
   push 0
   revert
 bb13 [entry]:                                     ; function data() external pure returns (bytes memory) [selector 0x73d4a13a]
-  push 160
-  dup 1
-  push 64
-  mstore
-  push 257
-  dup 1
-  dup 3
-  mstore
   push 352
-  swap 2
-  push 192
   push 32
-  swap 3
+  push 160
+  push 257
+  dup 2
+  mstore
+  push 192
+  push 257
   push_data literal_0
   dup 3
   codecopy
@@ -271,9 +266,6 @@ bb26:
   mstore
   return
 bb14 [entry]:                                     ; function subslice() external pure returns (bytes memory) [selector 0xb9ad073e]
-  push 160
-  push 64
-  mstore
   push 256
   push 32
   push 160
@@ -300,15 +292,11 @@ bb16 [entry]:                                     ; function subsliceHash() exte
   push 0xfe104a769973081412d46a6d04c990a5e9cc804baf45fa43d99b7dbee24984b8
   jump bb27
 bb17 [entry]:                                     ; function zeroData() public pure returns (bytes memory) [selector 0x6ec059cd]
-  push 31
   push 160
   dup 1
   dup 1
-  dup 1
-  push 64
   mstore
-  mstore
-  swap 1
+  push 31
   not
   push 191
   and
@@ -346,9 +334,6 @@ bb18 [entry]:                                     ; function zeroWord() public p
   push 0
   return
 bb19 [entry]:                                     ; function splatData() public pure returns (bytes memory) [selector 0xe1910fda]
-  push 160
-  push 64
-  mstore
   push bb20
   jump bb25
 bb25 [ret=0, inputs=1, outputs=1]:                ; function splatData() public pure returns (bytes memory)
@@ -417,8 +402,5 @@ bb22 [entry]:                                     ; function zeroWordHash() exte
   push 32
   jump bb30
 bb23 [entry]:                                     ; function splatHash() external pure returns (bytes32) [selector 0x38f844b9]
-  push 160
-  push 64
-  mstore
   push bb29
   jump bb25
