@@ -2941,12 +2941,12 @@ pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
     out
 }
 
-/// Whether an assembly block may write memory or make a Solidity name point elsewhere: a store or
-/// copy into memory, a call (whose output lands in memory), or an assignment to an outer name,
-/// which may move `n` or make another name alias it for the Solidity code after. A block that
-/// does none of these, declaring only locals of its own, leaves what `n` points to unchanged
-/// even when it reads it.
-pub(super) fn asm_may_write_through(b: &yul::Block<'_>) -> bool {
+/// Whether an assembly block may write memory or make a Solidity memory reference point elsewhere:
+/// a store or copy into memory, a call (whose output lands in memory), or an assignment to an
+/// outer non-scalar name, which may move `n` or make another memory reference alias it for the
+/// Solidity code after. Assigning only Yul locals or known scalar Solidity names (`scalar_names`,
+/// e.g. `addr := create2(...)` or `len := mload(b)`) leaves what `n` points to unchanged.
+pub(super) fn asm_may_write_through(b: &yul::Block<'_>, scalar_names: &FxHashSet<String>) -> bool {
     fn ex(e: &yul::Expr<'_>) -> bool {
         match &e.kind {
             yul::ExprKind::Call(c) => {
@@ -2971,27 +2971,71 @@ pub(super) fn asm_may_write_through(b: &yul::Block<'_>) -> bool {
             _ => false,
         }
     }
-    // every assignment counts, a Yul local's included (telling them apart isn't worth it)
-    b.stmts.iter().any(|s| {
-        use yul::StmtKind as K;
-        match &s.kind {
-            K::Block(b) => asm_may_write_through(b),
-            K::AssignSingle(..) | K::AssignMulti(..) => true,
-            K::Expr(e) | K::VarDecl(_, Some(e)) => ex(e),
-            K::If(c, b) => ex(c) || asm_may_write_through(b),
-            K::Switch(sw) => {
-                ex(&sw.selector) || sw.cases.iter().any(|c| asm_may_write_through(&c.body))
+    fn walk_block(
+        b: &yul::Block<'_>,
+        scalar_names: &FxHashSet<String>,
+        yul_locals: &mut FxHashSet<String>,
+    ) -> bool {
+        let mut added = vec![];
+        let is_safe_lhs = |p: &ast::PathSlice, locals: &FxHashSet<String>| -> bool {
+            let segs = p.segments();
+            segs.len() == 1 && {
+                let s = segs[0].as_str();
+                locals.contains(s) || scalar_names.contains(s)
             }
-            K::For(f) => {
-                asm_may_write_through(&f.init)
-                    || ex(&f.cond)
-                    || asm_may_write_through(&f.step)
-                    || asm_may_write_through(&f.body)
+        };
+        let mut hit = false;
+        for s in b.stmts.iter() {
+            use yul::StmtKind as K;
+            let s_hit = match &s.kind {
+                K::Block(b) => walk_block(b, scalar_names, yul_locals),
+                K::VarDecl(vs, init) => {
+                    for v in vs.iter() {
+                        let name = v.as_str().to_string();
+                        if yul_locals.insert(name.clone()) {
+                            added.push(name);
+                        }
+                    }
+                    init.as_ref().is_some_and(ex)
+                }
+                K::AssignSingle(p, e) => !is_safe_lhs(p, yul_locals) || ex(e),
+                K::AssignMulti(ps, e) => ps.iter().any(|p| !is_safe_lhs(p, yul_locals)) || ex(e),
+                K::Expr(e) => ex(e),
+                K::If(c, b) => ex(c) || walk_block(b, scalar_names, yul_locals),
+                K::Switch(sw) => {
+                    ex(&sw.selector)
+                        || sw.cases.iter().any(|c| walk_block(&c.body, scalar_names, yul_locals))
+                }
+                K::For(f) => {
+                    let mut for_locals = yul_locals.clone();
+                    walk_block(&f.init, scalar_names, &mut for_locals)
+                        || ex(&f.cond)
+                        || walk_block(&f.step, scalar_names, &mut for_locals)
+                        || walk_block(&f.body, scalar_names, &mut for_locals)
+                }
+                K::FunctionDef(f) => {
+                    let mut fn_locals: FxHashSet<String> = f
+                        .parameters
+                        .iter()
+                        .chain(f.returns.iter())
+                        .map(|i| i.as_str().into())
+                        .collect();
+                    walk_block(&f.body, scalar_names, &mut fn_locals)
+                }
+                _ => false,
+            };
+            if s_hit {
+                hit = true;
+                break;
             }
-            K::FunctionDef(f) => asm_may_write_through(&f.body),
-            _ => false,
         }
-    })
+        for name in added {
+            yul_locals.remove(&name);
+        }
+        hit
+    }
+    let mut yul_locals = FxHashSet::default();
+    walk_block(b, scalar_names, &mut yul_locals)
 }
 
 pub(super) fn asm_destroys(b: &yul::Block<'_>) -> bool {

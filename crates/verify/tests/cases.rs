@@ -1422,6 +1422,11 @@ fn pow10() {
     check("tests/cases/pow10.sol")
 }
 
+#[test]
+fn create2_fresh_mem() {
+    check("tests/cases/create2_fresh_mem.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

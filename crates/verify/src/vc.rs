@@ -7132,8 +7132,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // a fresh object: nothing of the caller names it
                 ExprKind::New(_) | ExprKind::Array(_) | ExprKind::Lit(..) => {}
                 ExprKind::Call(callee, _)
-                    if matches!(&callee.peel_parens().kind, ExprKind::Member(b, _)
-                        if matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")) =>
+                    if matches!(&callee.peel_parens().kind, ExprKind::Member(b, m)
+                        if matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                            || (m.as_str() == "concat"
+                                && matches!(&b.peel_parens().kind, ExprKind::Type(t)
+                                    if matches!(t.kind, ast::TypeKind::Elementary(ast::ElementaryType::Bytes | ast::ElementaryType::String))))) =>
                     {}
                 _ if !self.mem_param_written(f, &f.params[i].0) => {}
                 _ => {
@@ -7453,6 +7456,46 @@ impl<'p, 'a> Vc<'p, 'a> {
         };
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
+        let mut scalar_names: FxHashSet<String> = FxHashSet::default();
+        let mut ref_names: FxHashSet<String> = FxHashSet::default();
+        let is_ref_ty = |t: &Ty| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque);
+        for (name, ty) in f.params.iter().chain(f.rets.iter()) {
+            if !name.is_empty() {
+                if is_ref_ty(ty) {
+                    ref_names.insert(name.clone());
+                } else {
+                    scalar_names.insert(name.clone());
+                }
+            }
+        }
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(id) = v.name {
+                        let ty = self.ty_of_decl(&v.ty);
+                        if is_ref_ty(&ty) {
+                            ref_names.insert(id.as_str().into());
+                        } else {
+                            scalar_names.insert(id.as_str().into());
+                        }
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|x| x.as_ref().unspan()) {
+                        if let Some(id) = v.name {
+                            let ty = self.ty_of_decl(&v.ty);
+                            if is_ref_ty(&ty) {
+                                ref_names.insert(id.as_str().into());
+                            } else {
+                                scalar_names.insert(id.as_str().into());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
+        scalar_names.retain(|k| !ref_names.contains(k));
         let mut hit = false;
         let mut out = FieldModset::new();
         let mut all = false;
@@ -7461,7 +7504,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 match &s.kind {
                     StmtKind::Assembly(a) => {
                         hit |= yul::asm_names(&a.block).contains(n)
-                            && yul::asm_may_write_through(&a.block)
+                            && yul::asm_may_write_through(&a.block, &scalar_names)
                     }
                     StmtKind::DeclSingle(v) if v.initializer.as_deref().is_some_and(is_n) => {
                         hit = true
