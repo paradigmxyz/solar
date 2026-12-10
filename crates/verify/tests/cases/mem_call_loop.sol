@@ -90,4 +90,107 @@ contract MemCallLoop {
         }
         r = a[0];
     }
+
+    // reads the array in assembly and reverts with it: writes no memory
+    function bubble(uint256[] memory xs) internal pure {
+        assembly ("memory-safe") {
+            revert(add(xs, 0x20), mul(mload(xs), 0x20))
+        }
+    }
+
+    // writes the array in assembly
+    function scribble(uint256[] memory xs) internal pure {
+        assembly ("memory-safe") {
+            mstore(add(xs, 0x20), 7)
+        }
+    }
+
+    // aliases the array in assembly, then writes through the alias in Solidity
+    function sneak(uint256[] memory xs) internal pure {
+        uint256[] memory m;
+        assembly ("memory-safe") {
+            m := xs
+        }
+        m[0] = 7;
+    }
+
+    // expect: not supported in a loop yet
+    /// @custom:ensures r == 5
+    function bad_asm_alias_call_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            sneak(a);
+        }
+        r = a[0];
+    }
+
+    function check(bool ok, uint256[] memory xs) internal pure returns (uint256[] memory) {
+        if (!ok) bubble(xs);
+        return xs;
+    }
+
+    // passes an array of its own on to calls that alias and write it
+    function step(bool ok) internal pure {
+        uint256[] memory ys = new uint256[](1);
+        check(ok, ys);
+        poke(ys);
+    }
+
+    /// An assembly block that only reads the array leaves it known across the loop.
+    /// @custom:ensures r == 5
+    function ok_asm_read_call_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            bubble(a);
+        }
+        r = a[0];
+    }
+
+    // expect: not supported in a loop yet
+    /// @custom:ensures r == 5
+    function bad_asm_write_call_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            scribble(a);
+        }
+        r = a[0];
+    }
+
+    /// What a callee does with arrays of its own doesn't reach the loop's arrays.
+    /// @custom:ensures r == 5
+    function ok_callee_local_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            step(true);
+        }
+        r = a[0];
+    }
+
+    /// An array declared in the body is fresh each iteration: the call writing it isn't refused.
+    /// @custom:ensures r == 5
+    function ok_body_local_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            uint256[] memory b = new uint256[](1);
+            poke(b);
+        }
+        r = a[0];
+    }
+
+    /// The same, with a false claim about the loop's own array: still fails.
+    /// @custom:ensures r == 6
+    function bad_body_local_in_loop(uint256 n) external pure returns (uint256 r) {
+        uint256[] memory a = new uint256[](1);
+        a[0] = 5;
+        for (uint256 i = 0; i < n && i < 10; i++) {
+            uint256[] memory b = new uint256[](1);
+            poke(b);
+        }
+        r = a[0];
+    }
 }

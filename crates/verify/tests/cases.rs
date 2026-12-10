@@ -231,6 +231,58 @@ fn mutate_counter() {
     }
     let run = run_verifier(&["mutate", "--per-fn", "3", "--no-tce", "examples/Counter.sol"]);
     assert_data_eq!(tidy(&run.stdout), file!["snapshots/counter.mutate.stdout"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+/// A baseline that verifies only in part: the mutants of the functions that verify are run and
+/// those of the others are skipped, with the verifier's reason, in the summary and in the exit
+/// status. Every mutant `--list` draws is one or the other.
+#[test]
+fn mutate_skips_unverified() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/cases/mutate_baseline.sol";
+    let run = run_verifier(&["mutate", "--no-tce", file]);
+    assert_data_eq!(tidy(&run.stdout), file!["snapshots/mutate_baseline.mutate.stdout"]);
+    assert_data_eq!(tidy(&run.stderr), file!["snapshots/mutate_baseline.mutate.stderr"]);
+    assert_eq!(run.code, Some(1));
+
+    let rows = |args: &[&str]| -> Vec<serde_json::Value> {
+        let run = run_verifier(args);
+        let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).unwrap();
+        serde_json::from_str(json).unwrap()
+    };
+    let mutant = |r: &serde_json::Value| {
+        format!("{} {} {} {} {}", r["fn"], r["op"], r["line"], r["orig"], r["rep"])
+    };
+    let listed = rows(&["mutate", "--list", "--json", file]);
+    let ran = rows(&["mutate", "--no-tce", "--json", file]);
+    assert_eq!(
+        listed.iter().map(mutant).collect::<Vec<_>>(),
+        ran.iter().map(mutant).collect::<Vec<_>>()
+    );
+    let skipped: Vec<_> = ran.iter().filter(|r| r["result"] == "skipped").collect();
+    assert_eq!(skipped.len(), 13);
+    for r in skipped {
+        let reason = r["reason"].as_str().unwrap();
+        assert!(reason.starts_with("baseline does not verify: "), "{reason}");
+    }
+}
+
+/// Whether each target `--spec-check` tested held, by the name of its function.
+fn spec_check_verdicts(stdout: &str) -> BTreeMap<String, bool> {
+    stdout
+        .lines()
+        .filter_map(|l| {
+            let held = l.starts_with('✔');
+            if !held && !l.starts_with('✘') {
+                return None;
+            }
+            let name = l.split_whitespace().nth(1)?.rsplit('.').next()?.to_string();
+            Some((name, held))
+        })
+        .collect()
 }
 
 /// `--spec-check`: every tested target named `ok_*` holds and every `bad_*` is violated, with
@@ -244,18 +296,7 @@ fn spec_check() {
     let run = run_verifier(&["--spec-check", "tests/cases/speccheck.sol"]);
     let ctx = format!("--- stdout ---\n{}\n--- stderr ---\n{}", run.stdout, run.stderr);
     assert_eq!(run.code, Some(1), "{ctx}");
-    let verdicts: BTreeMap<String, bool> = run
-        .stdout
-        .lines()
-        .filter_map(|l| {
-            let held = l.starts_with('✔');
-            if !held && !l.starts_with('✘') {
-                return None;
-            }
-            let name = l.split_whitespace().nth(1)?.rsplit('.').next()?.to_string();
-            Some((name, held))
-        })
-        .collect();
+    let verdicts = spec_check_verdicts(&run.stdout);
     let want = [
         ("bad_inc", false),
         ("ok_max", true),
@@ -283,6 +324,121 @@ fn spec_check() {
     let run = run_verifier(&["--spec-check", "tests/cases/speccheck_oz.sol"]);
     assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("spec-check results:: 2 held, 0 violated"), "{}", run.stdout);
+}
+
+/// `--spec-check` on a file with imports: relative ones, up and down several directories, one
+/// found through a remapping, an include path or the base path, and one that imports the file
+/// back. They resolve as they do when the file is verified, in the imported files too, so the
+/// trusted code of the file and of what it imports is tested where it stands: every `ok_*` holds
+/// and every `bad_*` is violated. Nothing is written to the temporary directory.
+#[test]
+fn spec_check_imports() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/cases/speccheck_imports.sol";
+    let aux = "tests/cases/auxiliary/speccheck_imports";
+    let remap = format!("units/={aux}/units/");
+    let tmp = scratch("spec-check-imports-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .arg("--spec-check")
+            .args(args)
+            .env("NO_COLOR", "1")
+            .envs(["TMPDIR", "TMP", "TEMP"].map(|var| (var, &tmp)))
+            .output()
+            .expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let ctx = format!("{args:?}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
+        assert!(!stderr.contains("not found"), "{ctx}");
+        assert!(!stderr.contains("does not compile"), "{ctx}");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "wrote to {}", tmp.display());
+        (out.status.code(), stdout, stderr, ctx)
+    };
+
+    let (code, stdout, stderr, ctx) = run(&[&remap, file]);
+    assert_eq!(code, Some(1), "{ctx}");
+    let verdicts = spec_check_verdicts(&stdout);
+    let want = [
+        // The checked file's own.
+        ("ok_deposit", true),
+        ("bad_depositFee", false),
+        // An interface of an imported file, implemented in the checked file.
+        ("ok_quote", true),
+        ("bad_quote", false),
+        // An abstract contract of an imported file, tested in the checked file's contract.
+        ("ok_credit", true),
+        ("bad_debit", false),
+        ("ok_credited", true),
+        ("bad_min", false),
+        // A library of a remapped file, tested in a wrapper contract added to that file.
+        ("ok_percent", true),
+        ("ok_round", true),
+        ("bad_double", false),
+        // State of a type nested in a base in another file, written under the base's name for it.
+        ("ok_left", true),
+    ];
+    for (name, held) in want {
+        assert_eq!(verdicts.get(name), Some(&held), "{name}\n{ctx}");
+    }
+    assert_eq!(verdicts.len(), want.len(), "{ctx}");
+    // A wrapper is not written where a type of its signature is out of scope (`Bank`'s file does
+    // not import `Round`) or is another type (in `Door`, `Side` is the one `Masks` declares).
+    for (function, host, from, ty) in [
+        ("Ledger.skipped_isUp", "Bank", "Ledger", "Round"),
+        ("Gate.skipped_open", "Door", "Gate", "Side"),
+    ] {
+        let skipped = format!(
+            "- {function} (@custom:trusted): not tested: its wrapper goes in `{host}`, in another \
+             file than `{from}`, where `{ty}` is not declared or imported by name, or names \
+             another type"
+        );
+        assert!(stdout.contains(&skipped), "{ctx}");
+    }
+    assert!(stdout.contains("spec-check results:: 7 held, 5 violated, 2 not tested"), "{ctx}");
+    // A violation is reported at the spec, in the file that has it.
+    for cex in [
+        &format!("{aux}/core/vault/Ledger.sol:25:10"),
+        &format!("{aux}/core/Quoter.sol:8:10"),
+        &format!("{aux}/units/math/Units.sol:25:10"),
+        "counterexample: x = 7; returned result = 15",
+        "counterexample: amount = 0; returned result = 1",
+    ] {
+        assert!(stderr.contains(cex), "missing `{cex}`\n{ctx}");
+    }
+
+    // The library's file is found as well through an include path, alone and with a base path.
+    let base = env!("CARGO_MANIFEST_DIR");
+    for paths in [&["-I", aux][..], &["--base-path", base, "--include-path", aux]] {
+        let (code, stdout, _, ctx) = run(&[paths, &[file]].concat());
+        assert_eq!(code, Some(1), "{ctx}");
+        assert_eq!(spec_check_verdicts(&stdout), verdicts, "{ctx}");
+        assert!(stdout.contains("spec-check results:: 7 held, 5 violated, 2 not tested"), "{ctx}");
+    }
+
+    // An imported file checked on its own: its import is relative, two directories up.
+    let (code, stdout, _, ctx) = run(&[&format!("{aux}/units/math/Units.sol")]);
+    assert_eq!(code, Some(1), "{ctx}");
+    assert!(stdout.contains("spec-check results:: 2 held, 1 violated, 0 not tested"), "{ctx}");
+
+    // A mutant kept elsewhere is checked as the file it is a mutant of: its imports resolve from
+    // where the original is, and the code tested is the mutant's.
+    let dir = scratch("spec-check-imports-mutant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mutant = dir.join("mutant.sol");
+    let src = std::fs::read_to_string(file).unwrap();
+    assert!(src.contains("total += amount;"));
+    std::fs::write(&mutant, src.replace("total += amount;", "total += amount + 1;")).unwrap();
+    let mutant = mutant.to_str().unwrap();
+    let (code, stdout, stderr, ctx) =
+        run(&["--only", "Bank.ok_deposit", "--mutant-of", file, &remap, mutant]);
+    assert_eq!(code, Some(1), "{ctx}");
+    assert!(stdout.contains("spec-check results:: 0 held, 1 violated, 0 not tested"), "{ctx}");
+    assert!(stderr.contains(&format!("{file}:22:10")), "{ctx}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir(&tmp);
 }
 
 #[test]
@@ -357,6 +513,11 @@ fn arith() {
 }
 
 #[test]
+fn mutate_baseline() {
+    check("tests/cases/mutate_baseline.sol")
+}
+
+#[test]
 fn asm() {
     check("tests/cases/asm.sol")
 }
@@ -428,7 +589,21 @@ fn ghost() {
 
 #[test]
 fn liveness() {
-    check("tests/cases/liveness.sol")
+    check("tests/cases/liveness.sol");
+    let out = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/liveness.sol"]);
+    let st = statuses(&out.stdout);
+    // LiveValueCtor has a non-payable constructor claiming `succeeds-if true` (must fail),
+    // while LiveValuePayableCtor's payable constructor verifies.
+    let ctors = st.get("constructor").cloned().unwrap_or_default();
+    assert!(
+        ctors.iter().any(|s| s == "failed") && ctors.iter().any(|s| s == "verified"),
+        "expected both failed (non-payable) and verified (payable) constructors, got {ctors:?}"
+    );
+    assert!(
+        out.stderr.contains("LiveValueCtor.constructor"),
+        "expected LiveValueCtor.constructor failure in stderr:\n{}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -1058,6 +1233,11 @@ fn call_stable() {
 }
 
 #[test]
+fn calldata_slices() {
+    check("tests/cases/calldata_slices.sol")
+}
+
+#[test]
 fn ground() {
     check("tests/cases/ground.sol")
 }
@@ -1153,6 +1333,21 @@ fn call_counters() {
 }
 
 #[test]
+fn super_skips_declarations() {
+    check("tests/cases/super_skips_declarations.sol")
+}
+
+#[test]
+fn creation_failure() {
+    check("tests/cases/creation_failure.sol")
+}
+
+#[test]
+fn short_circuit() {
+    check("tests/cases/short_circuit.sol")
+}
+
+#[test]
 fn hash_array() {
     check("tests/cases/hash_array.sol")
 }
@@ -1165,6 +1360,86 @@ fn entry_call_invs() {
 #[test]
 fn narrow_cast() {
     check("tests/cases/narrow_cast.sol")
+}
+
+#[test]
+fn erc7201() {
+    check("tests/cases/erc7201.sol")
+}
+
+#[test]
+fn udvt_pure_link() {
+    check("tests/cases/udvt_pure_link.sol")
+}
+
+#[test]
+fn erc7201_advanced() {
+    check("tests/cases/erc7201_advanced.sol")
+}
+
+#[test]
+fn scoped_types() {
+    check("tests/cases/scoped_types.sol")
+}
+
+#[test]
+fn modifies() {
+    check("tests/cases/modifies.sol")
+}
+
+#[test]
+fn try_catch() {
+    check("tests/cases/try_catch.sol")
+}
+
+#[test]
+fn public_internal_call() {
+    check("tests/cases/public_internal_call.sol")
+}
+
+#[test]
+fn spec_call_isolation() {
+    check("tests/cases/spec_call_isolation.sol")
+}
+
+#[test]
+fn readonly_reentrancy() {
+    check("tests/cases/readonly_reentrancy.sol")
+}
+
+#[test]
+fn yul_delegatecall() {
+    check("tests/cases/yul_delegatecall.sol")
+}
+
+#[test]
+fn lib_code_balance() {
+    check("tests/cases/lib_code_balance.sol")
+}
+
+#[test]
+fn pow10() {
+    check("tests/cases/pow10.sol")
+}
+
+#[test]
+fn create2_fresh_mem() {
+    check("tests/cases/create2_fresh_mem.sol")
+}
+
+#[test]
+fn selectors() {
+    check("tests/cases/selectors.sol")
+}
+
+#[test]
+fn loop_mem_struct() {
+    check("tests/cases/loop_mem_struct.sol")
+}
+
+#[test]
+fn nested_lib_calls() {
+    check("tests/cases/nested_lib_calls.sol")
 }
 
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot

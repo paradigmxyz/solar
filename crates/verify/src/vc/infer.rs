@@ -127,10 +127,11 @@ pub(super) struct Snapshot<'p, 'a> {
     cex_terms: Vec<(String, String)>,
     zero_checked: FxHashSet<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
-    slocals: FxHashSet<String>,
+    slocals: FxHashMap<String, Ty>,
     alias_env: FxHashMap<String, Env>,
-    ret_alias: Option<(&'a Expr<'a>, Env)>,
-    ret_alias_out: Option<(&'a Expr<'a>, Env)>,
+    alias_owner: FxHashMap<String, &'p super::Contract<'a>>,
+    ret_alias: Option<(&'a Expr<'a>, Env, Option<&'p super::Contract<'a>>)>,
+    ret_alias_out: Option<(&'a Expr<'a>, Env, Option<&'p super::Contract<'a>>)>,
     storage_param_out: Vec<Var>,
     call_value: Option<String>,
     broadcast_on: FxHashSet<crate::ghost::FnKey>,
@@ -159,15 +160,22 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let (entry_guard, entry_env) = (self.guard.clone(), self.env.clone());
         self.mem_call_writes.borrow_mut().clear();
-        let targets = self.loop_targets(body, next);
+        let target_paths = self.loop_target_paths(body, next);
+        let targets: BTreeSet<String> = target_paths.keys().cloned().collect();
         if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() && self.trial == 0 {
-            eprintln!("infer: loop writes {targets:?}");
+            eprintln!("infer: loop writes {target_paths:?}");
         }
-        // NOTE: a call in the body that writes a memory array passed to it havocs that array at
-        // the head, but the frame of what the call leaves unchanged is then quantified, and the
-        // solver answers unknown where a concrete counterexample exists. Refuse such loops until
-        // the call's writes are modelled precisely.
-        if let Some((callee, arg)) = self.mem_call_writes.borrow_mut().drain(..).next() {
+        // NOTE: a call in the body that writes a memory array (or struct containing one) passed to
+        // it havocs that array at the head, but the frame of what the call leaves unchanged is then
+        // quantified, and the solver answers unknown where a concrete counterexample exists. Refuse
+        // such loops until the call's writes are modelled precisely. Scalar-field memory structs
+        // (no arrays/bytes/mappings) need no quantified frame and are havocked directly at the head.
+        // Only a name live at the head counts: the walk also records objects a callee passes on
+        // from its own body, under the callee's local names, which the loop doesn't havoc.
+        let refused = self.mem_call_writes.borrow_mut().drain(..).find(|(_, a)| {
+            targets.contains(a) && entry_env.get(a).is_none_or(|v| !self.is_scalar_struct(&v.ty))
+        });
+        if let Some((callee, arg)) = refused {
             return Err((
                 s.span,
                 format!(
@@ -190,10 +198,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         let ncands = cands.len();
-        for t in &targets {
-            let ty = self.env[t].ty.clone();
-            let v = self.fresh_var(t, &ty);
-            self.env.insert(t.clone(), v);
+        for (t, flds) in &target_paths {
+            self.havoc_var(t, t, flds.as_ref());
         }
         let (head_guard, head_env) = (self.guard.clone(), self.env.clone());
         let mut measure = None;
@@ -977,6 +983,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             aliases: self.aliases.clone(),
             slocals: self.slocals.clone(),
             alias_env: self.alias_env.clone(),
+            alias_owner: self.alias_owner.clone(),
             ret_alias: self.ret_alias.clone(),
             ret_alias_out: self.ret_alias_out.clone(),
             storage_param_out: self.storage_param_out.clone(),
@@ -1007,6 +1014,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = s.aliases;
         self.slocals = s.slocals;
         self.alias_env = s.alias_env;
+        self.alias_owner = s.alias_owner;
         self.ret_alias = s.ret_alias;
         self.ret_alias_out = s.ret_alias_out;
         self.storage_param_out = s.storage_param_out;

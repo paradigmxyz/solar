@@ -7,19 +7,19 @@ contract Widen {
     uint16 fee;
     uint256 constant CBP = 1e12;
 
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if msg.value == 0
     /// @custom:ensures result == fee * 1e12
     function ok_wide_product() public view returns (uint256 result) {
         return fee * CBP;
     }
 
-    /// @custom:succeeds-if b < 2 ** 200
+    /// @custom:succeeds-if msg.value == 0 && b < 2 ** 200
     function ok_wide_sum(uint8 a, uint256 b) public pure returns (uint256) {
         require(b < 2 ** 200);
         return a + b;
     }
 
-    /// @custom:succeeds-if b < 2 ** 200
+    /// @custom:succeeds-if msg.value == 0 && b < 2 ** 200
     function ok_wide_ternary(bool c, uint16 a, uint256 b) public pure returns (uint256) {
         require(b < 2 ** 200);
         return (c ? a : b) * 1000;
@@ -30,7 +30,7 @@ contract Widen {
         return fee * CBP;
     }
 
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if msg.value == 0
     function bad_overflow(uint16 a, uint256 b) public pure returns (uint256) {
         return a * b;
     }

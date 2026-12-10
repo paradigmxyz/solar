@@ -52,8 +52,9 @@ Flags:
   (see [LEAN.md](LEAN.md)).
 - `--instrument OUT.sol`: write the file with every `@custom:check` as a `require`. A check in an
   imported file is an error, since the verification assumed it.
-- `--spec-check`: test the trusted base against its code in the file instead of verifying (see
-  Testing assumptions); `--spec-check-runs N` samples per function (default 256), `--seed N`.
+- `--spec-check`: test the trusted base against its code in the file and the files it imports
+  instead of verifying (see Testing assumptions); `--spec-check-runs N` samples per function
+  (default 256), `--seed N`.
 
 Imports resolve as with `solar` and solc, so a project needs no flattening: pass remappings as
 `PREFIX=PATH` (or `CONTEXT:PREFIX=PATH`), and `--base-path PATH` and `--include-path PATH` (`-I`).
@@ -63,7 +64,8 @@ namespaces (`{A as B}`, `* as M`, `"a.sol" as M`) and a name two files define ar
 a file-level constant two files define with the same type and initializer.
 Contracts from imported files are not verified, but the functions a verified contract inherits
 from them are, as its own. `mutate` takes the same options, and verifies each mutant, and compiles
-it with solc for TCE, at the file's own path.
+it with solc for TCE, at the file's own path. `--spec-check` takes them too, and compiles the
+file where it is, so a relative import resolves there as well.
 
 Without Z3 the tests that need it are skipped with a message on stderr; set `SOLAR_VERIFY_REQUIRE_Z3=1`
 to make them fail instead.
@@ -77,7 +79,8 @@ NatSpec tag names are lowercase letters and `-`.
 |---|---|---|
 | function | `@custom:requires e` | precondition: assumed in the body, checked at every internal call site |
 | function | `@custom:ensures e` | postcondition: checked on every normal return, assumed by callers |
-| function | `@custom:succeeds-if e` | from a state where `e` and the requires hold, the function returns normally. A call to a function with a contract may revert unless that function's own `succeeds-if` holds at the call; an external call may revert unless a `try` catches it or its interface function has a `succeeds-if` that holds (trusted). Termination is part of it: every loop on the way needs a `@custom:decreases`, and a call to a function that can call back into the one being proved may revert. Reverts the executor cannot decide, such as an `abi.decode` of untracked bytes or a `transfer` the recipient refuses, count as possible |
+| function | `@custom:modifies p1, p2` | frame clause: storage paths (state variables, ERC-7201 roots, storage parameters, and their field/index projections, with index expressions evaluated in the pre-state) the function may write; every other storage location is proved unchanged on normal return and framed quantifier-free at summarized call sites |
+| function | `@custom:succeeds-if e` | from a state where `e` and the requires hold, the function returns normally. A call to a function with a contract may revert unless that function's own `succeeds-if` holds at the call; an external call may revert unless a `try` with a catch-all clause catches it (for a high-level call, its target must still have code, `t.code.length > 0`, and return-data decoding can still revert uncaught) or its interface function has a `succeeds-if` that holds (trusted). Termination is part of it: every loop on the way needs a `@custom:decreases`, and a call to a function that can call back into the one being proved may revert. Reverts the executor cannot decide, such as an `abi.decode` of untracked bytes or a `transfer` the recipient refuses, count as possible. A non-payable entry point (constructor included) reverts when called with value, so its `succeeds-if` has to rule value out, typically `msg.value == 0 && ...`; a payable one, an internal function and a library's entry point don't revert on value. A contract creation (`new`) may fail outside a `try`, and a high-level call with value reverts where the balance can't cover it |
 | function | `@custom:trusted` | the body is not verified; callers use its contract (`--spec-check` tests it) |
 | function | `@custom:spec` | a single-`return` function usable in specs (pure and view ones are by default) |
 | function | `@custom:opaque` | a spec function seen as uninterpreted, except through `@custom:reveal` |
@@ -113,7 +116,17 @@ is an error.
 
 A `bytesN` value is the number its bytes spell, first byte most significant (`bytes2(0x1234)` is
 0x1234). Converting between widths keeps the bytes in place, as Solidity does: `bytes32(b1)` pads
-with zero bytes on the right and `bytes1(b32)` keeps the first byte.
+with zero bytes on the right and `bytes1(b32)` keeps the first byte. `bytesN(b)` of `bytes` keeps
+the first N bytes of `b`, padded with zero bytes on the right when `b` is shorter.
+
+A slice `b[i:j]` of `bytes` is a function of `b` and its bounds, so the same slice is the same
+value in code and in specs. It has `j - i` bytes, `b[0:b.length]` is `b`, and of its contents only
+its first 32 bytes are known, those of `b` from `i` on (for a slice shorter than 32 bytes, when
+`i` and `j` are constants). `msg.sig` is `bytes4(msg.data)`: the selector an access manager reads
+as `bytes4(data[0:4])` of `_msgData()` is `msg.sig` in a spec, as in
+`@custom:ensures old(authority.canCall(msg.sender, address(this), msg.sig))`. In code a slice out
+of bounds reverts; a spec that names one assumes nothing about its bounds, and nothing is known
+of such a slice.
 
 Spec expressions are Solidity expressions over **mathematical integers** (no overflow in specs),
 plus:
@@ -221,8 +234,9 @@ the addresses it deployed with a contract of the program whose code can never re
 where there is no code, and adds it when its code is permanent; `new` never returns 0. Specs read
 it, so an invariant such as `getPair[a][b] != address(0) ==> __created[getPair[a][b]]` makes a
 new pair differ from every pair stored. Under a `@custom:reentrancy-guard` lock, only what the entry
-points that stay callable under the lock can write is havocked. View and pure calls and
-`.transfer` havoc nothing.
+points that stay callable under the lock can write is havocked. View and pure calls havoc nothing,
+but still require the contract invariants to hold before the call (a callee can reenter view entry
+points, which assume them). `.transfer` neither reenters nor havocs.
 
 A pure function with a `@custom:succeeds-if` and ensures carries its contract into specs: where its
 requires and succeeds-if hold, its application (the value a call returns, see pure-call linking)
@@ -248,6 +262,10 @@ at entry, kept across external calls). Every CALL, STATICCALL and DELEGATECALL t
 and `staticcall`) adds 1 at its callee, and a CALL whose value may be nonzero adds 1 to
 `__valuecalls` (Certora's opcode hooks, per frame):
 `forall address a :: __valuecalls[a] == old(__valuecalls[a])` states that a function sends no value.
+A call is counted on the paths that execute it and on no other: the right operand of `&&` and
+`||` and the branches of `?:` run only where the left operand or the condition sends control, as
+do their other effects (the havoc of a call that may reenter, writes, wei sent), so
+`!c ==> __staticcalls[t] == old(__staticcalls[t])` holds of `c && I(t).paused()`.
 
 A deterministic pure function of memory structs and arrays (no bytes or strings inside) returns
 equal values for equal arguments, even with loops: new memory arrays, and assembly that reads a
@@ -342,8 +360,8 @@ on the Lean side yet.
 - `@custom:assume`, `@custom:trusted`, and interface ensures. Broadcast lemmas are axioms only once
   proved, and `src/broadcast.rs` keeps every proof from resting on a lemma that rests on it. Ghost
   updates are checked to be erasable (see Ghost code) but their values are whatever they compute.
-  `--spec-check` tests trusted functions and interface specs whose code is in the file, on samples
-  (see Testing assumptions).
+  `--spec-check` tests trusted functions and interface specs whose code is in the file or the
+  files it imports, on samples (see Testing assumptions).
 - Other contracts reach this contract's storage only through its public functions: no
   `delegatecall` into it.
 - No code is ever deployed at the zero address, and code a contract cannot remove itself stays
@@ -351,7 +369,8 @@ on the Lean side yet.
   from code that runs it).
 - Calldata is fixed for the whole call: assembly's `calldataload` at one offset reads the same word
   everywhere in the function being verified and the functions it inlines. Solidity's calldata
-  parameters are modelled as values and are not tied to these words.
+  parameters and `msg.data` are modelled as values and are not tied to these words; `msg.sig` is
+  tied to `msg.data`, as its first four bytes.
 - `keccak256` is injective and its results lie in `[2^128, 2^256)`, so they never collide with
   small constant slots.
 - Raw storage slots that assembly reaches never equal the hashed slots of a declared mapping or
@@ -369,18 +388,22 @@ on the Lean side yet.
 
 `solar-verify --spec-check FILE.sol` tests the contracts the proofs trust but do not prove, after
 Verus's [SpecCheck](https://github.com/verus-lang/verus-spec-check), against the code the file
-contains:
+and the files it imports contain:
 
 - each `@custom:trusted` function with a body and specs, in its own contract when that deploys
-  (a library's internal functions get a wrapper contract), else in the first contract in the
-  file that inherits it and deploys;
-- each interface function with specs, in every contract of the file that inherits the interface
-  and implements it;
-- the built-in `Math.mulDiv` summary, against the `Math.mulDiv` of the file.
+  (a library's internal functions get a wrapper contract), else in the first contract that
+  inherits it and deploys;
+- each interface function with specs, in every contract that inherits the interface and
+  implements it;
+- the built-in `Math.mulDiv` summary, against the `Math.mulDiv` among them.
 
 The file is compiled with Solar, with a harness added: an external wrapper for each internal or
 private function under test, and a setter and a getter for each state variable of a value type
-and each mapping from a value type to a value type. Each sample deploys the contract in a fresh
+and each mapping from a value type to a value type. The harness of a contract goes in the file
+that declares it, and the compiler reads that file with it from memory, in the file's place:
+imports, relative ones too, resolve as they do when the file is verified, with the same
+remappings, `--base-path` and `--include-path`, and nothing is written next to the sources or
+anywhere else. Each sample deploys the contract in a fresh
 in-process EVM (Osaka, zero constructor arguments), writes random values to that state (mapping
 entries at the sample's arguments, the caller, the contract and zero), and calls the function
 with arguments drawn from boundary values (0, 1, the type's extremes, powers of two and their
@@ -408,14 +431,18 @@ reached. A sample whose specs read what the harness does not observe (ghost stat
 entries at other keys, structs, arrays and nested mappings, which keep their constructor values)
 counts as undetermined. A function whose parameters or returns are not value types, a public
 library function, or a contract whose constructor reverts on zero arguments is listed as not
-tested. This is testing, not proof: a check that holds may fail on inputs no sample drew.
+tested. So is an internal function tested in a contract of another file, when its signature
+names a type that the contract does not inherit and its file neither declares nor imports by
+name (`import {T} from`), as the wrapper could not name it; an inherited state variable of such
+a type gets no setter and keeps its constructor value. This is testing, not proof: a check that
+holds may fail on inputs no sample drew.
 
 ## Spec mutation testing
 
 `solar-verify mutate FILE.sol` measures how much a file's specs pin down. It mutates the bodies of
-functions that verify and that some spec reaches, re-verifies each mutant in the mutated function
-and every function that can reach it, and reports each surviving mutant as a warning at the
-mutated code. Only a failure with a counterexample kills a mutant.
+functions that some spec reaches, re-verifies each mutant in the mutated function and every
+function that can reach it, and reports each surviving mutant as a warning at the mutated code.
+Only a failure with a counterexample kills a mutant.
 
 The operators replace relational (ROR), arithmetic (AOR) and logical (LCR) operators, booleans
 (BOOL) and decimal constants (CRP), and delete expression statements (SDL) and `if` guards that
@@ -430,10 +457,31 @@ survived   Counter.max ROR line 34: `>=` -> `>`
 mutation results:: 7 killed, 1 survived, 0 equivalent, 0 undecided, 0 stillborn; score 7/8 = 88%
 ```
 
+A mutant counts only against a baseline that verifies: the unmodified file is verified first, and
+a mutant is re-verified in the functions that verify there. A function whose own baseline does not
+verify (a counterexample, an unsupported construct, a solver unknown), or which has no spec of its
+own and no function reaching it that verifies, has its mutants skipped: one `skipped` line and one
+error at the function give the verifier's reason, the summary counts them apart from the score,
+and the exit status is 1. The other functions of the file are mutated as usual.
+
+```text
+$ solar-verify mutate --no-tce tests/cases/mutate_baseline.sol
+killed     MutateBaseline.ok_verifies AOR line 10: `+` -> `-` (by MutateBaseline.ok_verifies)
+...
+skipped    MutateBaseline.bad_unsupported: 3 mutants, baseline does not verify: unsupported: unknown function `_derivedStorage`
+...
+mutation results:: 6 killed, 4 survived, 0 equivalent, 0 undecided, 0 stillborn; score 6/10 = 60%; 13 mutants in 5 functions skipped: baseline does not verify
+```
+
+A spec that names what only a derived contract declares does not verify on its abstract base, so
+the base's functions are skipped when its file is mutated on its own. Overloads are verified under
+one name, so one that does not verify leaves the others without a baseline too.
+
 Flags:
 
 - `--list`: print the mutants of every function a spec reaches, without running the verifier.
-- `--json`: also print one JSON row per mutant.
+  A run draws the same mutants, and runs or skips each.
+- `--json`: also print one JSON row per mutant; a skipped one has a `reason`.
 - `--ops ROR,AOR,...`: the operators to use (default all).
 - `--per-fn N`: at most N mutants per function (default 12), drawn round-robin over its operators
   in a `--seed`ed order.

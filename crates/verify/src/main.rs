@@ -619,6 +619,7 @@ fn spec_check(cli: &Cli) -> ! {
         seed: cli.seed,
         timeout: cli.timeout,
         only: cli.only.clone(),
+        imports: cli.imports.clone(),
     };
     let mut t = speccheck::Totals::default();
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
@@ -630,8 +631,7 @@ fn spec_check(cli: &Cli) -> ! {
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
-            let unit = *loaded.units.last().expect("the file to verify is loaded");
-            let r = speccheck::run(&sess, unit, &program, file, &o);
+            let r = speccheck::run(&sess, &loaded.units, &loaded.file, &program, file, path, &o);
             t.held += r.held;
             t.violated += r.violated;
             t.untested += r.untested;

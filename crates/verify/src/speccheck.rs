@@ -12,7 +12,11 @@
 //! The file is compiled with Solar after adding a small harness to each tested contract: a setter
 //! and a getter for each state variable of a value type and for each mapping from a value type to
 //! a value type, and an external wrapper for each internal or private function under test
-//! (functions of libraries get a wrapper contract of their own). Each sample deploys the contract
+//! (functions of libraries get a wrapper contract of their own). Each addition goes in the file
+//! that declares the contract it is for, the checked file or one it imports, so the names it uses
+//! mean there what they mean in the declaration. The compiler is given each harness in place of
+//! its file, under the file's own path (see [`compile`]), so imports resolve as they do when the
+//! file is verified. Each sample deploys the contract
 //! in a fresh in-process EVM, with zero constructor arguments, writes random values to that state
 //! (mapping entries at the keys the sample uses: its arguments, the caller, the contract and
 //! zero), and calls the function with random arguments, mixed with boundary values (0, 1, the
@@ -34,6 +38,7 @@ use crate::{
     prog::{Contract, Func, Program, Spec},
     report,
     smt::Smt,
+    sources::ImportOpts,
     ty::{Ty, num, pow2},
     vc::{self, Concrete, Sample},
 };
@@ -46,14 +51,25 @@ use evm2::{
     evm::{AccountInfo, InMemoryDB},
 };
 use num_bigint::{BigInt, Sign};
+use solar_codegen::{ContractSelection, generate_contract_bytecodes};
 use solar_parse::{
-    ast::{self, ElementaryType, ItemKind, TypeKind, Visibility},
-    interface::{Session, Span, data_structures::map::FxHashMap},
+    ast::{self, ElementaryType, ImportItems, ItemKind, TypeKind, Visibility},
+    interface::{
+        Session, Span,
+        config::CompileOpts,
+        data_structures::map::FxHashMap,
+        source_map::{FileLoader, FileName, RealFileLoader, SourceFile},
+    },
 };
 use std::{
     fmt::Write as _,
-    path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    io,
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// The account that sends every transaction.
@@ -69,6 +85,8 @@ pub(crate) struct Opts {
     pub seed: u64,
     pub timeout: u64,
     pub only: Option<String>,
+    /// Where the harness's imports are looked up: where the file's are.
+    pub imports: ImportOpts,
 }
 
 /// What a file's spec check found.
@@ -103,6 +121,9 @@ struct VTy {
 /// State the harness reads and writes.
 struct Slot {
     name: String,
+    /// What names its setter and getter (`__sc_set_<accessor>`): the variable by the contract
+    /// they go in, as a contract inherits the accessors of a tested base beside its own.
+    accessor: String,
     /// The key of a mapping.
     key: Option<VTy>,
     val: VTy,
@@ -155,18 +176,22 @@ impl Target<'_, '_> {
     }
 }
 
-/// Checks the trusted contracts of `program` (parsed from `file`) against their code.
+/// Checks the trusted contracts of `program` against their code. The program is built from
+/// `units`: `root`, the file given as `file`, and the files it imports. The file stands at `at`:
+/// `file` itself, or the original that `file` is a mutant of.
 pub(crate) fn run<'a>(
     sess: &Session,
-    unit: &'a ast::SourceUnit<'a>,
+    units: &[&'a ast::SourceUnit<'a>],
+    root: &Arc<SourceFile>,
     program: &Program<'a>,
     file: &Path,
+    at: &Path,
     o: &Opts,
 ) -> Totals {
     let mut totals = Totals::default();
     let snippet = |sp: Span| sess.source_map().span_to_snippet(sp).unwrap_or_default();
-    let items = contract_items(unit);
-    let mut targets = collect(program, &snippet);
+    let items = contract_items(sess, units);
+    let mut targets = collect(program, &items, &snippet);
     targets.retain(|t| {
         o.only.as_ref().is_none_or(|w| {
             let n = format!("{}.{}", t.spec_fn.contract, t.spec_fn.name);
@@ -178,10 +203,10 @@ pub(crate) fn run<'a>(
         println!("{}: no trusted contract with code to test", file.display());
         return totals;
     }
-    let src = sess.source_map().load_file(file).map(|f| f.src.to_string()).unwrap_or_default();
-    let (harness, slots) = harness(sess, program, &items, &targets, src, &snippet);
-    let name = file.file_name().map_or("spec.sol".into(), |n| n.to_string_lossy().to_string());
-    let bins = match compile(&name, &harness) {
+    let (harness, slots) = harness(sess, program, &items, &targets, root, &snippet);
+    let deployed: Vec<String> =
+        targets.iter().filter(|t| t.untestable.is_none()).map(|t| t.deploy.clone()).collect();
+    let bins = match compile(at, root, harness, deployed, &o.imports) {
         Ok(b) => b,
         Err(e) => {
             sess.dcx.err(format!("spec check: the harness does not compile: {e}")).emit();
@@ -256,25 +281,113 @@ pub(crate) fn run<'a>(
     totals
 }
 
-/// The contract items of `unit`, by name.
-fn contract_items<'a>(unit: &'a ast::SourceUnit<'a>) -> Vec<(String, &'a ast::Item<'a>)> {
-    unit.items
-        .iter()
-        .filter_map(|it| match &it.kind {
-            ItemKind::Contract(c) => Some((c.name.as_str().to_string(), it)),
-            _ => None,
-        })
-        .collect()
+/// A contract as written: its item, and the file that declares it.
+struct Decl<'a> {
+    name: String,
+    item: &'a ast::Item<'a>,
+    file: Arc<SourceFile>,
+    /// The file's items.
+    unit: &'a ast::SourceUnit<'a>,
 }
 
-fn ast_contract<'a>(
-    items: &[(String, &'a ast::Item<'a>)],
-    n: &str,
-) -> Option<&'a ast::ItemContract<'a>> {
-    items.iter().find(|(m, _)| m == n).and_then(|(_, it)| match &it.kind {
+/// The contracts of `units` as written. The loader lets no two files define a contract of the
+/// same name, but for libraries of errors and events only, which have no code to test.
+fn contract_items<'a>(sess: &Session, units: &[&'a ast::SourceUnit<'a>]) -> Vec<Decl<'a>> {
+    let mut out = vec![];
+    for &unit in units {
+        for item in unit.items.iter() {
+            if let ItemKind::Contract(c) = &item.kind {
+                let name = c.name.as_str().to_string();
+                let file = sess.source_map().lookup_byte_offset(item.span.lo()).sf;
+                out.push(Decl { name, item, file, unit });
+            }
+        }
+    }
+    out
+}
+
+fn decl<'d, 'a>(items: &'d [Decl<'a>], n: &str) -> Option<&'d Decl<'a>> {
+    items.iter().find(|d| d.name == n)
+}
+
+fn ast_contract<'a>(items: &[Decl<'a>], n: &str) -> Option<&'a ast::ItemContract<'a>> {
+    decl(items, n).and_then(|d| match &d.item.kind {
         ItemKind::Contract(c) => Some(c),
         _ => None,
     })
+}
+
+/// Whether the type `t`, written in the contract `from`, can be written the same in `host`, which
+/// inherits `from`: the harness adds to `host` functions that repeat the types of its bases'
+/// variables and functions.
+///
+/// In one file it can. In another file, a type that is a name (a contract, an enum, a struct, a
+/// user-defined value type) has to mean the same there:
+///
+/// - a type declared in `from` or a contract `from` inherits is inherited by `host` too;
+/// - any other is of the file of `from`, and the file of `host` has to declare it or import it by
+///   name. File-level names are unique across the files (the loader sees to it), so the name is
+///   then the same type, unless a contract that `host` inherits and `from` does not declares a type
+///   of that name, which hides it in `host`.
+///
+/// This reads no more than the file's own items: a name that comes with a whole file
+/// (`import "a.sol";`) is not looked for, and the answer is no. A wrong no costs a test, reported
+/// as not tested; a wrong yes would be a harness that does not compile, or that passes the
+/// function a value of another type.
+fn writable(
+    program: &Program<'_>,
+    items: &[Decl<'_>],
+    t: &ast::Type<'_>,
+    from: &str,
+    host: &Contract<'_>,
+) -> bool {
+    let (Some(from), Some(to)) = (decl(items, from), decl(items, &host.name)) else {
+        return false;
+    };
+    if Arc::ptr_eq(&from.file, &to.file) {
+        return true;
+    }
+    match &t.kind {
+        TypeKind::Elementary(_) => true,
+        TypeKind::Mapping(m) => {
+            writable(program, items, &m.key, &from.name, host)
+                && writable(program, items, &m.value, &from.name, host)
+        }
+        TypeKind::Custom(path) => {
+            let name = path.first().as_str();
+            let declares = |its: &[ast::Item<'_>]| {
+                its.iter().any(|it| {
+                    matches!(
+                        it.kind,
+                        ItemKind::Contract(_)
+                            | ItemKind::Enum(_)
+                            | ItemKind::Struct(_)
+                            | ItemKind::Udvt(_)
+                    ) && it.name().is_some_and(|n| n.as_str() == name)
+                })
+            };
+            let nested = |c: &String| ast_contract(items, c).is_some_and(|c| declares(c.body));
+            if let Some(fc) = program.contract(&from.name)
+                && fc.lin.iter().any(nested)
+            {
+                return !host.lin.iter().any(|c| !fc.lin.contains(c) && nested(c));
+            }
+            if host.lin.iter().any(nested) {
+                return false;
+            }
+            let imported = to.unit.items.iter().any(|it| match &it.kind {
+                ItemKind::Import(import) => match &import.items {
+                    ImportItems::Aliases(names) => {
+                        names.iter().any(|(n, alias)| alias.is_none() && n.as_str() == name)
+                    }
+                    ImportItems::Plain(_) | ImportItems::Glob(_) => false,
+                },
+                _ => false,
+            });
+            declares(&to.unit.items.raw) || imported
+        }
+        _ => false,
+    }
 }
 
 fn deployable(c: &Contract<'_>) -> bool {
@@ -282,12 +395,16 @@ fn deployable(c: &Contract<'_>) -> bool {
 }
 
 fn has_specs(f: &Func<'_>) -> bool {
-    !f.requires.is_empty() || !f.ensures.is_empty() || !f.succeeds.is_empty()
+    !f.requires.is_empty()
+        || !f.ensures.is_empty()
+        || !f.succeeds.is_empty()
+        || !f.modifies.is_empty()
 }
 
-/// The trusted contracts of `program` that have code in the file.
+/// The trusted contracts of `program` that have code in the file or in a file it imports.
 fn collect<'p, 'a>(
     program: &'p Program<'a>,
+    items: &[Decl<'a>],
     snippet: &dyn Fn(Span) -> String,
 ) -> Vec<Target<'p, 'a>> {
     let mut out: Vec<Target<'p, 'a>> = vec![];
@@ -336,6 +453,23 @@ fn collect<'p, 'a>(
             );
         } else if vis == Some(Visibility::Private) && c.name != f.contract {
             untestable.get_or_insert(format!("it is private to `{}`", f.contract));
+        } else if !external
+            && !lib
+            && let header = &f.item.header
+            && let Some(p) = header
+                .parameters
+                .iter()
+                .chain(header.returns())
+                .find(|p| !writable(program, items, &p.ty, &f.contract, c))
+        {
+            // The wrapper goes in `c` and repeats the signature.
+            untestable.get_or_insert(format!(
+                "its wrapper goes in `{}`, in another file than `{}`, where `{}` is not declared \
+                 or imported by name, or names another type",
+                c.name,
+                f.contract,
+                snippet(p.ty.span)
+            ));
         }
         let call = if external && !lib {
             Call::Direct(selector_sig(&f.name, &params))
@@ -440,41 +574,69 @@ fn selector_sig(name: &str, params: &[VTy]) -> String {
     format!("{name}({})", ps.join(","))
 }
 
-/// The source with the harness added, and the state each deployed contract exposes.
+/// A file as the compiler is to read it: its text, with the harness added.
+struct Harness {
+    file: Arc<SourceFile>,
+    text: String,
+}
+
+/// What the harness adds to a file.
+struct Edits {
+    file: Arc<SourceFile>,
+    /// Text to insert, by the offset in the file it goes before.
+    inserts: Vec<(usize, String)>,
+    /// Text to add at the end of the file.
+    tail: String,
+}
+
+/// The harness of each file that gets one, and the state each deployed contract lets a sample
+/// write and read. The checked file `root` is first, whether or not anything is added to it: the
+/// compiler reads it as the verifier did (as a mutant, it is not what its path holds).
+///
+/// What is added to a contract goes on the line of its closing brace, and what is added to a file
+/// goes at its end, so the lines of the file keep their numbers in the compiler's diagnostics.
 fn harness<'a>(
     sess: &Session,
     program: &Program<'a>,
-    items: &[(String, &'a ast::Item<'a>)],
+    items: &[Decl<'a>],
     targets: &[Target<'_, 'a>],
-    src: String,
+    root: &Arc<SourceFile>,
     snippet: &dyn Fn(Span) -> String,
-) -> (String, FxHashMap<String, Vec<Slot>>) {
+) -> (Vec<Harness>, FxHashMap<String, Vec<Slot>>) {
     let mut slots: FxHashMap<String, Vec<Slot>> = FxHashMap::default();
-    // Generated functions, by the contract they go in, in a stable order.
-    let mut code: Vec<(String, String)> = vec![];
-    let mut add = |deploy: &str, f: String| match code.iter_mut().find(|(d, _)| d == deploy) {
-        Some((_, c)) => c.push_str(&f),
-        None => code.push((deploy.to_string(), f)),
+    // Generated functions, by the contract they go in and the file that contract is or goes in,
+    // in a stable order.
+    let mut code: Vec<(String, Arc<SourceFile>, String)> = vec![];
+    let mut add = |deploy: &str, file: &Arc<SourceFile>, f: String| match code
+        .iter_mut()
+        .find(|(d, ..)| d == deploy)
+    {
+        Some((.., c)) => c.push_str(&f),
+        None => code.push((deploy.to_string(), file.clone(), f)),
     };
     for (k, t) in targets.iter().enumerate() {
         if t.untestable.is_some() {
             continue;
         }
+        // The file of the host: of the contract the functions go in, or of the library the
+        // wrapper contract goes after.
+        let Some(file) = decl(items, &t.host.name).map(|d| &d.file) else { continue };
         if !t.host.kind.is_library() && !slots.contains_key(&t.deploy) {
             let s = state_slots(program, t.host, items, snippet);
             for sl in &s {
-                let (n, v) = (&sl.name, &sl.val.text);
+                let (n, a, v) = (&sl.name, &sl.accessor, &sl.val.text);
                 add(
                     &t.deploy,
+                    file,
                     match &sl.key {
                         None if sl.settable => format!(
-                            "\n    function __sc_set_{n}({v} v) external {{ {n} = v; }}\n    function __sc_get_{n}() external view returns ({v}) {{ return {n}; }}"
+                            "\n    function __sc_set_{a}({v} v) external {{ {n} = v; }}\n    function __sc_get_{a}() external view returns ({v}) {{ return {n}; }}"
                         ),
                         None => format!(
-                            "\n    function __sc_get_{n}() external view returns ({v}) {{ return {n}; }}"
+                            "\n    function __sc_get_{a}() external view returns ({v}) {{ return {n}; }}"
                         ),
                         Some(key) => format!(
-                            "\n    function __sc_set_{n}({k} k, {v} v) external {{ {n}[k] = v; }}\n    function __sc_get_{n}({k} k) external view returns ({v}) {{ return {n}[k]; }}",
+                            "\n    function __sc_set_{a}({k} k, {v} v) external {{ {n}[k] = v; }}\n    function __sc_get_{a}({k} k) external view returns ({v}) {{ return {n}[k]; }}",
                             k = key.text
                         ),
                     },
@@ -517,6 +679,7 @@ fn harness<'a>(
             };
             add(
                 &t.deploy,
+                file,
                 format!(
                     "\n    function __sc_call_{k}({}) external{returns} {{ {ret}{callee}({}); }}",
                     ps.join(", "),
@@ -525,60 +688,88 @@ fn harness<'a>(
             );
         }
     }
-    let mut ins: Vec<(usize, String)> = vec![];
-    let mut tail = String::new();
-    for (deploy, f) in &code {
-        if let Some((_, it)) = items.iter().find(|(n, _)| n == deploy) {
+    let edits_of =
+        |file: &Arc<SourceFile>| Edits { file: file.clone(), inserts: vec![], tail: String::new() };
+    let mut edits = vec![edits_of(root)];
+    for (deploy, file, f) in &code {
+        let at = match edits.iter().position(|e| Arc::ptr_eq(&e.file, file)) {
+            Some(at) => at,
+            None => {
+                edits.push(edits_of(file));
+                edits.len() - 1
+            }
+        };
+        let edits = &mut edits[at];
+        if let Some(d) = decl(items, deploy) {
             // Before the contract's closing brace.
-            let hi = sess.source_map().lookup_byte_offset(it.span.hi()).pos.0 as usize;
-            ins.push((hi.saturating_sub(1), format!("{f}\n")));
+            let hi = sess.source_map().lookup_byte_offset(d.item.span.hi()).pos.0 as usize;
+            edits.inserts.push((hi.saturating_sub(1), format!("{} ", f.replace("\n    ", " "))));
         } else {
-            let _ = write!(tail, "\ncontract {deploy} {{{f}\n}}\n");
+            let _ = write!(edits.tail, "\ncontract {deploy} {{{f}\n}}\n");
         }
     }
-    ins.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut out = src;
-    for (at, t) in ins {
-        out.insert_str(at, &t);
-    }
-    out.push_str(&tail);
-    (out, slots)
+    let harnesses = edits
+        .into_iter()
+        .map(|Edits { file, mut inserts, tail }| {
+            inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let mut text = file.src.to_string();
+            for (at, t) in inserts {
+                text.insert_str(at, &t);
+            }
+            text.push_str(&tail);
+            Harness { file, text }
+        })
+        .collect();
+    (harnesses, slots)
 }
 
 /// The state of `c` the harness writes and reads.
 fn state_slots<'a>(
     program: &Program<'a>,
     c: &Contract<'a>,
-    items: &[(String, &'a ast::Item<'a>)],
+    items: &[Decl<'a>],
     snippet: &dyn Fn(Span) -> String,
 ) -> Vec<Slot> {
     let mut out = vec![];
     for sv in c.state.iter().filter(|s| !s.constant && !s.ghost && !s.transient) {
         // The declaration, in the contract or a base whose variable it can reach.
-        let decl = std::iter::once(&c.name).chain(c.lin.iter().rev()).find_map(|b| {
+        let found = std::iter::once(&c.name).chain(c.lin.iter().rev()).find_map(|b| {
             ast_contract(items, b)?.body.iter().find_map(|it| match &it.kind {
                 ItemKind::Variable(v)
                     if v.name.is_some_and(|n| n.as_str() == sv.name)
                         && (b == &c.name || v.visibility != Some(Visibility::Private)) =>
                 {
-                    Some(v)
+                    Some((v, b))
                 }
                 _ => None,
             })
         });
-        let Some(v) = decl else { continue };
+        let Some((v, base)) = found else { continue };
+        // The accessors go in the contract and repeat the variable's type. A variable whose type
+        // cannot be written there gets none: it keeps the value the constructor gave it, and a
+        // sample whose specs read it is undetermined.
+        if !writable(program, items, &v.ty, base, c) {
+            continue;
+        }
+        let accessor = format!("{}_{}", c.name, sv.name);
         match (&v.ty.kind, &sv.ty) {
             (TypeKind::Mapping(m), Ty::Map(kt, vt)) => {
                 if let (Some(key), Some(val)) =
                     (vty(program, &m.key, kt, snippet), vty(program, &m.value, vt, snippet))
                 {
-                    out.push(Slot { name: sv.name.clone(), key: Some(key), val, settable: true });
+                    out.push(Slot {
+                        name: sv.name.clone(),
+                        accessor,
+                        key: Some(key),
+                        val,
+                        settable: true,
+                    });
                 }
             }
             _ => {
                 if let Some(val) = vty(program, &v.ty, &sv.ty, snippet) {
                     let settable = v.mutability.is_none();
-                    out.push(Slot { name: sv.name.clone(), key: None, val, settable });
+                    out.push(Slot { name: sv.name.clone(), accessor, key: None, val, settable });
                 }
             }
         }
@@ -586,54 +777,167 @@ fn state_slots<'a>(
     out
 }
 
-static COMPILES: AtomicUsize = AtomicUsize::new(0);
+/// The compiler's file loader for the harnesses: each harness where its file is read, and the
+/// file system everywhere else.
+///
+/// A harness is its file with functions added, so it stands for the file wherever the compiler
+/// reads it: as the file to compile, as an import, and as the import of a file that imports the
+/// checked file back. Nothing is written to disk, so there is no copy whose imports would resolve
+/// from elsewhere, and no file to clean up or to clash with another run.
+struct HarnessLoader {
+    /// The harnesses, by the canonical path of their file.
+    harnesses: FxHashMap<PathBuf, String>,
+}
 
-/// Compiles `src` with Solar; returns each contract's creation code.
-fn compile(name: &str, src: &str) -> Result<FxHashMap<String, Vec<u8>>, String> {
-    let dir = std::env::temp_dir().join(format!(
-        "solar-verify-spec-check-{}-{}",
-        std::process::id(),
-        COMPILES.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(name);
-    std::fs::write(&path, src).map_err(|e| e.to_string())?;
-    let opts = solar_cli::CompileOpts {
-        input: vec![path.to_string_lossy().to_string()],
-        emit: vec![solar_cli::config::CompilerOutput::Bin],
-        out_dir: Some(dir.clone()),
+impl FileLoader for HarnessLoader {
+    fn canonicalize_path(&self, path: &Path) -> io::Result<PathBuf> {
+        RealFileLoader.canonicalize_path(path)
+    }
+
+    fn load_stdin(&self) -> io::Result<String> {
+        RealFileLoader.load_stdin()
+    }
+
+    fn load_file(&self, path: &Path) -> io::Result<String> {
+        // Looked up by canonical path: every spelling an import resolves to names the one file.
+        let harness = RealFileLoader.canonicalize_path(path).ok();
+        match harness.and_then(|path| self.harnesses.get(&path)) {
+            Some(harness) => Ok(harness.clone()),
+            None => RealFileLoader.load_file(path),
+        }
+    }
+
+    fn load_binary_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        RealFileLoader.load_binary_file(path)
+    }
+}
+
+static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// Compiles the file at `at` with Solar, reading each of `harnesses` in place of its file (the
+/// first is the harness of `root`, the file at `at`), and returns the creation code of the
+/// contracts named in `deployed`.
+///
+/// The compiler loads `at` as it loads any file, with the remappings, base path and include paths
+/// the file is verified with, and reads a harness where it would read the file (see
+/// [`HarnessLoader`]). So the imports of the checked file, relative ones too, and the imports of
+/// what it imports resolve exactly as they do when the file is verified.
+fn compile(
+    at: &Path,
+    root: &Arc<SourceFile>,
+    harnesses: Vec<Harness>,
+    deployed: Vec<String>,
+    imports: &ImportOpts,
+) -> Result<FxHashMap<String, Vec<u8>>, String> {
+    let keep = std::env::var_os("SOLAR_VERIFY_KEEP_HARNESS").map(|_| {
+        let n = KEPT.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!("solar-verify-spec-check-{}-{n}", std::process::id()))
+    });
+    let mut loader = HarnessLoader { harnesses: FxHashMap::default() };
+    for (i, Harness { file, text }) in harnesses.into_iter().enumerate() {
+        // The checked file stands at `at`, whatever the verifier's session calls it.
+        let path = match &file.name {
+            _ if Arc::ptr_eq(&file, root) => at,
+            FileName::Real(path) => path,
+            name => return Err(format!("`{}` is not a file", name.display())),
+        };
+        let path = RealFileLoader
+            .canonicalize_path(path)
+            .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+        if let Some(dir) = &keep {
+            kept(dir, i, &path, &text);
+        }
+        loader.harnesses.insert(path, text);
+    }
+    let opts = CompileOpts {
+        import_remappings: imports.parsed_remappings()?,
+        base_path: imports.base_path.clone(),
+        include_paths: imports.include_paths.clone(),
         threads: 1.into(),
         // The harness's own warnings (wrappers that could be view) say nothing about the file.
         no_warnings: true,
         ..Default::default()
     };
+    let at = at.to_path_buf();
     // The compiler keeps its session in thread-local state: give it a thread of its own.
-    let ok = std::thread::spawn(move || solar_cli::run_compiler_args(opts).is_ok())
-        .join()
-        .unwrap_or(false);
-    // The compiler's output file, outside any source map.
-    #[allow(clippy::disallowed_methods)]
-    let json = std::fs::read_to_string(dir.join("combined.json"));
-    if std::env::var_os("SOLAR_VERIFY_KEEP_HARNESS").is_some() {
-        eprintln!("spec check harness: {}", path.display());
-    } else {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    if !ok {
-        return Err("see the compiler's errors above".into());
-    }
-    let json: serde_json::Value =
-        serde_json::from_str(&json.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut out = FxHashMap::default();
-    for (k, v) in json.get("contracts").and_then(|c| c.as_object()).into_iter().flatten() {
-        let Some(bin) = v.get("bin").and_then(|b| b.as_str()) else { continue };
-        if let Ok(code) = hex::decode(bin)
-            && !code.is_empty()
-        {
-            out.insert(k.rsplit(':').next().unwrap_or(k).to_string(), code);
+    std::thread::spawn(move || {
+        let sess = Session::new(opts);
+        sess.source_map().set_file_loader(loader);
+        creation_codes(sess, &at, &deployed)
+    })
+    .join()
+    .unwrap_or(None)
+    .ok_or_else(|| {
+        "see the compiler's errors above (they show the harness: the file with the test functions \
+         added)"
+            .into()
+    })
+}
+
+/// Compiles the file at `at` and what it imports, and returns the creation code of the contracts
+/// named in `deployed`. Errors are emitted; `None` means they were.
+fn creation_codes(
+    sess: Session,
+    at: &Path,
+    deployed: &[String],
+) -> Option<FxHashMap<String, Vec<u8>>> {
+    sess.validate().ok()?;
+    let mut compiler = solar_sema::Compiler::new(sess);
+    compiler.enter_mut(|compiler| {
+        let mut pcx = compiler.parse();
+        let file = pcx.resolve_file(at).ok()?;
+        pcx.add_file(file);
+        pcx.parse();
+        compiler.sources_mut().topo_sort();
+        let ControlFlow::Continue(()) = compiler.lower_asts().ok()? else { return None };
+        compiler.drop_asts();
+        let ControlFlow::Continue(()) = compiler.analysis().ok()? else { return None };
+        let gcx = compiler.gcx();
+        // The contracts to deploy, by name. A name stands for one contract in the verifier's
+        // program, so it does here; were two contracts to share it, neither is taken, and its
+        // targets are reported as not tested rather than tested against code picked by chance.
+        let mut ids = FxHashMap::default();
+        for id in gcx.hir.contract_ids() {
+            let contract = gcx.hir.contract(id);
+            let name = contract.name.as_str();
+            if contract.can_be_deployed() && deployed.iter().any(|d| d == name) {
+                ids.entry(name).and_modify(|id| *id = None).or_insert(Some(id));
+            }
         }
+        // Only these need code; the compiler adds the code of the contracts they create.
+        let mut selection = ContractSelection::empty(gcx);
+        for &id in ids.values().flatten() {
+            selection.insert(id);
+        }
+        let none = ContractSelection::empty(gcx);
+        let artifacts =
+            generate_contract_bytecodes(gcx, &selection, &none, &none, None, &none).ok()?;
+        gcx.dcx().has_errors().ok()?;
+        let mut out = FxHashMap::default();
+        for (name, id) in ids {
+            let Some(artifact) = id.and_then(|id| artifacts.get(&id)) else { continue };
+            // Code that calls a public library function waits for the library's address, and
+            // cannot be deployed as it is.
+            if artifact.deployment.is_empty() || !artifact.deployment_link_references.is_empty() {
+                continue;
+            }
+            out.insert(name.to_string(), artifact.deployment.to_vec());
+        }
+        Some(out)
+    })
+}
+
+/// Writes a copy of the `i`th harness, of the file at `path`, to `dir`, to read: the compiler is
+/// given the harness in memory, and its errors show it under the file's path.
+fn kept(dir: &Path, i: usize, path: &Path, harness: &str) {
+    let name = path.file_name().unwrap_or("spec.sol".as_ref());
+    // The checked file under its own name, as files of other directories may share it.
+    let copy =
+        if i == 0 { dir.join(name) } else { dir.join(format!("{i}-{}", name.to_string_lossy())) };
+    match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&copy, harness)) {
+        Ok(()) => eprintln!("spec check harness of {}: {}", path.display(), copy.display()),
+        Err(error) => eprintln!("spec check harness: cannot write {}: {error}", copy.display()),
     }
-    Ok(out)
 }
 
 /// SplitMix64.
@@ -1023,7 +1327,7 @@ fn write_state(
         match &s.key {
             None if s.settable => {
                 let x = draw(&val.ty, i, j + 7, rng);
-                let sig = format!("__sc_set_{}({})", s.name, val.abi);
+                let sig = format!("__sc_set_{}({})", s.accessor, val.abi);
                 chain.call(at, &sig, &[encode(val.word, &x)])?;
             }
             None => {}
@@ -1041,7 +1345,7 @@ fn write_state(
                 keys.extend([BigInt::from(0), draw(&k.ty, i, j, rng)]);
                 keys.sort();
                 keys.dedup();
-                let sig = format!("__sc_set_{}({},{})", s.name, k.abi, val.abi);
+                let sig = format!("__sc_set_{}({},{})", s.accessor, k.abi, val.abi);
                 for key in &keys {
                     let x = if rng.below(4) == 0 {
                         BigInt::from(0)
@@ -1071,13 +1375,13 @@ fn read_state(
         let mut vals = vec![];
         match &s.key {
             None => {
-                let (ok, o) = chain.call(at, &format!("__sc_get_{}()", s.name), &[])?;
+                let (ok, o) = chain.call(at, &format!("__sc_get_{}()", s.accessor), &[])?;
                 if ok && o.len() >= 32 {
                     vals.push((BigInt::from(0), decode(s.val.word, &o[..32])));
                 }
             }
             Some(k) => {
-                let sig = format!("__sc_get_{}({})", s.name, k.abi);
+                let sig = format!("__sc_get_{}({})", s.accessor, k.abi);
                 for key in keys {
                     let (ok, o) = chain.call(at, &sig, &[encode(k.word, key)])?;
                     if ok && o.len() >= 32 {

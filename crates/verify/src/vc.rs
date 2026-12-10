@@ -32,6 +32,81 @@ mod yul;
 
 pub(crate) use sample::{Concrete, Sample};
 
+/// Modified state/storage variables, mapped to the top-level struct fields written (`None` =
+/// whole variable or non-struct).
+pub(super) type FieldModset = BTreeMap<String, Option<BTreeSet<String>>>;
+
+fn merge_field(map: &mut FieldModset, var: String, field: Option<String>) {
+    match field {
+        None => {
+            map.insert(var, None);
+        }
+        Some(f) => match map.entry(var) {
+            std::collections::btree_map::Entry::Occupied(mut e) => {
+                if let Some(set) = e.get_mut() {
+                    set.insert(f);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let mut set = BTreeSet::new();
+                set.insert(f);
+                e.insert(Some(set));
+            }
+        },
+    }
+}
+
+fn merge_modsets(dst: &mut FieldModset, src: FieldModset) {
+    for (k, v) in src {
+        match v {
+            None => merge_field(dst, k, None),
+            Some(fs) => {
+                for f in fs {
+                    merge_field(dst, k.clone(), Some(f));
+                }
+            }
+        }
+    }
+}
+
+fn is_builtin_state(name: &str) -> bool {
+    matches!(name, "__balance" | "__created" | "__code_epoch" | "__time" | "__raw")
+        || crate::prog::CALL_COUNTERS.contains(&name)
+}
+
+#[derive(Clone, Debug)]
+enum ModSeg {
+    Field(String),
+    Index(String),
+}
+
+#[derive(Clone, Debug)]
+struct ModPath {
+    env_key: String,
+    segs: Vec<ModSeg>,
+    leaf_ty: Ty,
+    span: Span,
+}
+
+/// Active `try` statement context while evaluating its external call or `new` expression.
+struct TryCtx {
+    span: Span,
+    sel: String,
+    catch_all: bool,
+    catch_state: Option<(String, Env)>,
+}
+
+/// Previous binding for a local declared in an inner lexical scope, restored on block exit.
+struct SavedLocal<'p, 'a> {
+    name: String,
+    env: Option<Var>,
+    alias: Option<&'a Expr<'a>>,
+    slocal: Option<Ty>,
+    alias_env: Option<Env>,
+    alias_owner: Option<&'p Contract<'a>>,
+    raw_enum: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Var {
     pub ty: Ty,
@@ -122,9 +197,18 @@ pub(crate) struct Vc<'p, 'a> {
     /// succeeds_if proof shows none is reachable. Loop havoc over-approximates the reachable
     /// states, so proving them unreachable is sound.
     pub(crate) revert_sites: Vec<String>,
-    /// The span of the call a try statement makes: a revert there runs a catch clause instead of
-    /// reverting us.
-    try_call: Option<Span>,
+    /// Active `try` statement context while evaluating its external call or creation.
+    try_ctx: Option<TryCtx>,
+    /// Whether the top-level function being verified is a non-payable entry point whose external
+    /// dispatcher enforces `msg.value == 0`.
+    non_payable_entry: bool,
+    /// Stack of lexical scopes recording declarations so inner locals are removed (and any
+    /// shadowed outer bindings restored) on block exit.
+    local_scopes: Vec<Vec<SavedLocal<'p, 'a>>>,
+    /// In a spec, the conditions under which the subexpression being evaluated matters: a
+    /// ternary's arm, the right operand of `&&`, `||` or `==>`. A fact a spec-side call adds
+    /// (its target has code, its interface's ensures) holds only under them.
+    spec_cond: Vec<String>,
     /// While computing what entry points open under the reentrancy lock may write: their external
     /// calls run under the same lock, so they reach only those entry points again.
     lock_modset: std::cell::Cell<bool>,
@@ -163,13 +247,16 @@ pub(crate) struct Vc<'p, 'a> {
     /// The contract being verified: its state stays live (as `@host.<name>`) while library code
     /// runs, so external calls made from libraries havoc it and check its invariants.
     host: &'p Contract<'a>,
-    /// storage-pointer locals (and storage return variables) of the running function
-    slocals: FxHashSet<String>,
+    /// Storage-pointer locals (and storage return variables) of the running function, mapped to
+    /// their declared type.
+    slocals: FxHashMap<String, Ty>,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
+    /// library contract scope in which a returned storage pointer's expression resolves
+    alias_owner: FxHashMap<String, &'p Contract<'a>>,
     /// the location a just-inlined function's storage return points at
-    ret_alias: Option<(&'a Expr<'a>, Env)>,
-    ret_alias_out: Option<(&'a Expr<'a>, Env)>,
+    ret_alias: Option<(&'a Expr<'a>, Env, Option<&'p Contract<'a>>)>,
+    ret_alias_out: Option<(&'a Expr<'a>, Env, Option<&'p Contract<'a>>)>,
     /// Defining contract of each function body being executed (empty inside a modifier), for
     /// `super`.
     cur: Vec<String>,
@@ -219,6 +306,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// `create2` of `type(C).creationCode`), whose constructors run no outside code: each holds
     /// C's code or, where creation failed, none. Forgotten at any call that may run outside code.
     known_code: Vec<(String, String)>,
+    /// SMT-LIB `(declare-datatypes ...)` preamble for structs, replayed into fresh residual
+    /// solvers (`decide_residuals`).
+    dt_decls: String,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -227,49 +317,84 @@ fn is_atom(t: &str) -> bool {
 
 impl<'p, 'a> Vc<'p, 'a> {
     pub(crate) fn new(prog: &'p Program<'a>, c: &'p Contract<'a>, mut smt: Smt, o: &Opts) -> Self {
+        let mut dt_decls = String::new();
         if !prog.structs.is_empty() {
-            let heads: Vec<String> =
-                prog.structs.iter().map(|(n, _)| format!("(|S.{n}| 0)")).collect();
-            let ctors: Vec<String> = prog
-                .structs
-                .iter()
-                .map(|(n, fs)| {
-                    let mut fields: Vec<String> =
-                        fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
-                    // a dynamic array field's length is part of the value too (hidden fields
-                    // after the declared ones), so equal struct values have equal lengths
-                    for f in dyn_fields(fs) {
-                        fields.push(format!("(|{n}.{f}.length| Int)"));
+            // Emit structs in topological order as separate datatype declarations so that
+            // structs containing mappings/arrays of other structs (e.g. ERC-7201 storage
+            // structs) do not trigger Z3's "datatype is not co-variant" check on mutually
+            // recursive blocks.
+            fn collect_struct_deps(t: &Ty, out: &mut Vec<String>) {
+                match t {
+                    Ty::Struct(s) => out.push(s.clone()),
+                    Ty::Map(k, v) => {
+                        collect_struct_deps(k, out);
+                        collect_struct_deps(v, out);
                     }
-                    format!("((|mk.{n}| {}))", fields.join(" "))
-                })
-                .collect();
-            let mut pre = format!(
-                "(declare-datatypes ({}) ({}))
-",
-                heads.join(" "),
-                ctors.join(" ")
-            );
-            // every zero value first: a field's zero may be another struct's (in an array)
-            for (n, _) in &prog.structs {
-                pre.push_str(&format!(
-                    "(declare-const |S.{n}.zero| |S.{n}|)
-"
+                    Ty::Arr(e, _) => collect_struct_deps(e, out),
+                    _ => {}
+                }
+            }
+            let by_name: FxHashMap<&str, usize> =
+                prog.structs.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect();
+            let mut order: Vec<usize> = Vec::with_capacity(prog.structs.len());
+            let mut visited: FxHashSet<usize> = FxHashSet::default();
+            let mut visiting: FxHashSet<usize> = FxHashSet::default();
+            fn topo_visit(
+                idx: usize,
+                structs: &[(String, Vec<(String, Ty)>)],
+                by_name: &FxHashMap<&str, usize>,
+                visited: &mut FxHashSet<usize>,
+                visiting: &mut FxHashSet<usize>,
+                order: &mut Vec<usize>,
+            ) {
+                if visited.contains(&idx) || visiting.contains(&idx) {
+                    return;
+                }
+                visiting.insert(idx);
+                let mut deps = Vec::new();
+                for (_, t) in &structs[idx].1 {
+                    collect_struct_deps(t, &mut deps);
+                }
+                for d in deps {
+                    if let Some(&di) = by_name.get(d.as_str()) {
+                        topo_visit(di, structs, by_name, visited, visiting, order);
+                    }
+                }
+                visiting.remove(&idx);
+                visited.insert(idx);
+                order.push(idx);
+            }
+            for i in 0..prog.structs.len() {
+                topo_visit(i, &prog.structs, &by_name, &mut visited, &mut visiting, &mut order);
+            }
+            let mut pre = String::new();
+            for &i in &order {
+                let (n, fs) = &prog.structs[i];
+                let mut fields: Vec<String> =
+                    fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
+                // a dynamic array field's length is part of the value too (hidden fields
+                // after the declared ones), so equal struct values have equal lengths
+                for f in dyn_fields(fs) {
+                    fields.push(format!("(|{n}.{f}.length| Int)"));
+                }
+                dt_decls.push_str(&format!(
+                    "(declare-datatypes ((|S.{n}| 0)) (((|mk.{n}| {}))))\n",
+                    fields.join(" ")
                 ));
             }
-            for (n, fs) in &prog.structs {
+            pre.push_str(&dt_decls);
+            // every zero value first: a field's zero may be another struct's (in an array)
+            for &i in &order {
+                let (n, _) = &prog.structs[i];
+                pre.push_str(&format!("(declare-const |S.{n}.zero| |S.{n}|)\n"));
+            }
+            for &i in &order {
+                let (n, fs) = &prog.structs[i];
                 for f in dyn_fields(fs) {
-                    pre.push_str(&format!(
-                        "(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))
-"
-                    ));
+                    pre.push_str(&format!("(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))\n"));
                 }
                 for (f, t) in fs {
-                    pre.push_str(&format!(
-                        "(assert (= (|{n}.{f}| |S.{n}.zero|) {}))
-",
-                        t.zero()
-                    ));
+                    pre.push_str(&format!("(assert (= (|{n}.{f}| |S.{n}.zero|) {}))\n", t.zero()));
                 }
             }
             smt.send(&pre);
@@ -299,7 +424,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             call_value: None,
             inv_entry: FxHashSet::default(),
             revert_sites: vec![],
-            try_call: None,
+            try_ctx: None,
+            non_payable_entry: false,
+            local_scopes: vec![],
+            spec_cond: vec![],
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
             mem_written_stack: Default::default(),
@@ -320,8 +448,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             storage_param_out: vec![],
             host: c,
             cur: vec![],
-            slocals: FxHashSet::default(),
+            slocals: FxHashMap::default(),
             alias_env: Default::default(),
+            alias_owner: Default::default(),
             ret_alias: None,
             ret_alias_out: None,
             proved: FxHashMap::default(),
@@ -343,6 +472,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             creation_code: FxHashMap::default(),
             quiet_initcode: FxHashSet::default(),
             known_code: vec![],
+            dt_decls,
         }
     }
 
@@ -421,7 +551,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let mut w = BTreeSet::new();
                         let mut all = false;
                         yul::asm_effects(&a.block, &mut w, &mut all, false, &quiet);
-                        out |= all;
+                        out |= all || w.contains("__staticcalls");
                     }
                     StmtKind::Try(_) => out = true,
                     _ => {}
@@ -478,9 +608,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && (m == "wrap" || m == "unwrap")
+                    && self.prog.resolve_udvt(Some(c), Some(owner.as_str()), un.as_str()).is_some()
+                {
+                    return false;
+                }
                 if let ExprKind::Ident(b) = &base.kind {
                     let b = b.as_str();
-                    if b == "abi" || self.prog.udvts.contains_key(b) {
+                    if b == "abi" || self.prog.resolve_udvt(Some(c), None, b).is_some() {
                         return false;
                     }
                     if b == "super" {
@@ -762,6 +899,50 @@ impl<'p, 'a> Vc<'p, 'a> {
         };
         Var { ty: ty.clone(), t, len }
     }
+    /// Havocs `env_key` in `self.env`. When `fields` lists a strict subset of a struct's fields,
+    /// only those fields are havocked and untouched fields keep their pre-state values.
+    pub(super) fn havoc_var(
+        &mut self,
+        env_key: &str,
+        base_name: &str,
+        fields: Option<&BTreeSet<String>>,
+    ) {
+        let Some(cur) = self.env.get(env_key).cloned() else { return };
+        if let Some(mod_fields) = fields
+            && let Ty::Struct(sn) = &cur.ty
+            && let Some(sfields) = self.prog.struct_fields(sn).cloned()
+            && !sfields.is_empty()
+            && mod_fields.iter().all(|f| sfields.iter().any(|(sf, _)| sf == f))
+            && !sfields.iter().all(|(f, _)| mod_fields.contains(f))
+        {
+            if mod_fields.is_empty() {
+                return;
+            }
+            let mut args = Vec::with_capacity(sfields.len());
+            let mut lens = vec![];
+            for (f, fty) in &sfields {
+                if mod_fields.contains(f) {
+                    let fv = self.fresh_var(&format!("{base_name}.{f}"), fty);
+                    if matches!(fty, Ty::Arr(_, None)) {
+                        lens.push(fv.len.unwrap_or_else(|| self.decl("len", &Ty::Uint(256))));
+                    }
+                    args.push(fv.t);
+                } else {
+                    args.push(format!("(|{sn}.{f}| {})", cur.t));
+                    if matches!(fty, Ty::Arr(_, None)) {
+                        lens.push(format!("(|{sn}.{f}.length| {})", cur.t));
+                    }
+                }
+            }
+            args.extend(lens);
+            let mk = format!("(|mk.{sn}| {})", args.join(" "));
+            let t = self.def(base_name, &cur.ty.sort(), &mk);
+            self.env.insert(env_key.to_string(), Var { ty: cur.ty, t, len: None });
+            return;
+        }
+        let v = self.fresh_var(base_name, &cur.ty);
+        self.env.insert(env_key.to_string(), v);
+    }
     fn zero_var(&self, ty: &Ty) -> Var {
         Var {
             ty: ty.clone(),
@@ -858,13 +1039,45 @@ impl<'p, 'a> Vc<'p, 'a> {
         ));
     }
 
+    /// Exact powers of 10 that fit in `uint256` (`10^0`..`10^77`; `10^77 < 2^256 < 10^78`).
+    fn ensure_pow10(&mut self) {
+        if !self.declared_funs.insert("|pow10|".into()) {
+            return;
+        }
+        let ten = BigInt::from(10u32);
+        let mut t = num(&pow2(256));
+        for k in (0..78u32).rev() {
+            t = format!("(ite (= e {k}) {} {t})", num(&ten.pow(k)));
+        }
+        self.smt.send(&format!("(define-fun |pow10| ((e Int)) Int {t})\n"));
+    }
+
+    /// The type range of a value read from an array, a mapping or a struct. A value held on a
+    /// feasible path is in range, but the term read may be one a write built under a path
+    /// condition (checked arithmetic is in range only where it didn't revert), so the fact holds
+    /// on the reading path only, not as a global axiom.
+    fn read_range(&mut self, r: &str) {
+        if self.guard == "false" {
+            return;
+        }
+        self.smt.send(&format!("(assert (=> {} {r}))\n", self.guard));
+    }
+
     fn assume(&mut self, phi: &str) {
         if phi == "true" || self.guard == "false" {
+            return;
+        }
+        // Inside a quantifier body, `phi` or `spec_cond` may name bound variables that are not in
+        // scope in top-level `self.guard`.
+        if self.spec && !self.bound.is_empty() {
             return;
         }
         // A quantified fact goes behind an activation symbol, asserted one way only: queries
         // switch it on with |qon|, and a grounded query replaces it by its instances.
         let mut phi = phi.to_string();
+        if self.spec && !self.spec_cond.is_empty() {
+            phi = format!("(=> (and true {}) {phi})", self.spec_cond.join(" "));
+        }
         if self.smt.qon
             && self.bound.is_empty()
             && phi.contains("(forall")
@@ -1101,6 +1314,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         // facts in the query as their frame strengthening (`ground::frame_strengthening`): a
         // model then satisfies them, but unsat proves nothing
         let mut strong: Vec<(usize, String)> = vec![];
+        // indices reached from both goal and guard, computed lazily for frame strengthening
+        let mut frame_idx: Option<ground::Indices> = None;
         let mut round = 0;
         while round < 8 {
             let left =
@@ -1272,7 +1487,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             let answers = if residuals.is_empty() || !found.is_empty() || undecided {
                 vec![Residual::Unknown; residuals.len()]
             } else {
-                decide_residuals(&residuals, left.clamp(1000, 10_000))
+                decide_residuals(&self.dt_decls, &residuals, left.clamp(1000, 10_000))
             };
             if debug {
                 eprintln!(
@@ -1325,21 +1540,38 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let again = fresh && !at_values.insert(*k);
                         if to.len() == binders.len() && !again {
                             found.push((*k, path.clone(), to));
-                        } else if again
-                            && !strong.iter().any(|(j, _)| j == k)
-                            && let Some(st) = ground::node_at(&facts[*k].1, path)
+                        } else if again && !strong.iter().any(|(j, _)| j == k) {
+                            let fidx = frame_idx.get_or_insert_with(|| {
+                                let mut m = idx.clone();
+                                if let Some(gs) = ground::parse1(&parts[0]) {
+                                    for (key, vs) in ground::indices(&gs, &self.all_defs, 50_000) {
+                                        let entry = m.entry(key).or_default();
+                                        for t in vs {
+                                            if !t.contains('!') && !entry.contains(&t) {
+                                                entry.push(t);
+                                            }
+                                        }
+                                    }
+                                }
+                                m
+                            });
+                            if let Some(st) = ground::node_at(&facts[*k].1, path)
                                 .and_then(ground::forall_parts)
-                                .and_then(|(b, body)| ground::frame_strengthening(&b, body))
-                        {
-                            // a frame condition over a havocked array: its strengthening
-                            // gives z3 a model that satisfies it at every key
-                            let (q, phi) = &facts[*k];
-                            let w = ground::weaken(&ground::replace_at(phi, path, st), true, idx);
-                            let part = format!("(=> {q} {w})");
-                            if seen.insert(part.clone()) {
-                                parts.push(part.clone());
-                                strong.push((*k, part));
-                                added = true;
+                                .and_then(|(b, body)| ground::frame_strengthening(&b, body, fidx))
+                            {
+                                // a frame condition over a havocked array: its strengthening
+                                // gives z3 a model that satisfies it at every key
+                                let (q, phi) = &facts[*k];
+                                let w =
+                                    ground::weaken(&ground::replace_at(phi, path, st), true, idx);
+                                let part = format!("(=> {q} {w})");
+                                if seen.insert(part.clone()) {
+                                    parts.push(part.clone());
+                                    strong.push((*k, part));
+                                    added = true;
+                                } else {
+                                    whole.push(*k);
+                                }
                             } else {
                                 whole.push(*k);
                             }
@@ -1631,10 +1863,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (f, ty) in &fields {
             let ft = format!("(|{sn}.{f}| {t})");
             if let Some(r) = ty.range(&ft) {
-                self.smt.send(&format!(
-                    "(assert {r})
-"
-                ));
+                self.read_range(&r);
             }
             self.env.insert(
                 f.clone(),
@@ -2279,6 +2508,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
+    /// Evaluate a spec subexpression that matters only where `cond` holds.
+    fn under_spec_cond<T>(&mut self, cond: String, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.spec_cond.push(cond);
+        let r = f(self);
+        self.spec_cond.pop();
+        r
+    }
+
     /// Prove, then keep as a fact (Verus `assert`).
     fn prove(&mut self, phi: &str, kind: &str, span: Span, spec: Option<&Spec<'a>>) {
         self.check(phi, kind, span, spec);
@@ -2324,6 +2561,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         for k in keys {
             let first = live[0].1[&k].clone();
+            // A local declared with different types in sibling scopes (and captured by early
+            // returns) cannot be live after the merge and would produce an ill-sorted `ite`.
+            if !live.iter().all(|(_, e)| e[&k].ty.sort() == first.ty.sort()) {
+                continue;
+            }
             let pick = |f: &dyn Fn(&Var) -> Option<String>| -> Option<String> {
                 let ts: Vec<Option<String>> = live.iter().map(|(_, e)| f(&e[&k])).collect();
                 if ts.iter().all(|t| *t == ts[0]) {
@@ -2425,6 +2667,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases.clear();
         self.slocals.clear();
         self.alias_env.clear();
+        self.alias_owner.clear();
         self.ret_alias = None;
         self.cur.clear();
         let this = self.decl("this", &Ty::Addr);
@@ -2493,7 +2736,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return Err((
                 *sp,
                 format!(
-                    "spec comment `{t}` is attached to no statement: only @custom:assert and @custom:assume may end a block; put a statement after it"
+                    "spec comment `{t}` is attached to no statement: only @custom:assert, @custom:assume and @custom:ghost may end a block; put a statement after it"
                 ),
             ));
         }
@@ -2517,9 +2760,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             let z = self.zero_var(ty);
             self.env.insert(n.clone(), z);
         }
-        for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+        for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
             if p.data_location == Some(ast::DataLocation::Storage) {
-                self.slocals.insert(n.clone());
+                self.slocals.insert(n.clone(), ty.clone());
             }
         }
         let c = self.c;
@@ -2624,7 +2867,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 if let Some(b) = &bf.body {
                     self.frames.push(Frame { rets: vec![], exits: vec![] });
-                    self.exec_block(b)?;
+                    let saved_scopes = std::mem::take(&mut self.local_scopes);
+                    let r = self.in_scope(|vc| vc.exec_block(b));
+                    self.local_scopes = saved_scopes;
+                    r?;
                     let fr = self.frames.pop().unwrap();
                     let mut st = fr.exits;
                     st.push((self.guard.clone(), self.env.clone()));
@@ -2655,7 +2901,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         // Entry effects of the transaction, after the invariants and requires were assumed of the
         // state it starts from: block time moves forward, and the EVM credits msg.value before
-        // running the callee (non-payable entry points revert on value).
+        // running the callee. A non-payable entry point reverts on value, as its callvalue check
+        // does, so a succeeds-if must rule value out.
         if (f.is_entry() || ctor)
             && let (Some(t), Some(now)) =
                 (self.env.get("__time").cloned(), self.env.get("block.timestamp").cloned())
@@ -2673,15 +2920,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             )
         {
             if f.item.header.state_mutability() == ast::StateMutability::Payable {
-                let nb = format!(
-                    "(store {b} {t} (+ (select {b} {t}) {v}))",
-                    b = bal.t,
-                    t = this.t,
-                    v = val.t
-                );
+                let pre = format!("(select {} {})", bal.t, this.t);
+                self.read_range(&Ty::Uint(256).range(&pre).unwrap());
+                let nb = format!("(store {b} {t} (+ {pre} {v}))", b = bal.t, t = this.t, v = val.t);
                 self.bind("__balance", bal.ty.clone(), Self::val(bal.ty, nb));
             } else {
-                self.assume(&format!("(= {} 0)", val.t));
+                let zero = format!("(= {} 0)", val.t);
+                self.reverts_if(&format!("(not {zero})"));
+                self.assume(&zero);
+                self.non_payable_entry = true;
             }
         }
         self.old = Some(self.env.clone());
@@ -2751,8 +2998,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.guard = exit;
         }
         for en in &f.ensures {
+            let saved_guard = self.guard.clone();
             let v = self.eval_spec(en.expr)?;
             self.check(&v.t, "postcondition not satisfied", en.span, Some(en));
+            self.guard = saved_guard;
+        }
+        if !f.modifies.is_empty() {
+            self.check_modifies(f)?;
         }
         if f.is_entry() {
             let kind = if ctor {
@@ -2767,6 +3019,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check_invs(items, kind, f.item.header.span);
             if !ctor && !c.call_stable.is_empty() {
                 for rel in &c.call_stable {
+                    let saved_guard = self.guard.clone();
                     let v = self.eval_spec(rel.expr)?;
                     self.check(
                         &v.t,
@@ -2774,6 +3027,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         f.item.header.span,
                         Some(rel),
                     );
+                    self.guard = saved_guard;
                 }
                 self.check_call_stable_preorder(f.item.header.span)?;
             }
@@ -2808,7 +3062,430 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
+    /// Resolves a `@custom:modifies` storage path expression in `pre_env`.
+    fn resolve_modifies_path(
+        &mut self,
+        e: &'a Expr<'a>,
+        f: &'p Func<'a>,
+        pre_env: &Env,
+        span: Span,
+    ) -> R<ModPath> {
+        enum AstSeg<'a> {
+            Field(String),
+            Index(&'a Expr<'a>),
+        }
+        fn unwind<'a>(e: &'a Expr<'a>, out: &mut Vec<AstSeg<'a>>) -> &'a Expr<'a> {
+            match &e.peel_parens().kind {
+                ExprKind::Member(b, m) => {
+                    out.push(AstSeg::Field(m.as_str().to_string()));
+                    unwind(b, out)
+                }
+                ExprKind::Index(b, IndexKind::Index(Some(idx))) => {
+                    out.push(AstSeg::Index(idx));
+                    unwind(b, out)
+                }
+                _ => e.peel_parens(),
+            }
+        }
+        let mut rev_segs = vec![];
+        let base = unwind(e, &mut rev_segs);
+        rev_segs.reverse();
+
+        // Evaluate an expression in `env` under spec mode.
+        let eval_in = |vc: &mut Self, expr: &'a Expr<'a>, env: &Env| -> R<Val> {
+            let saved_env = std::mem::replace(&mut vc.env, env.clone());
+            let saved_old = vc.old.replace(env.clone());
+            let r = vc.eval_spec(expr);
+            vc.env = saved_env;
+            vc.old = saved_old;
+            r
+        };
+
+        // Resolve the base of the path into an `(env_key, evaluated_prefix_segs)` pair.
+        let mut root_key: Option<String> = None;
+        let mut prefix_segs: Vec<ModSeg> = vec![];
+        let mut cur_base = base;
+        let mut cur_env = pre_env.clone();
+        let mut cur_owner = self.c;
+        let mut depth = 0;
+        while root_key.is_none() {
+            if depth > 8 {
+                return Err((span, "@custom:modifies path resolution exceeded depth limit".into()));
+            }
+            depth += 1;
+            match &cur_base.kind {
+                ExprKind::Ident(id) => {
+                    let n = id.as_str();
+                    let is_state = self
+                        .c
+                        .state
+                        .iter()
+                        .chain(self.host.state.iter())
+                        .any(|s| s.name == n && !s.constant && !s.immutable);
+                    let is_sparam =
+                        f.item.header.parameters.iter().zip(&f.params).any(|(p, (pn, _))| {
+                            p.data_location == Some(ast::DataLocation::Storage) && pn == n
+                        });
+                    if !is_state && !is_sparam {
+                        return Err((
+                            span,
+                            format!(
+                                "`{n}` in @custom:modifies is not a mutable storage variable or storage parameter"
+                            ),
+                        ));
+                    }
+                    if pre_env.contains_key(n) {
+                        root_key = Some(n.to_string());
+                    } else if pre_env.contains_key(&format!("@host.{n}")) {
+                        root_key = Some(format!("@host.{n}"));
+                    } else {
+                        return Err((span, format!("`{n}` in @custom:modifies is not in scope")));
+                    }
+                }
+                ExprKind::Call(callee, args) => {
+                    let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                    let mut resolved = false;
+                    match &callee.peel_parens().kind {
+                        ExprKind::Ident(id) => {
+                            let n = id.as_str();
+                            let lookup = if cur_owner.kind == ast::ContractKind::Library {
+                                cur_owner
+                            } else {
+                                self.host
+                            };
+                            if let Some(g) = lookup
+                                .funcs
+                                .iter()
+                                .find(|g| g.name == n && g.params.len() == argv.len())
+                                && let Some(sb) = g.spec_body
+                            {
+                                let mut next_env = cur_env.clone();
+                                for ((pn, pty), a) in g.params.iter().zip(&argv) {
+                                    let v = eval_in(self, a, &cur_env)?;
+                                    next_env.insert(
+                                        pn.clone(),
+                                        Var { ty: pty.clone(), t: v.t, len: v.len },
+                                    );
+                                }
+                                let mut sub = vec![];
+                                let next_base = unwind(sb, &mut sub);
+                                sub.reverse();
+                                let mut eval_sub = vec![];
+                                for seg in sub {
+                                    match seg {
+                                        AstSeg::Field(fnm) => eval_sub.push(ModSeg::Field(fnm)),
+                                        AstSeg::Index(ix) => {
+                                            let iv = eval_in(self, ix, &next_env)?;
+                                            eval_sub.push(ModSeg::Index(iv.t));
+                                        }
+                                    }
+                                }
+                                eval_sub.extend(prefix_segs);
+                                prefix_segs = eval_sub;
+                                cur_base = next_base;
+                                cur_env = next_env;
+                                cur_owner = lookup;
+                                resolved = true;
+                            }
+                        }
+                        ExprKind::Member(mb, m) => {
+                            if let ExprKind::Ident(lib_id) = &mb.peel_parens().kind
+                                && let Some(lib) = self
+                                    .prog
+                                    .contract(lib_id.as_str())
+                                    .filter(|c| c.kind == ast::ContractKind::Library)
+                                && let Some(g) = lib
+                                    .funcs
+                                    .iter()
+                                    .find(|g| g.name == m.as_str() && g.params.len() == argv.len())
+                            {
+                                if let Some(sb) = g.spec_body {
+                                    let mut next_env = cur_env.clone();
+                                    for ((pn, pty), a) in g.params.iter().zip(&argv) {
+                                        let v = eval_in(self, a, &cur_env)?;
+                                        next_env.insert(
+                                            pn.clone(),
+                                            Var { ty: pty.clone(), t: v.t, len: v.len },
+                                        );
+                                    }
+                                    let mut sub = vec![];
+                                    let next_base = unwind(sb, &mut sub);
+                                    sub.reverse();
+                                    let mut eval_sub = vec![];
+                                    for seg in sub {
+                                        match seg {
+                                            AstSeg::Field(fnm) => eval_sub.push(ModSeg::Field(fnm)),
+                                            AstSeg::Index(ix) => {
+                                                let iv = eval_in(self, ix, &next_env)?;
+                                                eval_sub.push(ModSeg::Index(iv.t));
+                                            }
+                                        }
+                                    }
+                                    eval_sub.extend(prefix_segs);
+                                    prefix_segs = eval_sub;
+                                    cur_base = next_base;
+                                    cur_env = next_env;
+                                    cur_owner = lib;
+                                    resolved = true;
+                                } else if let Some((pidx, _)) =
+                                    crate::prog::extract_lib_slot_accessor(g)
+                                    && let Some(arg) = argv.get(pidx)
+                                    && let Some(val) = crate::prog::eval_const_slot(
+                                        arg,
+                                        cur_owner,
+                                        &self.prog.contracts,
+                                        0,
+                                    )
+                                    && let Some((sv_name, _, _)) = self.host.slot_vars.get(&val)
+                                {
+                                    let key = if pre_env.contains_key(sv_name) {
+                                        sv_name.clone()
+                                    } else {
+                                        format!("@host.{sv_name}")
+                                    };
+                                    root_key = Some(key);
+                                    resolved = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !resolved {
+                        return Err((
+                            span,
+                            "unsupported call in @custom:modifies path (must be a storage variable, storage parameter, or ERC-7201 storage getter)".into(),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err((
+                        span,
+                        "@custom:modifies target must be a mutable storage path".into(),
+                    ));
+                }
+            }
+        }
+        let env_key = root_key.unwrap();
+        let mut segs = prefix_segs;
+        for seg in rev_segs {
+            match seg {
+                AstSeg::Field(fnm) => segs.push(ModSeg::Field(fnm)),
+                AstSeg::Index(ix) => {
+                    let iv = eval_in(self, ix, pre_env)?;
+                    segs.push(ModSeg::Index(iv.t));
+                }
+            }
+        }
+        let Some(root_var) = pre_env.get(&env_key) else {
+            return Err((span, format!("storage root `{env_key}` not found in pre-state")));
+        };
+        let mut ty = root_var.ty.clone();
+        for seg in &segs {
+            match seg {
+                ModSeg::Field(fnm) => {
+                    let Ty::Struct(sn) = &ty else {
+                        return Err((
+                            span,
+                            format!("field `.{fnm}` in @custom:modifies on non-struct type"),
+                        ));
+                    };
+                    let Some(fty) = self
+                        .prog
+                        .struct_fields(sn)
+                        .and_then(|fs| fs.iter().find(|(n, _)| n == fnm).map(|(_, t)| t.clone()))
+                    else {
+                        return Err((
+                            span,
+                            format!("struct `{sn}` has no field `{fnm}` in @custom:modifies"),
+                        ));
+                    };
+                    ty = fty;
+                }
+                ModSeg::Index(_) => match &ty {
+                    Ty::Map(_, v) | Ty::Arr(v, _) => ty = (**v).clone(),
+                    _ => {
+                        return Err((
+                            span,
+                            "index in @custom:modifies on non-mapping/array type".into(),
+                        ));
+                    }
+                },
+            }
+        }
+        Ok(ModPath { env_key, segs, leaf_ty: ty, span })
+    }
+
+    fn read_mod_path(&self, root: &Var, segs: &[ModSeg]) -> Var {
+        let mut cur = root.clone();
+        for seg in segs {
+            match seg {
+                ModSeg::Field(fnm) => {
+                    let Ty::Struct(sn) = &cur.ty else { unreachable!() };
+                    let fty = self
+                        .prog
+                        .struct_fields(sn)
+                        .unwrap()
+                        .iter()
+                        .find(|(n, _)| n == fnm)
+                        .unwrap()
+                        .1
+                        .clone();
+                    let len = if matches!(fty, Ty::Arr(_, None)) {
+                        Some(format!("(|{sn}.{fnm}.length| {})", cur.t))
+                    } else {
+                        None
+                    };
+                    cur = Var { ty: fty, t: format!("(|{sn}.{fnm}| {})", cur.t), len };
+                }
+                ModSeg::Index(k) => {
+                    let vty = match &cur.ty {
+                        Ty::Map(_, v) | Ty::Arr(v, _) => (**v).clone(),
+                        _ => unreachable!(),
+                    };
+                    cur = Var { ty: vty, t: format!("(select {} {k})", cur.t), len: None };
+                }
+            }
+        }
+        cur
+    }
+
+    fn write_mod_path(&mut self, cur: &Var, segs: &[ModSeg], new_val: &Var) -> Var {
+        let Some((first, rest)) = segs.split_first() else {
+            return new_val.clone();
+        };
+        match first {
+            ModSeg::Index(k) => {
+                let vty = match &cur.ty {
+                    Ty::Map(_, v) | Ty::Arr(v, _) => (**v).clone(),
+                    _ => unreachable!(),
+                };
+                let sub_cur = Var { ty: vty, t: format!("(select {} {k})", cur.t), len: None };
+                let sub_new = self.write_mod_path(&sub_cur, rest, new_val);
+                Var {
+                    ty: cur.ty.clone(),
+                    t: format!("(store {} {k} {})", cur.t, sub_new.t),
+                    len: cur.len.clone(),
+                }
+            }
+            ModSeg::Field(fnm) => {
+                let Ty::Struct(sn) = &cur.ty else { unreachable!() };
+                let sfields = self.prog.struct_fields(sn).unwrap().clone();
+                let fty = sfields.iter().find(|(n, _)| n == fnm).unwrap().1.clone();
+                let sub_len = if matches!(fty, Ty::Arr(_, None)) {
+                    Some(format!("(|{sn}.{fnm}.length| {})", cur.t))
+                } else {
+                    None
+                };
+                let sub_cur = Var { ty: fty, t: format!("(|{sn}.{fnm}| {})", cur.t), len: sub_len };
+                let sub_new = self.write_mod_path(&sub_cur, rest, new_val);
+                let mut args: Vec<String> = sfields
+                    .iter()
+                    .map(|(f, _)| {
+                        if f == fnm { sub_new.t.clone() } else { format!("(|{sn}.{f}| {})", cur.t) }
+                    })
+                    .collect();
+                for f in dyn_fields(&sfields) {
+                    let len = if f == *fnm {
+                        sub_new.len.clone().unwrap_or_else(|| self.decl("len", &Ty::Uint(256)))
+                    } else {
+                        format!("(|{sn}.{f}.length| {})", cur.t)
+                    };
+                    args.push(len);
+                }
+                Var { ty: cur.ty.clone(), t: format!("(|mk.{sn}| {})", args.join(" ")), len: None }
+            }
+        }
+    }
+
+    /// Proves that `f`'s body only writes locations listed in its `@custom:modifies` clauses.
+    fn check_modifies(&mut self, f: &'p Func<'a>) -> R<()> {
+        let Some(pre_env) = self.old.clone() else { return Ok(()) };
+        let mut paths = vec![];
+        for sp in &f.modifies {
+            paths.push(self.resolve_modifies_path(sp.expr, f, &pre_env, sp.span)?);
+        }
+        let default_span = f.modifies[0].span;
+        // Every mutable user state variable (and storage parameter of `f`) is governed by modifies.
+        let mut roots: Vec<String> = self
+            .c
+            .state
+            .iter()
+            .filter(|s| !s.constant && !s.immutable && !is_builtin_state(&s.name))
+            .map(|s| s.name.clone())
+            .collect();
+        for (i, p) in f.item.header.parameters.iter().enumerate() {
+            if p.data_location == Some(ast::DataLocation::Storage) {
+                let n = f.params[i].0.clone();
+                if !roots.contains(&n) {
+                    roots.push(n);
+                }
+            }
+        }
+        for r in roots {
+            let (Some(pre), Some(post)) = (pre_env.get(&r), self.env.get(&r).cloned()) else {
+                continue;
+            };
+            if post.t == pre.t && post.len == pre.len {
+                continue;
+            }
+            let rpaths: Vec<&ModPath> = paths.iter().filter(|p| p.env_key == r).collect();
+            if rpaths.iter().any(|p| p.segs.is_empty()) {
+                continue;
+            }
+            let mut expected = pre.clone();
+            for p in &rpaths {
+                let leaf_post = self.read_mod_path(&post, &p.segs);
+                expected = self.write_mod_path(&expected, &p.segs, &leaf_post);
+            }
+            let span = rpaths.first().map_or(default_span, |p| p.span);
+            if post.t != expected.t {
+                self.check(
+                    &format!("(= {} {})", post.t, expected.t),
+                    "function modifies storage outside its @custom:modifies clause",
+                    span,
+                    None,
+                );
+            }
+            if let (Some(pl), Some(el)) = (&post.len, &expected.len)
+                && pl != el
+            {
+                self.check(
+                    &format!("(= {pl} {el})"),
+                    "function modifies array length outside its @custom:modifies clause",
+                    span,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Havocs only the storage locations listed in `f`'s `@custom:modifies` clauses using fresh
+    /// leaf values and quantifier-free `store`/struct updates.
+    fn apply_modifies(&mut self, f: &'p Func<'a>) -> R<()> {
+        let pre_env = self.old.clone().unwrap();
+        let mut paths = vec![];
+        for sp in &f.modifies {
+            paths.push(self.resolve_modifies_path(sp.expr, f, &pre_env, sp.span)?);
+        }
+        for p in paths {
+            let Some(cur) = self.env.get(&p.env_key).cloned() else { continue };
+            let fresh = self.fresh_var("mod", &p.leaf_ty);
+            let updated = self.write_mod_path(&cur, &p.segs, &fresh);
+            let t = self.def(&p.env_key, &updated.ty.sort(), &updated.t);
+            self.env.insert(p.env_key, Var { ty: updated.ty, t, len: updated.len });
+        }
+        Ok(())
+    }
+
     fn exec_fn_body(&mut self, f: &'p Func<'a>, mi: usize) -> R<()> {
+        let saved_scopes = std::mem::take(&mut self.local_scopes);
+        let r = self.exec_fn_body_inner(f, mi);
+        self.local_scopes = saved_scopes;
+        r
+    }
+
+    fn exec_fn_body_inner(&mut self, f: &'p Func<'a>, mi: usize) -> R<()> {
         if mi == 0 {
             self.mem_alias_check(f)?;
         }
@@ -2861,32 +3538,116 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
-    /// `super.name(args)` from a function defined in the contract on top of `cur`: the nearest
-    /// definition before it in the linearization.
-    fn super_target(&self, name: &str, args: &[Val]) -> Option<&'p Func<'a>> {
+    /// The function `super.name(args)` at `at` runs: in a body, relative to the contract whose
+    /// body runs; in a function's own spec (its requires, ensures, succeeds_if or checks, at its
+    /// verification or at a call that uses them), relative to the contract declaring it.
+    fn super_target(&self, name: &str, args: &[Val], at: Span) -> Option<&'p Func<'a>> {
         let c = self.c;
-        let from = self.cur.last()?;
+        let owner = self.spec.then(|| {
+            c.funcs.iter().chain(c.overridden.iter()).find(|f| {
+                f.requires
+                    .iter()
+                    .chain(&f.ensures)
+                    .chain(&f.succeeds)
+                    .chain(&f.checks)
+                    .any(|s| s.span.contains(at) || s.expr.span.contains(at))
+            })
+        });
+        let from = match owner.flatten() {
+            Some(f) => &f.contract,
+            None => self.cur.last()?,
+        };
         let pos = |n: &str| c.lin.iter().position(|x| x == n);
         let here = pos(from)?;
-        let best = c
-            .funcs
-            .iter()
-            .chain(c.overridden.iter())
-            .filter(|f| f.name == name && f.params.len() == args.len())
-            .filter_map(|f| pos(&f.contract).filter(|p| *p < here))
-            .max()?;
-        let cands: Vec<&'p Func<'a>> = c
-            .funcs
-            .iter()
-            .chain(c.overridden.iter())
-            .filter(|f| {
-                f.name == name && f.params.len() == args.len() && pos(&f.contract) == Some(best)
-            })
-            .collect();
+        // as solc does, the nearest base that implements the function: an interface's or abstract
+        // contract's bare declaration in between is skipped
+        let defs = || {
+            c.funcs
+                .iter()
+                .chain(c.overridden.iter())
+                .filter(|f| f.name == name && f.params.len() == args.len() && f.item.body.is_some())
+        };
+        let best = defs().filter_map(|f| pos(&f.contract).filter(|p| *p < here)).max()?;
+        let cands: Vec<&'p Func<'a>> = defs().filter(|f| pos(&f.contract) == Some(best)).collect();
         pick_in(cands, args)
     }
 
     // ---------------------------------------------------------------- statements
+    fn record_local_decl(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        let Some(scope) = self.local_scopes.last_mut() else {
+            return;
+        };
+        if scope.iter().any(|s| s.name == name) {
+            return;
+        }
+        scope.push(SavedLocal {
+            name: name.to_string(),
+            env: self.env.get(name).cloned(),
+            alias: self.aliases.get(name).copied(),
+            slocal: self.slocals.get(name).cloned(),
+            alias_env: self.alias_env.get(name).cloned(),
+            alias_owner: self.alias_owner.get(name).copied(),
+            raw_enum: self.raw_enums.contains(name),
+        });
+    }
+
+    fn in_scope(&mut self, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        self.local_scopes.push(vec![]);
+        let res = f(self);
+        let saved = self.local_scopes.pop().unwrap_or_default();
+        for s in saved.into_iter().rev() {
+            match s.env {
+                Some(x) => {
+                    self.env.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.env.remove(&s.name);
+                }
+            }
+            match s.alias {
+                Some(x) => {
+                    self.aliases.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.aliases.remove(&s.name);
+                }
+            }
+            match s.slocal {
+                Some(x) => {
+                    self.slocals.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.slocals.remove(&s.name);
+                }
+            }
+            match s.alias_env {
+                Some(x) => {
+                    self.alias_env.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.alias_env.remove(&s.name);
+                }
+            }
+            match s.alias_owner {
+                Some(x) => {
+                    self.alias_owner.insert(s.name.clone(), x);
+                }
+                None => {
+                    self.alias_owner.remove(&s.name);
+                }
+            }
+            if s.raw_enum {
+                self.raw_enums.insert(s.name);
+            } else {
+                self.raw_enums.remove(&s.name);
+            }
+        }
+        res
+    }
+
     fn exec_block(&mut self, b: &'a ast::Block<'a>) -> R<()> {
         for s in b.stmts.iter() {
             if self.guard == "false" {
@@ -2898,11 +3659,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             && let Some(specs) = self.prog.block_tail.get(&b.span)
         {
             for (tag, sp) in specs {
-                let v = self.eval_spec(sp.expr)?;
-                if tag == "assert" {
-                    self.prove(&v.t, "assertion failed", sp.span, Some(sp));
-                } else {
-                    self.assume(&v.t);
+                match tag.as_str() {
+                    "assert" => {
+                        let saved_guard = self.guard.clone();
+                        let v = self.eval_spec(sp.expr)?;
+                        self.check(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.guard = saved_guard;
+                        self.assume(&v.t);
+                    }
+                    "ghost" => {
+                        self.eval_spec(sp.expr)?;
+                    }
+                    _ => {
+                        let v = self.eval_spec(sp.expr)?;
+                        self.assume(&v.t);
+                    }
                 }
             }
         }
@@ -2923,8 +3694,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             for (tag, sp) in specs {
                 match tag.as_str() {
                     "assert" => {
+                        let saved_guard = self.guard.clone();
                         let v = self.eval_spec(sp.expr)?;
-                        self.prove(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.check(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.guard = saved_guard;
+                        self.assume(&v.t);
                     }
                     "assume" => {
                         let v = self.eval_spec(sp.expr)?;
@@ -2960,21 +3734,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // A storage pointer: reads and writes go to the aliased location, whose index
                 // values are fixed where the pointer is bound.
                 let cap;
+                let owner;
                 let init = match &init.peel_parens().kind {
                     ExprKind::Ident(i) => {
                         cap = self.alias_env.get(i.as_str()).cloned();
+                        owner = self.alias_owner.get(i.as_str()).copied();
                         self.aliases.get(i.as_str()).copied().unwrap_or(init)
                     }
                     _ => {
                         cap = self.index_capture(init)?;
+                        owner = None;
                         init
                     }
                 };
+                let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
+                self.slocals.insert(name.clone(), ty);
                 match cap {
                     Some(c) => self.alias_env.insert(name.clone(), c),
                     None => self.alias_env.remove(&name),
+                };
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
                 };
                 self.aliases.insert(name, init);
             }
@@ -2989,7 +3772,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
                 self.ret_alias = None;
                 self.eval_multi(v.initializer.as_deref().unwrap())?;
-                let Some((t, env)) = self.ret_alias.take() else {
+                let Some((t, env, owner)) = self.ret_alias.take() else {
                     return Err((
                         s.span,
                         format!(
@@ -2997,9 +3780,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 };
+                let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
+                self.slocals.insert(name.clone(), ty);
                 self.alias_env.insert(name.clone(), env);
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
+                };
                 self.aliases.insert(name, t);
             }
             StmtKind::DeclSingle(v) if v.data_location == Some(ast::DataLocation::Storage) => {
@@ -3012,8 +3801,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 }
+                let ty = self.ty_of_decl(&v.ty);
+                self.record_local_decl(&name);
                 self.env.remove(&name);
-                self.slocals.insert(name);
+                self.slocals.insert(name, ty);
             }
             StmtKind::DeclMulti(vars, _)
                 if vars.iter().any(|v| {
@@ -3031,6 +3822,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     None => self.zero_var(&ty),
                 };
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+                self.record_local_decl(&name);
                 self.bind(&name, ty, val);
             }
             StmtKind::DeclMulti(vars, e) => {
@@ -3039,6 +3831,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if let Some(v) = v.as_ref().unspan() {
                         let ty = self.ty_of_decl(&v.ty);
                         let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+                        self.record_local_decl(&name);
                         self.bind(&name, ty, val);
                     }
                 }
@@ -3046,12 +3839,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             StmtKind::Expr(e) => {
                 self.eval_multi(e)?;
             }
-            StmtKind::Block(b) => self.exec_block(b)?,
+            StmtKind::Block(b) => self.in_scope(|vc| vc.exec_block(b))?,
             StmtKind::UncheckedBlock(b) => {
                 let u = self.unchecked;
                 self.unchecked = true;
-                self.exec_block(b)?;
+                let r = self.in_scope(|vc| vc.exec_block(b));
                 self.unchecked = u;
+                r?;
             }
             StmtKind::If(c, a, b) => {
                 let cv = self.eval(c)?;
@@ -3083,18 +3877,64 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             StmtKind::While(c, body) => self.exec_loop(s, Some(c), None, body)?,
             StmtKind::For { init, cond, next, body } => {
-                if let Some(i) = init {
-                    self.exec_stmt(i)?;
-                }
-                self.exec_loop(s, cond.as_deref(), next.as_deref(), body)?;
+                self.in_scope(|vc| {
+                    if let Some(i) = init {
+                        vc.exec_stmt(i)?;
+                    }
+                    vc.exec_loop(s, cond.as_deref(), next.as_deref(), body)
+                })?;
             }
             StmtKind::Return(e) => {
                 let rets = self.frames.last().map(|f| f.rets.clone()).unwrap_or_default();
                 if let Some(e) = e {
-                    let vals = self.eval_multi(e)?;
-                    for ((n, ty), v) in rets.iter().zip(vals) {
-                        let v = Self::coerce(ty, v);
-                        self.env.insert(n.clone(), Var { ty: ty.clone(), t: v.t, len: v.len });
+                    if let [(n, _)] = &rets[..]
+                        && self.slocals.contains_key(n)
+                    {
+                        let r = e.peel_parens();
+                        let (target, cap, owner) = match &r.kind {
+                            ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => (
+                                self.aliases[j.as_str()],
+                                self.alias_env.get(j.as_str()).cloned(),
+                                self.alias_owner.get(j.as_str()).copied(),
+                            ),
+                            ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
+                                (r, self.index_capture(r)?, None)
+                            }
+                            ExprKind::Call(..) => {
+                                self.ret_alias = None;
+                                self.eval_multi(r)?;
+                                let Some((t, env, owner)) = self.ret_alias.take() else {
+                                    return Err((
+                                        s.span,
+                                        format!(
+                                            "storage return `{n}` from a call whose result we cannot follow"
+                                        ),
+                                    ));
+                                };
+                                (t, Some(env), owner)
+                            }
+                            _ => {
+                                return Err((
+                                    s.span,
+                                    format!("storage return `{n}` from an unsupported expression"),
+                                ));
+                            }
+                        };
+                        self.aliases.insert(n.clone(), target);
+                        match cap {
+                            Some(c) => self.alias_env.insert(n.clone(), c),
+                            None => self.alias_env.remove(n),
+                        };
+                        match owner {
+                            Some(o) => self.alias_owner.insert(n.clone(), o),
+                            None => self.alias_owner.remove(n),
+                        };
+                    } else {
+                        let vals = self.eval_multi(e)?;
+                        for ((n, ty), v) in rets.iter().zip(vals) {
+                            let v = Self::coerce(ty, v);
+                            self.env.insert(n.clone(), Var { ty: ty.clone(), t: v.t, len: v.len });
+                        }
                     }
                 }
                 let st = (self.guard.clone(), self.env.clone());
@@ -3147,43 +3987,62 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             StmtKind::Assembly(a) => self.exec_asm(a, s.span)?,
             StmtKind::Try(t) => {
-                // The callee either returns (the first clause runs with its results) or reverts,
-                // undoing everything it did, and one of the catch clauses runs. Which one is
-                // chosen nondeterministically; a failure no clause catches reverts us too.
+                // Arguments, target and call options evaluate before the call (outside the try:
+                // any revert or side effect there happens before branching). For a high-level call,
+                // solc also checks code existence outside the try, and the CALL itself runs (and
+                // increments call counters) before failing into catch. On a callee revert, storage
+                // and ETH balance changes roll back, so catch resumes from `ctx.catch_state` (the
+                // post-pre-call state with updated call counters, before value debit and havoc).
                 let sel = self.decl("try_path", &Ty::Uint(8));
+                let catch_all = t.clauses.iter().skip(1).any(|c| c.name.is_none());
                 let (g0, env0) = (self.guard.clone(), self.env.clone());
                 let mut states = vec![];
-                self.assume(&format!("(= {sel} 0)"));
-                let saved_try = self.try_call.replace(t.expr.span);
+                let saved_try = self.try_ctx.replace(TryCtx {
+                    span: t.expr.peel_parens().span,
+                    sel: sel.clone(),
+                    catch_all,
+                    catch_state: None,
+                });
                 let vals = self.eval_multi(t.expr);
-                self.try_call = saved_try;
+                let ctx = self.try_ctx.take().unwrap();
+                self.try_ctx = saved_try;
                 let vals = vals?;
-                if let Some(c) = t.clauses.first() {
-                    for (p, val) in c.args.iter().zip(vals) {
-                        if let Some(n) = p.name {
-                            let ty = self.ty_of_decl(&p.ty);
-                            self.bind(n.as_str(), ty, val);
-                        }
-                    }
-                    self.exec_block(&c.block)?;
+                if ctx.catch_state.is_none() {
+                    self.assume(&format!("(= {sel} 0)"));
                 }
+                if let Some(c) = t.clauses.first() {
+                    self.in_scope(|vc| {
+                        for (p, val) in c.args.iter().zip(vals) {
+                            if let Some(n) = p.name {
+                                let ty = vc.ty_of_decl(&p.ty);
+                                vc.record_local_decl(n.as_str());
+                                vc.bind(n.as_str(), ty, val);
+                            }
+                        }
+                        vc.exec_block(&c.block)
+                    })?;
+                }
+                let (gc, envc) = ctx.catch_state.unwrap_or((g0, env0));
                 states.push((
-                    std::mem::replace(&mut self.guard, g0.clone()),
-                    std::mem::replace(&mut self.env, env0.clone()),
+                    std::mem::replace(&mut self.guard, gc.clone()),
+                    std::mem::replace(&mut self.env, envc.clone()),
                 ));
                 for (i, c) in t.clauses.iter().enumerate().skip(1) {
                     self.assume(&format!("(= {sel} {i})"));
-                    for p in c.args.iter() {
-                        if let Some(n) = p.name {
-                            let ty = self.ty_of_decl(&p.ty);
-                            let v = self.fresh_var(n.as_str(), &ty);
-                            self.bind(n.as_str(), ty, v);
+                    self.in_scope(|vc| {
+                        for p in c.args.iter() {
+                            if let Some(n) = p.name {
+                                let ty = vc.ty_of_decl(&p.ty);
+                                let v = vc.fresh_var(n.as_str(), &ty);
+                                vc.record_local_decl(n.as_str());
+                                vc.bind(n.as_str(), ty, v);
+                            }
                         }
-                    }
-                    self.exec_block(&c.block)?;
+                        vc.exec_block(&c.block)
+                    })?;
                     states.push((
-                        std::mem::replace(&mut self.guard, g0.clone()),
-                        std::mem::replace(&mut self.env, env0.clone()),
+                        std::mem::replace(&mut self.guard, gc.clone()),
+                        std::mem::replace(&mut self.env, envc.clone()),
                     ));
                 }
                 let (g, e) = self.merge(states);
@@ -3230,14 +4089,20 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn ty_of_decl(&self, t: &'a ast::Type<'a>) -> Ty {
-        ty_of(self.prog, t)
+        ty_of(self.prog, Some(self.c), t)
     }
 
-    fn loop_targets(&self, body: &'a Stmt<'a>, next: Option<&'a Expr<'a>>) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
+    pub(super) fn loop_target_paths(
+        &self,
+        body: &'a Stmt<'a>,
+        next: Option<&'a Expr<'a>>,
+    ) -> FieldModset {
+        let mut out = FieldModset::new();
         let mut all_state = false;
-        let visit = |e: &'a Expr<'a>, out: &mut BTreeSet<String>, all: &mut bool| {
-            walk::sub_exprs(e, &mut |x| self.effects(x, out, all, &mut FxHashSet::default()));
+        let visit = |e: &'a Expr<'a>, out: &mut FieldModset, all: &mut bool| {
+            walk::sub_exprs(e, &mut |x| {
+                self.effects(x, self.c, out, all, &mut FxHashSet::default())
+            });
         };
         if let Some(n) = next {
             visit(n, &mut out, &mut all_state);
@@ -3245,15 +4110,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         walk::all_stmts(body, &mut |s| {
             walk::stmt_exprs(s, &mut |e| visit(e, &mut out, &mut all_state));
             if let StmtKind::Assembly(a) = &s.kind {
+                let mut asm_out = BTreeSet::new();
                 yul::asm_effects(
                     &a.block,
-                    &mut out,
+                    &mut asm_out,
                     &mut all_state,
                     self.lock_modset.get(),
                     &FxHashSet::default(),
                 );
-                if out.contains("__raw") {
-                    out.extend(self.slot_taken.iter().cloned());
+                if asm_out.contains("__raw") {
+                    asm_out.extend(self.slot_taken.iter().cloned());
+                }
+                for n in asm_out {
+                    merge_field(&mut out, n, None);
                 }
             }
             if let Some(specs) = self.prog.stmt_specs.get(&s.span) {
@@ -3263,21 +4132,31 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
             }
+            if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind
+                && let Some(specs) = self.prog.block_tail.get(&bl.span)
+            {
+                for (tag, sp) in specs {
+                    if tag == "ghost" {
+                        visit(sp.expr, &mut out, &mut all_state);
+                    }
+                }
+            }
         });
-        let mut al = Self::alias_roots(&[body], &[]);
+        let mut al = self.alias_paths(&[body], &[], self.c);
         for (k, v) in &self.aliases {
-            al.entry(k.clone()).or_insert_with(|| walk::root(v));
+            al.entry(k.clone())
+                .or_insert_with(|| self.lval_storage_paths(v, self.c, &mut FxHashSet::default()));
         }
-        let mut out = Self::expand(out, &al);
-        if out.remove("*") {
+        let mut out = Self::expand_paths(out, &al);
+        if out.remove("*").is_some() {
             all_state = true;
         }
         if all_state {
             for sv in self.c.state.iter().filter(|s| !s.constant && !s.immutable) {
-                out.insert(sv.name.clone());
+                merge_field(&mut out, sv.name.clone(), None);
             }
         }
-        out.into_iter().filter(|n| self.env.contains_key(n)).collect()
+        out.into_iter().filter(|(n, _)| self.env.contains_key(n)).collect()
     }
 
     /// Syntactic write effects of one expression node (names may be locals, params or storage
@@ -3285,19 +4164,32 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn effects(
         &self,
         e: &'a Expr<'a>,
-        out: &mut BTreeSet<String>,
+        owner: &'p Contract<'a>,
+        out: &mut FieldModset,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
     ) {
         match &e.kind {
-            ExprKind::Assign(l, ..) => out.extend(walk::root(l)),
-            ExprKind::Unary(op, x) if op.kind.has_side_effects() => out.extend(walk::root(x)),
-            ExprKind::Delete(x) => out.extend(walk::root(x)),
+            ExprKind::Assign(l, ..) => {
+                for (r, f) in self.lval_storage_paths(l, owner, &mut FxHashSet::default()) {
+                    merge_field(out, r, f);
+                }
+            }
+            ExprKind::Unary(op, x) if op.kind.has_side_effects() => {
+                for (r, f) in self.lval_storage_paths(x, owner, &mut FxHashSet::default()) {
+                    merge_field(out, r, f);
+                }
+            }
+            ExprKind::Delete(x) => {
+                for (r, f) in self.lval_storage_paths(x, owner, &mut FxHashSet::default()) {
+                    merge_field(out, r, f);
+                }
+            }
             ExprKind::Call(callee, args) => {
                 let callee = match &callee.kind {
                     ExprKind::CallOptions(c, opts) => {
                         if opts.iter().any(|o| o.name.name == sym::value) {
-                            out.insert("__balance".into());
+                            merge_field(out, "__balance".into(), None);
                         }
                         c
                     }
@@ -3306,7 +4198,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
                 match &callee.kind {
                     ExprKind::New(t) => {
-                        out.insert("__created".into());
+                        merge_field(out, "__created".into(), None);
                         // contract creation runs outside code
                         if matches!(t.kind, ast::TypeKind::Custom(_)) && !self.lock_modset.get() {
                             *all = true;
@@ -3315,8 +4207,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Ident(id) => {
                         let n = id.as_str();
                         let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
-                        let named: Vec<&'p Func<'a>> = self
-                            .c
+                        let named: Vec<&'p Func<'a>> = owner
                             .funcs
                             .iter()
                             .chain(free)
@@ -3324,36 +4215,52 @@ impl<'p, 'a> Vc<'p, 'a> {
                             .collect();
                         if named.is_empty() && !self.names_no_pointer(n) {
                             // a function pointer: any function it may hold
-                            self.ptr_call_effects(&argv, out, all, seen);
+                            self.ptr_call_effects(&argv, owner, out, all, seen);
                         }
                         for f in named {
-                            self.call_effects(f, &argv, out, all, seen);
+                            self.call_effects(f, &argv, owner, out, all, seen);
                         }
                     }
                     ExprKind::Member(base, m) => {
                         let m = m.as_str();
                         if m == "push" || m == "pop" {
-                            out.extend(walk::root(base));
+                            for (r, f) in
+                                self.lval_storage_paths(base, owner, &mut FxHashSet::default())
+                            {
+                                merge_field(out, r, f);
+                            }
                             return;
                         }
                         if m == "transfer" || m == "send" {
-                            out.insert("__balance".into());
+                            merge_field(out, "__balance".into(), None);
+                        }
+                        if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                            && let ExprKind::Ident(o) = &b2.peel_parens().kind
+                            && (m == "wrap" || m == "unwrap")
+                            && self
+                                .prog
+                                .resolve_udvt(Some(owner), Some(o.as_str()), un.as_str())
+                                .is_some()
+                        {
+                            return;
                         }
                         if let ExprKind::Ident(b) = &base.kind {
                             let b = b.as_str();
-                            if b == "abi" || self.prog.udvts.contains_key(b) {
+                            if b == "abi" || self.prog.resolve_udvt(Some(owner), None, b).is_some()
+                            {
                                 return;
                             }
                             if b == "super" {
-                                // any definition super may reach (over-approximation)
-                                for f in self
-                                    .c
-                                    .funcs
-                                    .iter()
-                                    .chain(self.c.overridden.iter())
-                                    .filter(|f| f.name == m && f.params.len() == argv.len())
-                                {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                // any implementation super may reach (over-approximation); a
+                                // bare declaration is never the target
+                                for f in self.c.funcs.iter().chain(self.c.overridden.iter()).filter(
+                                    |f| {
+                                        f.name == m
+                                            && f.params.len() == argv.len()
+                                            && f.item.body.is_some()
+                                    },
+                                ) {
+                                    self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
                             }
@@ -3367,7 +4274,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .iter()
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                 {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects(f, &argv, owner, out, all, seen);
+                                }
+                                return;
+                            }
+                            // Explicit base-contract call (`Base.fn(...)`).
+                            let base_fns: Vec<&'p Func<'a>> = self
+                                .c
+                                .funcs
+                                .iter()
+                                .chain(self.c.overridden.iter())
+                                .filter(|f| {
+                                    f.contract == b && f.name == m && f.params.len() == argv.len()
+                                })
+                                .collect();
+                            if !base_fns.is_empty() {
+                                for f in base_fns {
+                                    self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
                             }
@@ -3375,10 +4298,25 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some((_, f)) = self.prog.using_fn(m, argv.len()) {
                             let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
                             a2.extend(argv.iter().copied());
-                            self.call_effects(f, &a2, out, all, seen);
+                            self.call_effects(f, &a2, owner, out, all, seen);
                             return;
                         }
-                        if !self.static_member(m) && !self.lock_modset.get() {
+                        if self.static_member(m) {
+                            if !matches!(
+                                m,
+                                "transfer"
+                                    | "send"
+                                    | "encode"
+                                    | "encodePacked"
+                                    | "encodeWithSelector"
+                                    | "encodeWithSignature"
+                                    | "encodeCall"
+                                    | "decode"
+                                    | "concat"
+                            ) {
+                                merge_field(out, "__staticcalls".into(), None);
+                            }
+                        } else if !self.lock_modset.get() {
                             *all = true;
                         }
                     }
@@ -3386,7 +4324,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Call(..)
                     | ExprKind::Index(..)
                     | ExprKind::Ternary(..)
-                    | ExprKind::Tuple(..) => self.ptr_call_effects(&argv, out, all, seen),
+                    | ExprKind::Tuple(..) => self.ptr_call_effects(&argv, owner, out, all, seen),
                     _ => {}
                 }
             }
@@ -3417,10 +4355,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         ];
         BUILTINS.contains(&n)
             || n.starts_with("__q")
-            || self.prog.struct_fields(n).is_some()
+            || self.prog.resolve_struct(Some(self.c), None, n).is_some()
             || self.prog.contract(n).is_some()
-            || self.prog.enums.contains_key(n)
-            || self.prog.udvts.contains_key(n)
+            || self.prog.resolve_enum(Some(self.c), None, n).is_some()
+            || self.prog.resolve_udvt(Some(self.c), None, n).is_some()
             || self.prog.error_names.contains(n)
     }
 
@@ -3429,7 +4367,8 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn ptr_call_effects(
         &self,
         argv: &[&'a Expr<'a>],
-        out: &mut BTreeSet<String>,
+        owner: &'p Contract<'a>,
+        out: &mut FieldModset,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
     ) {
@@ -3442,7 +4381,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             .filter(|f| f.params.len() == argv.len() && !f.item.kind.is_modifier())
             .collect();
         for f in fs {
-            self.call_effects(f, argv, out, all, seen);
+            self.call_effects(f, argv, owner, out, all, seen);
         }
     }
 
@@ -3450,7 +4389,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         &self,
         f: &'p Func<'a>,
         args: &[&'a Expr<'a>],
-        out: &mut BTreeSet<String>,
+        owner: &'p Contract<'a>,
+        out: &mut FieldModset,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
     ) {
@@ -3466,44 +4406,142 @@ impl<'p, 'a> Vc<'p, 'a> {
                 for r in &roots {
                     w.push((f.name.clone(), r.clone()));
                 }
-                out.extend(roots);
+                for r in roots {
+                    merge_field(out, r, None);
+                }
             }
         }
-        match self.modset_raw(f, seen) {
+        match self.modset_paths_raw(f, seen) {
             None => *all = true,
             Some(raw) => {
                 for (i, p) in f.item.header.parameters.iter().enumerate() {
                     if p.data_location == Some(ast::DataLocation::Storage)
-                        && raw.contains(&f.params[i].0)
+                        && let Some(pflds) = raw.get(&f.params[i].0)
                         && let Some(a) = args.get(i)
                     {
-                        out.extend(walk::root(a));
+                        for (r, of) in self.lval_storage_paths(a, owner, &mut FxHashSet::default())
+                        {
+                            match (of, pflds) {
+                                (Some(of), _) => merge_field(out, r, Some(of)),
+                                (None, None) => merge_field(out, r, None),
+                                (None, Some(infs)) => {
+                                    for inf in infs {
+                                        merge_field(out, r.clone(), Some(inf.clone()));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                let state: FxHashSet<&str> = self.c.state.iter().map(|s| s.name.as_str()).collect();
-                out.extend(raw.into_iter().filter(|n| state.contains(n.as_str())));
+                let state: FxHashSet<&str> =
+                    self.host.state.iter().map(|s| s.name.as_str()).collect();
+                for (n, flds) in raw {
+                    if state.contains(n.as_str()) {
+                        match flds {
+                            None => merge_field(out, n, None),
+                            Some(fs) => {
+                                for f in fs {
+                                    merge_field(out, n.clone(), Some(f));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    /// Storage-pointer locals declared in these statements: name -> roots it points into.
-    /// `extra`: storage-located return variables. A pointer from something we cannot trace (a
-    /// call's result) points at "*": anything.
-    fn alias_roots(stmts: &[&'a Stmt<'a>], extra: &[String]) -> FxHashMap<String, Vec<String>> {
-        fn roots<'a>(e: &'a Expr<'a>) -> Vec<String> {
-            match &e.peel_parens().kind {
-                ExprKind::Ternary(_, a, b) => {
-                    let mut v = roots(a);
-                    v.extend(roots(b));
-                    v
-                }
-                _ => {
-                    let r = walk::root(e);
-                    if r.is_empty() { vec!["*".to_string()] } else { r }
-                }
+    /// Root state/local names an lvalue or storage-pointer expression may refer to, following
+    /// ERC-7201 getters, storage-returning helpers, and library slot accessors.
+    /// Returns `["*"]` when a call's storage target cannot be resolved statically.
+    fn lval_roots(
+        &self,
+        e: &'a Expr<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<String> {
+        self.lval_storage_paths(e, owner, seen).into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// Resolves the storage `(root, top_level_field)` paths returned by a function with a storage
+    /// return.
+    fn storage_return_paths(
+        &self,
+        f: &'p Func<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<(String, Option<String>)> {
+        let Some(body) = &f.item.body else {
+            return vec![("*".into(), None)];
+        };
+        let stmts: Vec<&'a Stmt<'a>> = body.stmts.iter().collect();
+        let sret: Vec<String> = f
+            .item
+            .header
+            .returns()
+            .iter()
+            .zip(&f.rets)
+            .filter(|(p, _)| p.data_location == Some(ast::DataLocation::Storage))
+            .map(|(_, (n, _))| n.clone())
+            .collect();
+        let al = self.alias_paths(&stmts, &sret, owner);
+        let mut raw = FieldModset::new();
+        for n in &sret {
+            if al.contains_key(n) {
+                merge_field(&mut raw, n.clone(), None);
             }
         }
-        let mut m: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for s in &stmts {
+            walk::all_stmts(s, &mut |st| {
+                if let StmtKind::Return(Some(e)) = &st.kind {
+                    let ps = self.lval_storage_paths(e, owner, seen);
+                    if ps.is_empty() {
+                        merge_field(&mut raw, "*".into(), None);
+                    } else {
+                        for (r, fld) in ps {
+                            merge_field(&mut raw, r, fld);
+                        }
+                    }
+                }
+            });
+        }
+        let expanded = Self::expand_paths(raw, &al);
+        if expanded.is_empty() {
+            return vec![("*".into(), None)];
+        }
+        let state: FxHashSet<&str> = self.host.state.iter().map(|s| s.name.as_str()).collect();
+        if expanded.keys().any(|n| n == "*" || !state.contains(n.as_str())) {
+            vec![("*".into(), None)]
+        } else {
+            let mut out = vec![];
+            for (r, flds) in expanded {
+                match flds {
+                    None => out.push((r, None)),
+                    Some(fs) => {
+                        for f in fs {
+                            out.push((r.clone(), Some(f)));
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    /// Storage-pointer locals declared in these statements: name -> `(root, top_level_field)`
+    /// paths it points into. `extra`: storage-located return variables. A pointer from something
+    /// we cannot trace points at `("*", None)`: anything.
+    fn alias_paths(
+        &self,
+        stmts: &[&'a Stmt<'a>],
+        extra: &[String],
+        owner: &'p Contract<'a>,
+    ) -> FxHashMap<String, Vec<(String, Option<String>)>> {
+        let paths = |e: &'a Expr<'a>| -> Vec<(String, Option<String>)> {
+            let p = self.lval_storage_paths(e, owner, &mut FxHashSet::default());
+            if p.is_empty() { vec![("*".to_string(), None)] } else { p }
+        };
+        let mut m: FxHashMap<String, Vec<(String, Option<String>)>> = FxHashMap::default();
         let mut names: FxHashSet<String> = extra.iter().cloned().collect();
         for s in stmts {
             walk::all_stmts(s, &mut |s| {
@@ -3512,7 +4550,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(n) = v.name
                 {
                     names.insert(n.as_str().to_string());
-                    let r = v.initializer.as_ref().map(|i| roots(i)).unwrap_or_default();
+                    let r = v.initializer.as_deref().map(paths).unwrap_or_default();
                     m.entry(n.as_str().to_string()).or_default().extend(r);
                 }
             });
@@ -3525,28 +4563,59 @@ impl<'p, 'a> Vc<'p, 'a> {
                             && let ExprKind::Ident(i) = &l.peel_parens().kind
                             && names.contains(i.as_str())
                         {
-                            m.entry(i.as_str().to_string()).or_default().extend(roots(r));
+                            m.entry(i.as_str().to_string()).or_default().extend(paths(r));
                         }
                     })
                 });
+                if let StmtKind::Assembly(a) = &s.kind {
+                    for st in a.block.stmts.iter() {
+                        if let solar_parse::ast::yul::StmtKind::AssignSingle(p, _) = &st.kind
+                            && let [v, field] = p.segments()
+                            && field.name == sym::slot
+                            && names.contains(v.as_str())
+                        {
+                            m.entry(v.as_str().to_string())
+                                .or_default()
+                                .push(("*".to_string(), None));
+                        }
+                    }
+                }
             });
         }
         m
     }
 
-    fn expand(names: BTreeSet<String>, al: &FxHashMap<String, Vec<String>>) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        let mut work: Vec<String> = names.into_iter().collect();
-        let mut seen = FxHashSet::default();
-        while let Some(n) = work.pop() {
-            if !seen.insert(n.clone()) {
+    fn expand_paths(
+        paths: FieldModset,
+        al: &FxHashMap<String, Vec<(String, Option<String>)>>,
+    ) -> FieldModset {
+        let mut out = FieldModset::new();
+        let mut work: Vec<(String, Option<String>)> = vec![];
+        for (n, flds) in paths {
+            match flds {
+                None => work.push((n, None)),
+                Some(fs) => {
+                    for f in fs {
+                        work.push((n.clone(), Some(f)));
+                    }
+                }
+            }
+        }
+        let mut seen: FxHashSet<(String, Option<String>)> = FxHashSet::default();
+        while let Some((n, fld)) = work.pop() {
+            if !seen.insert((n.clone(), fld.clone())) {
                 continue;
             }
             match al.get(&n) {
-                Some(rs) => work.extend(rs.iter().cloned()),
-                None => {
-                    out.insert(n);
+                Some(targets) if !targets.is_empty() => {
+                    for (tr, tf) in targets {
+                        let combined =
+                            if tr == "*" { None } else { tf.clone().or_else(|| fld.clone()) };
+                        work.push((tr.clone(), combined));
+                    }
                 }
+                Some(_) => merge_field(&mut out, "*".into(), None),
+                None => merge_field(&mut out, n, fld),
             }
         }
         out
@@ -3587,7 +4656,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn modset_under_lock(
         &mut self,
         f: &'p Func<'a>,
-    ) -> Option<(BTreeSet<String>, Option<BTreeSet<String>>)> {
+    ) -> Option<(FieldModset, Option<BTreeSet<String>>)> {
         if self.spec || self.c.lock.is_none() || !self.lock_held() {
             return None;
         }
@@ -3601,15 +4670,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         // whether f can call out at all: its plain write set is unknown only through such calls
         let calls_out = self.modset(f, &mut FxHashSet::default()).is_none();
         self.lock_modset.set(true);
-        let own = self.modset(f, &mut FxHashSet::default());
+        let own = self.modset_paths(f, &mut FxHashSet::default());
         let mut out = own.clone();
         if calls_out && out.is_some() {
             let open: Vec<&'p Func<'a>> =
                 self.c.funcs.iter().filter(|g| self.lock_open(g)).collect();
             let mut seen = FxHashSet::default();
             for g in open {
-                match (self.modset(g, &mut seen), out.as_mut()) {
-                    (Some(m), Some(o)) => o.extend(m),
+                match (self.modset_paths(g, &mut seen), out.as_mut()) {
+                    (Some(m), Some(o)) => merge_modsets(o, m),
                     _ => out = None,
                 }
             }
@@ -3618,17 +4687,18 @@ impl<'p, 'a> Vc<'p, 'a> {
         let (own, out) = (own?, out?);
         // the lock's own state is never written under it: f doesn't reach it, and the open entry
         // points don't either
-        let mut out: BTreeSet<String> = out.into_iter().filter(|n| !names.contains(n)).collect();
+        let mut out: FieldModset = out.into_iter().filter(|(n, _)| !names.contains(n)).collect();
         // outside code changes these whether or not the lock is held: it can force ETH on us
         // (selfdestruct), and deploy or destroy code anywhere
         if calls_out {
-            out.extend(["__balance".to_string(), "__code_epoch".to_string()]);
+            merge_field(&mut out, "__balance".to_string(), None);
+            merge_field(&mut out, "__code_epoch".to_string(), None);
         }
         // invariants f's own writes can't touch hold afterwards when f calls out: f's proof
         // checks them before each of its calls, the open entry points keep them, and nothing after
         // the last call writes what they read
         // without a call out, the open entry points never run, so nothing new holds afterwards
-        let keep = if calls_out { Some(own) } else { None };
+        let keep = if calls_out { Some(own.into_keys().collect()) } else { None };
         Some((out, keep))
     }
 
@@ -3647,29 +4717,100 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// State variables a function may write; None = anything (external calls).
     fn modset(&self, f: &'p Func<'a>, seen: &mut FxHashSet<String>) -> Option<BTreeSet<String>> {
-        let raw = self.modset_raw(f, seen)?;
-        let state: FxHashSet<&str> = self.c.state.iter().map(|s| s.name.as_str()).collect();
-        Some(raw.into_iter().filter(|n| state.contains(n.as_str())).collect())
+        self.modset_paths(f, seen).map(|m| m.into_keys().collect())
     }
 
-    /// Names a function may write (state variables and its own storage parameters), with storage
-    /// pointers resolved; None = anything.
-    fn modset_raw(
+    /// State variables (and top-level struct fields) a function may write; None = anything.
+    fn modset_paths(&self, f: &'p Func<'a>, seen: &mut FxHashSet<String>) -> Option<FieldModset> {
+        let raw = self.modset_paths_raw(f, seen)?;
+        let state: FxHashSet<&str> = self.c.state.iter().map(|s| s.name.as_str()).collect();
+        Some(raw.into_iter().filter(|(n, _)| state.contains(n.as_str())).collect())
+    }
+
+    /// Names (and top-level struct fields) a function may write (state variables and its own
+    /// storage parameters), with storage pointers resolved; None = anything.
+    fn modset_paths_raw(
         &self,
         f: &'p Func<'a>,
         seen: &mut FxHashSet<String>,
-    ) -> Option<BTreeSet<String>> {
+    ) -> Option<FieldModset> {
         if f.is_static() {
-            return Some(BTreeSet::new());
+            // A view or pure function writes no state, but each call out it makes bumps this
+            // frame's STATICCALL counter (solc rejects CALL, DELEGATECALL and CALLCODE there), so
+            // a summary of the call, and the havoc of a loop or caller that makes it, forget it.
+            let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+            let mut out = FieldModset::new();
+            if self.calls_out(owner, f.item, &mut FxHashSet::default()) {
+                merge_field(&mut out, "__staticcalls".to_string(), None);
+            }
+            // Its `@custom:ghost` updates, and those of the functions it calls, still write
+            // ghosts, which a summary of the call must forget as well.
+            let key = format!("{}.{}/{}", f.contract, f.name, f.params.len());
+            if seen.insert(key) {
+                let mut w = FieldModset::new();
+                // calls out write no state of ours from a view: only the ghosts above count
+                let mut all = false;
+                for s in self.fn_stmts(f) {
+                    walk::all_stmts(s, &mut |s| {
+                        walk::stmt_exprs(s, &mut |e| {
+                            walk::sub_exprs(e, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            })
+                        });
+                        for g in self.stmt_specs(s, "ghost") {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            });
+                        }
+                        if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
+                            for (tag, g) in self.prog.block_tail.get(&bl.span).into_iter().flatten()
+                            {
+                                if tag == "ghost" {
+                                    walk::sub_exprs(g.expr, &mut |x| {
+                                        self.effects(x, owner, &mut w, &mut all, seen)
+                                    });
+                                }
+                            }
+                        }
+                    });
+                }
+                if let Some(b) = &f.item.body {
+                    for (tag, g) in self.prog.block_tail.get(&b.span).into_iter().flatten() {
+                        if tag == "ghost" {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            });
+                        }
+                    }
+                }
+                let ghost = |n: &String| {
+                    [self.c, self.host]
+                        .iter()
+                        .any(|c| c.state.iter().any(|s| s.ghost && s.name == *n))
+                };
+                for (n, flds) in w {
+                    if ghost(&n) {
+                        match flds {
+                            None => merge_field(&mut out, n, None),
+                            Some(fs) => {
+                                for fld in fs {
+                                    merge_field(&mut out, n.clone(), Some(fld));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(out);
         }
         let key = format!("{}.{}/{}", f.contract, f.name, f.params.len());
         if !seen.insert(key) {
-            return Some(BTreeSet::new());
+            return Some(FieldModset::new());
         }
         if f.item.body.is_none() || f.trusted {
             return None;
         }
-        let mut out = BTreeSet::new();
+        let mut out = FieldModset::new();
         let mut all = false;
         let mut stmts: Vec<&'a Stmt<'a>> = vec![];
         if let Some(b) = &f.item.body {
@@ -3682,26 +4823,54 @@ impl<'p, 'a> Vc<'p, 'a> {
                 stmts.extend(b.stmts.iter());
             }
         }
-        let quiet = match self.prog.contract(&f.contract) {
-            Some(owner) => self.quiet_initcode_locals(owner, &stmts),
-            None => FxHashSet::default(),
-        };
+        let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+        let quiet = self.quiet_initcode_locals(owner, &stmts);
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
-                    walk::sub_exprs(e, &mut |x| self.effects(x, &mut out, &mut all, seen))
+                    walk::sub_exprs(e, &mut |x| self.effects(x, owner, &mut out, &mut all, seen))
                 });
                 // `@custom:ghost x = e` updates write x
                 for g in self.stmt_specs(s, "ghost") {
-                    walk::sub_exprs(g.expr, &mut |x| self.effects(x, &mut out, &mut all, seen));
+                    walk::sub_exprs(g.expr, &mut |x| {
+                        self.effects(x, owner, &mut out, &mut all, seen)
+                    });
+                }
+                if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
+                    for (tag, g) in self.prog.block_tail.get(&bl.span).into_iter().flatten() {
+                        if tag == "ghost" {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut out, &mut all, seen)
+                            });
+                        }
+                    }
                 }
                 if let StmtKind::Assembly(a) = &s.kind {
-                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get(), &quiet);
-                    if out.contains("__raw") {
-                        out.extend(self.slot_taken.iter().cloned());
+                    let mut asm_out = BTreeSet::new();
+                    yul::asm_effects(
+                        &a.block,
+                        &mut asm_out,
+                        &mut all,
+                        self.lock_modset.get(),
+                        &quiet,
+                    );
+                    if asm_out.contains("__raw") {
+                        asm_out.extend(self.slot_taken.iter().cloned());
+                    }
+                    for n in asm_out {
+                        merge_field(&mut out, n, None);
                     }
                 }
             });
+        }
+        if let Some(b) = &f.item.body {
+            for (tag, g) in self.prog.block_tail.get(&b.span).into_iter().flatten() {
+                if tag == "ghost" {
+                    walk::sub_exprs(g.expr, &mut |x| {
+                        self.effects(x, owner, &mut out, &mut all, seen)
+                    });
+                }
+            }
         }
         if all {
             return None;
@@ -3715,9 +4884,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             .filter(|(p, _)| p.data_location == Some(ast::DataLocation::Storage))
             .map(|(_, (n, _))| n.clone())
             .collect();
-        let al = Self::alias_roots(&stmts, &sret);
-        let out = Self::expand(out, &al);
-        if out.contains("*") {
+        let al = self.alias_paths(&stmts, &sret, owner);
+        let out = Self::expand_paths(out, &al);
+        if out.contains_key("*") {
             return None;
         }
         Some(out)
@@ -3730,14 +4899,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.with_alias(id.as_str(), |s, t| s.assign(t, v))
             }
             ExprKind::Ident(id) => {
-                let n = id.as_str().to_string();
+                let n = id.as_str();
+                let key = if self.in_library()
+                    && !self.env.contains_key(n)
+                    && self.host.state.iter().any(|s| s.slot.is_some() && s.name == n)
+                {
+                    format!("@host.{n}")
+                } else {
+                    n.to_string()
+                };
                 let ty = self
                     .env
-                    .get(&n)
+                    .get(&key)
                     .map(|x| x.ty.clone())
                     .ok_or((l.span, format!("assignment to unknown `{n}`")))?;
                 self.check_stored_struct(l, &v, l.span)?;
-                self.bind(&n, ty, v);
+                self.bind(&key, ty, v);
                 Ok(())
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
@@ -3815,6 +4992,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 };
                 self.assign(base, nb)
             }
+            ExprKind::Call(..) => {
+                self.ret_alias = None;
+                self.eval_multi(l)?;
+                let Some((t, cap, owner)) = self.ret_alias.take() else {
+                    return Err((l.span, "unsupported assignment target".into()));
+                };
+                self.with_env(cap, |vc| {
+                    let saved_c = owner.map(|o| std::mem::replace(&mut vc.c, o));
+                    let r = vc.assign(t, v);
+                    if let Some(c) = saved_c {
+                        vc.c = c;
+                    }
+                    r
+                })
+            }
             ExprKind::Tuple(_) => {
                 Err((l.span, "tuple assignment must use a tuple right-hand side".into()))
             }
@@ -3887,7 +5079,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Assign(l, None, r) if matches!(l.peel_parens().kind, ExprKind::Tuple(_)) => {
                 if let ExprKind::Tuple(ls) = &l.peel_parens().kind {
                     for x in ls.iter().filter_map(|x| x.as_ref().unspan()) {
-                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str()))
+                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains_key(i.as_str()))
                         {
                             return Err((
                                 e.span,
@@ -3924,6 +5116,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         let saved_c = std::mem::replace(&mut self.c, c);
         let saved_bound = std::mem::take(&mut self.bound);
         let saved_spec = std::mem::replace(&mut self.spec, false);
@@ -3936,6 +5129,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.env = saved_env;
         let ty = sv.ty.clone();
         Some(v.map(|v| Var { ty, ..v }))
@@ -4114,8 +5308,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         f: impl FnOnce(&mut Self, &'a Expr<'a>) -> R<T>,
     ) -> R<T> {
         let t = self.aliases[name];
+        let owner = self.alias_owner.get(name).copied();
+        let saved_c = owner.map(|o| std::mem::replace(&mut self.c, o));
         let Some(cap) = self.alias_env.get(name).cloned() else {
-            return f(self, t);
+            let r = f(self, t);
+            if let Some(c) = saved_c {
+                self.c = c;
+            }
+            return r;
         };
         let mut saved = vec![];
         for (k, v) in cap {
@@ -4124,10 +5324,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env.insert(k.clone(), v),
                 self.aliases.remove(&k),
                 self.alias_env.remove(&k),
+                self.alias_owner.remove(&k),
             ));
         }
         let r = f(self, t);
-        for (k, v, a, ae) in saved {
+        if let Some(c) = saved_c {
+            self.c = c;
+        }
+        for (k, v, a, ae, ao) in saved {
             match v {
                 Some(v) => self.env.insert(k.clone(), v),
                 None => self.env.remove(&k),
@@ -4136,7 +5340,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.aliases.insert(k.clone(), a);
             }
             if let Some(ae) = ae {
-                self.alias_env.insert(k, ae);
+                self.alias_env.insert(k.clone(), ae);
+            }
+            if let Some(ao) = ao {
+                self.alias_owner.insert(k, ao);
             }
         }
         r
@@ -4180,6 +5387,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(v) = self.fn_ref(None, n, e.span)? {
                     return Ok(v);
                 }
+                // A fixed-slot (ERC-7201 / StorageSlot) state variable belongs to the host
+                // contract and is reached from library helpers via `@host.<name>`.
+                if self.in_library()
+                    && self.host.state.iter().any(|s| s.slot.is_some() && s.name == n)
+                    && let Some(v) = self.env.get(&format!("@host.{n}"))
+                {
+                    let v = v.clone();
+                    if matches!(v.ty, Ty::Struct(_)) {
+                        self.assume_stored_struct(e, &v, e.span)?;
+                    }
+                    return Ok(v);
+                }
                 // a spec of a library function inlined into a contract (a loop invariant of
                 // the library's loop) may name the host contract's state
                 if self.spec
@@ -4195,18 +5414,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             },
             ExprKind::Unary(op, x) => self.unary(e, op.kind, x),
             ExprKind::Binary(l, op, r) => self.binary(e, op.kind, l, r),
-            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str())) =>
+            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains_key(i.as_str())) =>
             {
                 let ExprKind::Ident(i) = &l.peel_parens().kind else { unreachable!() };
                 let name = i.as_str().to_string();
                 let cap;
+                let owner;
                 let target: &'a Expr<'a> = match &r.peel_parens().kind {
                     ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => {
                         cap = self.alias_env.get(j.as_str()).cloned();
+                        owner = self.alias_owner.get(j.as_str()).copied();
                         self.aliases[j.as_str()]
                     }
                     ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
                         cap = self.index_capture(r)?;
+                        owner = None;
                         r
                     }
                     ExprKind::Call(..) => {
@@ -4214,8 +5436,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.ret_alias = None;
                         self.eval_multi(r)?;
                         match self.ret_alias.take() {
-                            Some((t, env)) => {
+                            Some((t, env, o)) => {
                                 cap = Some(env);
+                                owner = o;
                                 t
                             }
                             None => {
@@ -4251,6 +5474,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     Some(c) => self.alias_env.insert(name.clone(), c),
                     None => self.alias_env.remove(&name),
                 };
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
+                };
                 self.with_alias(&name, |s, t| s.eval(t))
             }
             ExprKind::Assign(l, op, r) => {
@@ -4272,8 +5499,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Ternary(c, a, b) => {
                 let cv = self.eval(c)?;
                 if self.spec {
-                    let av = self.eval(a)?;
-                    let bv = self.eval(b)?;
+                    let av = self.under_spec_cond(cv.t.clone(), |s| s.eval(a))?;
+                    let bv = self.under_spec_cond(format!("(not {})", cv.t), |s| s.eval(b))?;
                     return Ok(Var {
                         ty: av.ty.clone(),
                         t: format!("(ite {} {} {})", cv.t, av.t, bv.t),
@@ -4308,7 +5535,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.bound.is_empty()
                             && let Some(r) = ty.range(&t)
                         {
-                            self.smt.send(&format!("(assert {r})\n"));
+                            self.read_range(&r);
                         }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
@@ -4329,7 +5556,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.bound.is_empty()
                             && let Some(r) = ty.range(&t)
                         {
-                            self.smt.send(&format!("(assert {r})\n"));
+                            self.read_range(&r);
                         }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
@@ -4364,8 +5591,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => self.member(e, base, m.as_str()),
             ExprKind::Index(base, IndexKind::Range(lo, hi)) => {
-                // A calldata/bytes slice: its contents are not tracked; it reverts unless
-                // start <= end <= length.
+                // A calldata/bytes slice reverts unless start <= end <= length. A spec only names
+                // the value: it assumes nothing about the bounds, and the slice is unspecified
+                // where they do not hold.
                 let b = self.eval(base)?;
                 let len = match (&b.len, &b.ty) {
                     (Some(l), _) => l.clone(),
@@ -4381,9 +5609,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     None => len.clone(),
                 };
                 let ok = format!("(and (<= 0 {lo}) (<= {lo} {hi}) (<= {hi} {len}))");
-                self.reverts_if(&format!("(not {ok})"));
-                self.assume(&ok);
-                let t = self.decl("slice", &Ty::Opaque);
+                if !self.spec {
+                    self.reverts_if(&format!("(not {ok})"));
+                    self.assume(&ok);
+                }
+                let t = if b.ty == Ty::Opaque {
+                    self.bytes_slice(&b.t, &lo, &hi, &ok)
+                } else {
+                    // a slice of an array of another element type: its contents are not tracked
+                    self.decl("slice", &Ty::Opaque)
+                };
                 Ok(Self::val(Ty::Opaque, t))
             }
             ExprKind::Call(callee, args) => {
@@ -4537,17 +5772,26 @@ impl<'p, 'a> Vc<'p, 'a> {
             And | Or => {
                 let lv = self.eval(l)?;
                 if self.spec {
-                    let rv = self.eval(r)?;
+                    let lt = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
+                    let rv = self.under_spec_cond(lt, |s| s.eval(r))?;
                     let o = if op == And { "and" } else { "or" };
                     return Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)));
                 }
-                let g0 = self.guard.clone();
+                // The right operand runs only where the left one leaves the result open: on a
+                // forked state, merged with the one that skips it as an if statement's are (see
+                // the ternary), so that what it does (a call the counters record, the havoc of
+                // a call that may reenter, a write) stays off the paths the left one decides.
+                // An operand without effects leaves both states equal, and the guard as it was
+                // when only the guard was merged.
+                let (g0, env0) = (self.guard.clone(), self.env.clone());
                 let lt = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
                 self.assume(&lt);
                 let rv = self.eval(r)?;
-                let gr = self.guard.clone();
-                let g = format!("(or (and {g0} (not {lt})) {gr})");
-                self.guard = self.def("g", "Bool", &g);
+                let ran = (self.guard.clone(), self.env.clone());
+                let skipped = if g0 == "false" { g0 } else { format!("(and {g0} (not {lt}))") };
+                let (g, en) = self.merge(vec![(skipped, env0), ran]);
+                self.guard = g;
+                self.env = en;
                 let o = if op == And { "and" } else { "or" };
                 Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)))
             }
@@ -4694,6 +5938,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                             "(ite (and (<= 0 {e}) (< {e} 256)) (|pow2| {e}) (ite (< {e} 0) (sv_pow {x} {y}) (sv_pow2big {e})))"
                         )
                     }
+                    (Some(bx), None) if bx == BigInt::from(10u32) => {
+                        // 10^e is exact through the pow10 table for 0 <= e < 78, and for larger e
+                        // an uninterpreted value known to be at least 2^256 (so checked uint256
+                        // reverts iff e >= 78, and unchecked wraps without assuming 0 mod 2^256).
+                        self.ensure_pow10();
+                        if self.declared_funs.insert("sv_pow10big/1".into()) {
+                            self.smt.send(&format!(
+                                "(declare-fun sv_pow10big (Int) Int)\n(assert (forall ((e Int)) (! (>= (sv_pow10big e) {}) :pattern ((sv_pow10big e)))))\n",
+                                num(&pow2(256))
+                            ));
+                        }
+                        self.declare_fun("sv_pow", 2, "Int");
+                        format!(
+                            "(ite (and (<= 0 {y}) (< {y} 78)) (|pow10| {y}) (ite (< {y} 0) (sv_pow {x} {y}) (sv_pow10big {y})))"
+                        )
+                    }
                     _ => {
                         self.declare_fun("sv_pow", 2, "Int");
                         format!("(sv_pow {x} {y})")
@@ -4756,27 +6016,129 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fit(Self::val(ty, t), span)
     }
 
+    fn abi_ty_from_ty(&self, ty: &Ty) -> Option<String> {
+        Some(match ty {
+            Ty::Bool => "bool".into(),
+            Ty::Uint(n) => format!("uint{n}"),
+            Ty::Int(n) => format!("int{n}"),
+            Ty::Addr | Ty::Contract(_) => "address".into(),
+            Ty::Bytes(n) => format!("bytes{}", n / 8),
+            Ty::Enum(..) => "uint8".into(),
+            Ty::Arr(el, sz) => {
+                let inner = self.abi_ty_from_ty(el)?;
+                match sz {
+                    Some(n) => format!("{inner}[{n}]"),
+                    None => format!("{inner}[]"),
+                }
+            }
+            Ty::Struct(sn) => {
+                let fields = self.prog.struct_fields(sn)?;
+                let mut parts = Vec::with_capacity(fields.len());
+                for (_, fty) in fields {
+                    parts.push(self.abi_ty_from_ty(fty)?);
+                }
+                format!("({})", parts.join(","))
+            }
+            Ty::Opaque | Ty::Lit | Ty::Map(..) | Ty::Fn(_) => return None,
+        })
+    }
+
+    fn abi_ty(&self, scope: Option<&Contract<'a>>, t: &'a ast::Type<'a>) -> Option<String> {
+        match &t.kind {
+            ast::TypeKind::Elementary(e) => Some(match e {
+                ast::ElementaryType::Bool => "bool".into(),
+                ast::ElementaryType::Address(_) => "address".into(),
+                ast::ElementaryType::UInt(n) => format!("uint{}", n.bits()),
+                ast::ElementaryType::Int(n) => format!("int{}", n.bits()),
+                ast::ElementaryType::FixedBytes(n) => format!("bytes{}", n.bytes()),
+                ast::ElementaryType::Bytes => "bytes".into(),
+                ast::ElementaryType::String => "string".into(),
+            }),
+            ast::TypeKind::Array(a) => {
+                let inner = self.abi_ty(scope, &a.element)?;
+                match ty_of(self.prog, scope, t) {
+                    Ty::Arr(_, Some(n)) => Some(format!("{inner}[{n}]")),
+                    Ty::Arr(_, None) => Some(format!("{inner}[]")),
+                    _ => None,
+                }
+            }
+            ast::TypeKind::Custom(p) => {
+                let name = p.last().as_str();
+                let qual = if p.segments().len() >= 2 {
+                    Some(p.segments()[p.segments().len() - 2].as_str())
+                } else {
+                    None
+                };
+                if let Some((canon, uty)) = self.prog.resolve_udvt(scope, qual, name) {
+                    if self.prog.udvt_bytes.contains(canon)
+                        && let Ty::Uint(n) | Ty::Bytes(n) = uty
+                    {
+                        return Some(format!("bytes{}", n / 8));
+                    }
+                    return self.abi_ty_from_ty(uty);
+                }
+                let ty = ty_of(self.prog, scope, t);
+                self.abi_ty_from_ty(&ty)
+            }
+            _ => None,
+        }
+    }
+
+    fn fn_selector(&self, owner: &'p Contract<'a>, name: &str) -> Option<u32> {
+        let matches: Vec<&Func<'a>> = owner
+            .funcs
+            .iter()
+            .filter(|f| f.name == name && f.is_entry() && !f.item.kind.is_constructor())
+            .collect();
+        let [f] = matches[..] else { return None };
+        let scope = self.prog.contract(&f.contract).or(Some(owner));
+        let mut parts = Vec::with_capacity(f.item.header.parameters.len());
+        for p in f.item.header.parameters.iter() {
+            parts.push(self.abi_ty(scope, &p.ty)?);
+        }
+        let sig = format!("{}({})", f.name, parts.join(","));
+        let h = alloy_primitives::keccak256(sig.as_bytes());
+        Some(u32::from_be_bytes([h[0], h[1], h[2], h[3]]))
+    }
+
     fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str) -> R<Val> {
         if m == "selector" {
-            // a function selector: an opaque bytes4 constant per named function
-            let key = match &base.kind {
+            // Compute the 4-byte keccak256 ABI selector when the target function signature is
+            // known unambiguously; otherwise fall back to an opaque constant per named member.
+            let resolved = match &base.kind {
                 ExprKind::Member(b2, f) => match &b2.kind {
-                    ExprKind::Ident(c) => Some(format!("sel.{}.{}", c.as_str(), f.as_str())),
+                    ExprKind::Ident(c) => {
+                        let owner = if c.as_str() == "this" {
+                            Some(self.c)
+                        } else {
+                            self.contract_named(c.as_str()).or_else(|| {
+                                self.env.get(c.as_str()).and_then(|v| match &v.ty {
+                                    Ty::Contract(cn) => self.contract_named(cn),
+                                    _ => None,
+                                })
+                            })
+                        };
+                        Some((owner, c.as_str(), f.as_str()))
+                    }
                     _ => None,
                 },
-                ExprKind::Ident(f) => Some(format!("sel.{}.{}", self.c.name, f.as_str())),
+                ExprKind::Ident(f) => Some((Some(self.c), self.c.name.as_str(), f.as_str())),
                 _ => None,
             };
-            if let Some(k) = key {
-                return Ok(self.named_const(&k, &Ty::Bytes(32)));
+            if let Some((owner, cname, fname)) = resolved {
+                if let Some(sel) = owner.and_then(|o| self.fn_selector(o, fname)) {
+                    return Ok(Self::val(Ty::Bytes(32), sel.to_string()));
+                }
+                return Ok(self.named_const(&format!("sel.{cname}.{fname}"), &Ty::Bytes(32)));
             }
         }
         if let ExprKind::Member(b2, en) = &base.kind {
             // `C.Enum.Variant`
             if let ExprKind::Ident(cn) = &b2.kind
                 && self.contract_named(cn.as_str()).is_some()
-                && self.prog.enums.contains_key(en.as_str())
-                && let Some(idx) = enum_index(self.prog, en.as_str(), m)
+                && let Some((canon, _)) =
+                    self.prog.resolve_enum(Some(self.c), Some(cn.as_str()), en.as_str())
+                && let Some(idx) = enum_index(self.prog, canon, m)
             {
                 return Ok(Self::val(Ty::Lit, idx.to_string()));
             }
@@ -4800,10 +6162,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return Ok(v);
                 }
             }
-            if let Some(k) = self.prog.enums.get(b.as_str()) {
-                let _ = k;
+            if let Some((canon, _)) = self.prog.resolve_enum(Some(self.c), None, b.as_str()) {
                 // enum member: find index
-                let idx = enum_index(self.prog, b.as_str(), m).unwrap_or(0);
+                let idx = enum_index(self.prog, canon, m).unwrap_or(0);
                 return Ok(Self::val(Ty::Lit, idx.to_string()));
             }
         }
@@ -4841,10 +6202,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if self.bound.is_empty()
                     && let Some(r) = fty.range(&t)
                 {
-                    self.smt.send(&format!(
-                        "(assert {r})
-"
-                    ));
+                    self.read_range(&r);
                 }
                 let len = match fty {
                     Ty::Arr(_, Some(n)) => Some(n.to_string()),
@@ -4896,7 +6254,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if m == "balance" {
             let b = self.eval(base)?;
-            if let Some(bal) = self.env.get("__balance").cloned() {
+            if let Some(bal) =
+                self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned()
+            {
                 let t = format!("(select {} {})", bal.t, b.t);
                 if self.bound.is_empty() {
                     self.smt.send(&format!(
@@ -4909,7 +6269,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         if (m == "code" || m == "codehash")
-            && let Some(ep) = self.env.get("__code_epoch").cloned()
+            && let Some(ep) =
+                self.env.get("__code_epoch").or_else(|| self.env.get("@host.__code_epoch")).cloned()
         {
             // the code at an address is a function of the address and the code epoch
             let b = self.eval(base)?;
@@ -4917,6 +6278,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.declare_fun(&f, 2, "Int");
             let t = format!("({f} {} {})", b.t, ep.t);
             if m == "code" {
+                if self.declared_funs.insert(format!("sv_code_zero/{}", ep.t)) {
+                    self.declare_fun("sv_blen", 1, "Int");
+                    self.smt.send(&format!("(assert (= (sv_blen (sv_code 0 {})) 0))\n", ep.t));
+                }
                 return Ok(Self::val(Ty::Opaque, t));
             }
             if self.bound.is_empty() {
@@ -4942,10 +6307,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
         let callee = match &callee.kind {
             ExprKind::CallOptions(c, opts) => {
-                if let Some(o) = opts.iter().find(|o| o.name.name == sym::value) {
+                // every option is evaluated (it may revert); only the value is modelled
+                let mut value = None;
+                for o in opts.iter() {
                     let v = self.eval(o.value)?;
-                    self.call_value = Some(v.t);
+                    if o.name.name == sym::value {
+                        value = Some(v.t);
+                    }
                 }
+                self.call_value = value;
                 &**c
             }
             _ => {
@@ -4997,7 +6367,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     "__implies" => {
                         let a = self.eval(argv[0])?;
-                        let b = self.eval(argv[1])?;
+                        let b = self.under_spec_cond(a.t.clone(), |s| s.eval(argv[1]))?;
                         return Ok(vec![Self::val(Ty::Bool, format!("(=> {} {})", a.t, b.t))]);
                     }
                     "keccak256" => return Ok(vec![self.keccak_solidity(&argv)?]),
@@ -5051,16 +6421,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
                     return Ok(vec![self.quant(e, idx, argv[0])?]);
                 }
-                if let Some(fields) = self.prog.struct_fields(n).cloned() {
-                    return Ok(vec![self.mk_struct(n, &fields, args, e.span)?]);
+                if let Some(sn) = self.prog.resolve_struct(Some(self.c), None, n)
+                    && let Some(fields) = self.prog.struct_fields(sn).cloned()
+                {
+                    return Ok(vec![self.mk_struct(sn, &fields, args, e.span)?]);
                 }
                 if self.prog.contract(n).is_some() {
                     let v = self.eval(argv[0])?;
                     return Ok(vec![Self::val(Ty::Contract(n.into()), v.t)]);
                 }
-                if let Some(k) = self.prog.enums.get(n) {
+                if let Some((canon, k)) = self.prog.resolve_enum(Some(self.c), None, n) {
                     let v = self.eval(argv[0])?;
-                    let ty = Ty::Enum(n.into(), *k);
+                    let ty = Ty::Enum(canon.into(), k);
                     self.panic_unless(
                         &ty.range(&v.t).unwrap(),
                         "enum conversion out of range",
@@ -5117,6 +6489,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                         for a in &argv {
                             self.eval(a)?;
                         }
+                        // The creation fails, and `new` reverts, where the constructor reverts,
+                        // the value exceeds this contract's balance, or (with a salt) the address
+                        // already holds code. None of that is decided here: outside a `try` (or
+                        // inside a `try` without a catch-all clause), the failure counts as
+                        // possible.
+                        let in_try = self.try_ctx.as_ref().is_some_and(|c| c.span == e.span);
+                        if !in_try {
+                            self.reverts_if("true");
+                        } else {
+                            let (catch_all, sel) = {
+                                let ctx = self.try_ctx.as_mut().unwrap();
+                                ctx.catch_state = Some((self.guard.clone(), self.env.clone()));
+                                (ctx.catch_all, ctx.sel.clone())
+                            };
+                            if !catch_all {
+                                self.reverts_if("true");
+                            }
+                            self.assume(&format!("(= {sel} 0)"));
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.assume(&format!("(not {short})"));
+                            }
+                        }
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -5130,7 +6526,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // now holds new code
                             self.bump_code_epoch();
                             let r = self.fresh_var("created", &ty);
-                            // `new` reverts where the creation fails
+                            // past a failed creation only within a `try`, whose catch runs
                             self.assume(&format!("(not (= {} 0))", r.t));
                             self.created(&r.t, &cn);
                             return Ok(vec![r]);
@@ -5147,12 +6543,23 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => {
                 let m = m.as_str();
+                // Qualified UDVT wrap/unwrap (`Owner.Udvt.wrap(x)` / `Owner.Udvt.unwrap(x)`).
+                if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && (m == "wrap" || m == "unwrap")
+                    && let Some((_, uty)) =
+                        self.prog.resolve_udvt(Some(self.c), Some(owner.as_str()), un.as_str())
+                {
+                    let uty = uty.clone();
+                    let v = self.eval(argv[0])?;
+                    return Ok(vec![Self::val(if m == "wrap" { uty } else { v.ty.clone() }, v.t)]);
+                }
                 if let ExprKind::Ident(b) = &base.kind {
                     let bn = b.as_str();
                     if bn == "super" {
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
                         let f = self
-                            .super_target(m, &vals)
+                            .super_target(m, &vals, e.span)
                             .ok_or((e.span, format!("cannot resolve `super.{m}` here")))?;
                         let c = self.c;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
@@ -5208,9 +6615,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 let ty = match &te.kind {
                                     ExprKind::Type(t) => self.ty_of_decl(t),
                                     ExprKind::Ident(i)
-                                        if self.prog.struct_fields(i.as_str()).is_some() =>
+                                        if self
+                                            .prog
+                                            .resolve_struct(Some(self.c), None, i.as_str())
+                                            .is_some() =>
                                     {
-                                        Ty::Struct(i.as_str().into())
+                                        let sn = self
+                                            .prog
+                                            .resolve_struct(Some(self.c), None, i.as_str())
+                                            .unwrap();
+                                        Ty::Struct(sn.into())
                                     }
                                     ExprKind::Ident(i)
                                         if self.contract_named(i.as_str()).is_some() =>
@@ -5218,9 +6632,55 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         Ty::Contract(i.as_str().into())
                                     }
                                     ExprKind::Ident(i)
-                                        if self.prog.enums.contains_key(i.as_str()) =>
+                                        if self
+                                            .prog
+                                            .resolve_enum(Some(self.c), None, i.as_str())
+                                            .is_some() =>
                                     {
-                                        Ty::Enum(i.as_str().into(), self.prog.enums[i.as_str()])
+                                        let (en, k) = self
+                                            .prog
+                                            .resolve_enum(Some(self.c), None, i.as_str())
+                                            .unwrap();
+                                        Ty::Enum(en.into(), k)
+                                    }
+                                    ExprKind::Ident(i)
+                                        if self
+                                            .prog
+                                            .resolve_udvt(Some(self.c), None, i.as_str())
+                                            .is_some() =>
+                                    {
+                                        self.prog
+                                            .resolve_udvt(Some(self.c), None, i.as_str())
+                                            .unwrap()
+                                            .1
+                                            .clone()
+                                    }
+                                    ExprKind::Member(b, m)
+                                        if matches!(&b.peel_parens().kind, ExprKind::Ident(_)) =>
+                                    {
+                                        let ExprKind::Ident(q) = &b.peel_parens().kind else {
+                                            unreachable!()
+                                        };
+                                        let q = q.as_str();
+                                        let m = m.as_str();
+                                        if let Some(sn) =
+                                            self.prog.resolve_struct(Some(self.c), Some(q), m)
+                                        {
+                                            Ty::Struct(sn.into())
+                                        } else if let Some((en, k)) =
+                                            self.prog.resolve_enum(Some(self.c), Some(q), m)
+                                        {
+                                            Ty::Enum(en.into(), k)
+                                        } else if let Some((_, u)) =
+                                            self.prog.resolve_udvt(Some(self.c), Some(q), m)
+                                        {
+                                            u.clone()
+                                        } else {
+                                            return Err((
+                                                te.span,
+                                                "unsupported type in abi.decode".into(),
+                                            ));
+                                        }
                                     }
                                     _ => {
                                         return Err((
@@ -5230,24 +6690,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     }
                                 };
                                 if let Ty::Struct(sn) = &ty {
-                                    // struct fields get their ranges
-                                    let fields =
-                                        self.prog.struct_fields(sn).cloned().unwrap_or_default();
-                                    let mut ts = vec![];
-                                    let mut lens = vec![];
-                                    for (f, fty) in &fields {
-                                        let v = self.fresh_var(f, fty);
-                                        if matches!(fty, Ty::Arr(_, None)) {
-                                            lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
-                                        }
-                                        ts.push(v.t);
-                                    }
-                                    ts.extend(lens);
-                                    let t = if ts.is_empty() {
-                                        format!("|S.{sn}.zero|")
-                                    } else {
-                                        format!("(|mk.{sn}| {})", ts.join(" "))
-                                    };
+                                    let prefix = format!("S_{sn}.{}.{n_tys}", out.len());
+                                    let t = self.decode_struct(sn, &prefix, decode_src.as_deref());
                                     out.push(Self::val(ty, t));
                                 } else if let (
                                     Some(src),
@@ -5295,14 +6739,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
-                    if let Some(fields) =
-                        self.contract_named(bn).and_then(|_| self.prog.struct_fields(m).cloned())
+                    if let Some(sn) = self
+                        .contract_named(bn)
+                        .and_then(|_| self.prog.resolve_struct(Some(self.c), Some(bn), m))
+                        && let Some(fields) = self.prog.struct_fields(sn).cloned()
                     {
-                        return Ok(vec![self.mk_struct(m, &fields, args, e.span)?]);
+                        return Ok(vec![self.mk_struct(sn, &fields, args, e.span)?]);
                     }
-                    if let Some(uty) = self.prog.udvts.get(bn).cloned()
+                    if let Some((_, uty)) = self.prog.resolve_udvt(Some(self.c), None, bn)
                         && (m == "wrap" || m == "unwrap")
                     {
+                        let uty = uty.clone();
                         let v = self.eval(argv[0])?;
                         return Ok(vec![Self::val(
                             if m == "wrap" { uty } else { v.ty.clone() },
@@ -5320,6 +6767,35 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.write_back_storage_params(f, &argv, &caps, e.span)?;
                         return Ok(rets);
                     }
+                    // Explicit base-contract call (`Base.fn(...)`).
+                    if !self.env.contains_key(bn)
+                        && self.prog.contract(bn).is_some_and(|c| {
+                            matches!(
+                                c.kind,
+                                ast::ContractKind::Contract | ast::ContractKind::AbstractContract
+                            )
+                        })
+                    {
+                        let cands: Vec<&'p Func<'a>> = self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .filter(|f| {
+                                f.contract == bn && f.name == m && f.params.len() == argv.len()
+                            })
+                            .collect();
+                        if !cands.is_empty() {
+                            let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                            let f = pick_in(cands, &vals)
+                                .ok_or((e.span, format!("cannot resolve `{bn}.{m}` here")))?;
+                            let c = self.c;
+                            let caps = self.storage_arg_caps(f, &argv, e.span)?;
+                            let rets = self.internal_call(c, f, vals, e.span, false)?;
+                            self.write_back_storage_params(f, &argv, &caps, e.span)?;
+                            return Ok(rets);
+                        }
+                    }
                 }
                 if let Some((lib, f, vals, all)) = self.pick_using(base, m, &argv)? {
                     let caps = self.storage_arg_caps(f, &all, e.span)?;
@@ -5335,7 +6811,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let t = self.decl("concat", &Ty::Opaque);
                     return Ok(vec![Self::val(Ty::Opaque, t)]);
                 }
+                // the base may itself be a call (`I(t)`), which must not take this call's value
+                let value = self.call_value.take();
                 let bv = self.eval(base)?;
+                self.call_value = value;
                 match (&bv.ty, m) {
                     (Ty::Arr(el, _), "push") => {
                         let el = (**el).clone();
@@ -5396,6 +6875,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             self.eval(a)?;
                         }
+                        if self.spec {
+                            return Ok(vec![
+                                self.fresh_var("call_ok", &Ty::Bool),
+                                self.fresh_var("ext_ret", &Ty::Opaque),
+                            ]);
+                        }
                         // A low-level call may fail (returning false, moving nothing); on success
                         // its value leaves this contract before the callee runs.
                         let ok = self.decl("call_ok", &Ty::Bool);
@@ -5408,11 +6893,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some(v) = value {
                             self.send_value(&v, Some(&ok));
                         }
-                        let mut r = self.external_call(
-                            vec![Ty::Bool, Ty::Opaque],
-                            m == "staticcall",
-                            e.span,
-                        )?;
+                        let mut r = if m == "delegatecall" {
+                            self.delegate_call(vec![Ty::Bool, Ty::Opaque], e.span)?
+                        } else {
+                            self.external_call(
+                                vec![Ty::Bool, Ty::Opaque],
+                                m == "staticcall",
+                                e.span,
+                            )?
+                        };
                         r[0] = Self::val(Ty::Bool, ok);
                         Ok(r)
                     }
@@ -5431,11 +6920,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             None => (vec![Ty::Opaque], false),
                         };
+                        if self.spec {
+                            // A spec-side call names the callee's return value in this state; the
+                            // body did not execute it, so it must not record runtime effects,
+                            // check/assume interface contracts, or assume `target != address(0)`.
+                            let mut out: Vec<Val> =
+                                rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect();
+                            if st && target.is_some() {
+                                let tv = Var { ty: bv.ty.clone(), t: bv.t.clone(), len: None };
+                                self.deterministic_view(cn, m, &tv, &avals, &mut out);
+                            }
+                            return Ok(out);
+                        }
                         // a high-level call with value reverts unless the value is sent
                         let value_t = value.clone();
-                        if let Some(v) = value {
-                            self.send_value(&v, None);
-                        }
                         // An interface's exported contract (its functions' requires/ensures, over
                         // their parameters and returns): callers are checked against it, and its
                         // ensures are trusted of whatever code answers.
@@ -5449,10 +6947,71 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some(f) = iface {
                             self.iface_requires(f, &avals, e.span)?;
                         }
-                        // Any external call may revert (the callee reverts, runs out of gas, or
-                        // isn't a contract), unless a try catches it or the interface promises it
-                        // returns under its succeeds-if.
-                        if self.try_call != Some(e.span) {
+                        let counter = if st { "__staticcalls" } else { "__calls" };
+                        let in_try = self.try_ctx.as_ref().is_some_and(|c| c.span == e.span);
+                        if in_try {
+                            // High-level calls to a codeless target revert outside the `try` (solc
+                            // checks `extcodesize(t) > 0` for void returns, and empty return data
+                            // fails ABI decoding uncaught for non-void returns). Only assume
+                            // `code.length > 0` for void returns, since precompiles have empty code
+                            // yet may return data for non-void calls.
+                            if let Some(clen) = self.code_len(&bv.t) {
+                                self.reverts_if(&format!("(= {clen} 0)"));
+                                if rets.is_empty() {
+                                    self.assume(&format!("(> {clen} 0)"));
+                                }
+                            } else {
+                                self.reverts_if("true");
+                            }
+                            self.assume(&format!("(not (= {} 0))", bv.t));
+                            let catch_all = self.try_ctx.as_ref().unwrap().catch_all;
+                            // Without a catch-all clause, an unfunded CALL fails with empty return
+                            // data and reverts uncaught regardless of interface succeeds-if.
+                            if !catch_all
+                                && let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.reverts_if(&short);
+                            }
+                            // Without a catch-all clause, an arbitrary revert escapes; with return
+                            // values, malformed/short return data also reverts uncaught on decode.
+                            if !catch_all || !rets.is_empty() {
+                                let live = match target.filter(|f| !f.succeeds.is_empty()) {
+                                    Some(f) => Some(self.iface_succeeds(f, &avals)?),
+                                    None => None,
+                                };
+                                match live {
+                                    Some(p) => self.reverts_if(&format!("(not {p})")),
+                                    None => self.reverts_if("true"),
+                                }
+                            }
+                            // The CALL/STATICCALL itself executes before failing into catch, so
+                            // both success and catch paths see the incremented call counters.
+                            self.count_call(counter, &bv.t, value_t.as_deref());
+                            let sel = {
+                                let ctx = self.try_ctx.as_mut().unwrap();
+                                ctx.catch_state = Some((self.guard.clone(), self.env.clone()));
+                                ctx.sel.clone()
+                            };
+                            self.assume(&format!("(= {sel} 0)"));
+                            // An unfunded call fails before entering the callee, so it cannot
+                            // take the success branch.
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.assume(&format!("(not {short})"));
+                            }
+                        } else {
+                            // the CALL itself fails, before the callee runs (so whatever its
+                            // interface promises), where the value exceeds this contract's balance
+                            if let Some(v) = value.as_deref()
+                                && let Some(short) = self.unfunded(v)
+                            {
+                                self.reverts_if(&short);
+                            }
+                            // Any external call may revert (the callee reverts, runs out of gas, or
+                            // isn't a contract), unless its interface promises it returns under its
+                            // succeeds-if.
                             let live = match target.filter(|f| !f.succeeds.is_empty()) {
                                 Some(f) => Some(self.iface_succeeds(f, &avals)?),
                                 None => None,
@@ -5461,12 +7020,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 Some(p) => self.reverts_if(&format!("(not {p})")),
                                 None => self.reverts_if("true"),
                             }
+                            self.count_call(counter, &bv.t, value_t.as_deref());
                         }
-                        let counter = if st { "__staticcalls" } else { "__calls" };
-                        self.count_call(counter, &bv.t, value_t.as_deref());
+                        if let Some(v) = value {
+                            self.send_value(&v, None);
+                        }
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
-                        let mut out = self.external_call(rets, st || quiet, e.span)?;
+                        let mut out = if quiet {
+                            self.call_value = None;
+                            rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect()
+                        } else {
+                            self.external_call(rets, st, e.span)?
+                        };
                         // A high-level call to an address without code reverts (the callee is
                         // checked for code, or its return data comes back short), and the zero
                         // address holds none: on return the target is not 0.
@@ -5701,6 +7267,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 outs.get(k).cloned().ok_or((span, "internal: storage parameter".to_string()))?;
             k += 1;
             if p.data_location == Some(ast::DataLocation::Storage) {
+                if f.is_static() {
+                    continue;
+                }
                 // Back to the location the argument named when the call was made.
                 match caps.get(i).cloned().flatten() {
                     Some(cap) => self.with_env(cap, |s| s.assign(args[i], v))?,
@@ -5714,7 +7283,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.assign(args[i], v)?
                 }
                 // a fresh object: nothing of the caller names it
-                ExprKind::New(_) | ExprKind::Array(_) => {}
+                ExprKind::New(_) | ExprKind::Array(_) | ExprKind::Lit(..) => {}
+                ExprKind::Call(callee, _)
+                    if matches!(&callee.peel_parens().kind, ExprKind::Member(b, m)
+                        if matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                            || (m.as_str() == "concat"
+                                && matches!(&b.peel_parens().kind, ExprKind::Type(t)
+                                    if matches!(t.kind, ast::TypeKind::Elementary(ast::ElementaryType::Bytes | ast::ElementaryType::String))))) =>
+                    {}
                 _ if !self.mem_param_written(f, &f.params[i].0) => {}
                 _ => {
                     return Err((
@@ -5756,7 +7332,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && v.data_location == Some(ast::DataLocation::Memory)
                     && let Some(n) = v.name
                 {
-                    mem.insert(n.as_str().to_string(), ty_of(self.prog, &v.ty));
+                    mem.insert(n.as_str().to_string(), ty_of(self.prog, Some(self.c), &v.ty));
                 }
             });
         }
@@ -5807,7 +7383,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // a struct constructor or an array literal holds references to its members' objects
                 ExprKind::Call(callee, args)
                     if matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
-                        if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                        if vc.prog.resolve_struct(Some(vc.c), None, i.as_str()).is_some())
+                        || matches!(&callee.peel_parens().kind, ExprKind::Member(b, m)
+                            if matches!(&b.peel_parens().kind, ExprKind::Ident(q)
+                                if vc.prog.resolve_struct(Some(vc.c), Some(q.as_str()), m.as_str()).is_some())) =>
                 {
                     args.exprs().flat_map(|a| sources(vc, mem, a)).collect()
                 }
@@ -5903,8 +7482,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ExprKind::Call(..) => {
                             // the memory arguments a callee writes through its parameter
                             let saved = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
-                            let (mut out, mut all) = (BTreeSet::new(), false);
-                            self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                            let (mut out, mut all) = (FieldModset::new(), false);
+                            self.effects(x, self.c, &mut out, &mut all, &mut FxHashSet::default());
                             let w =
                                 std::mem::replace(&mut *self.mem_call_writes.borrow_mut(), saved);
                             hit |= w.iter().any(|(_, r)| r == n);
@@ -5945,6 +7524,30 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// May the body of `f` change the memory object its parameter `n` refers to? Syntactic and
     /// conservative: a write rooted at `n`, passing it on to a call, any assembly, or copying the
     /// reference into another variable (which may then write it) all count.
+    /// Whether `ty` is a struct whose fields (recursively) are all value types (no arrays,
+    /// mappings, or dynamic `bytes`/`string`), so loop-head havoc needs no quantified frame.
+    pub(super) fn is_scalar_struct(&self, ty: &Ty) -> bool {
+        fn scalar_ty(prog: &Program<'_>, ty: &Ty, depth: usize) -> bool {
+            if depth > 16 {
+                return false;
+            }
+            match ty {
+                Ty::Bool
+                | Ty::Uint(_)
+                | Ty::Int(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Bytes(_)
+                | Ty::Enum(..) => true,
+                Ty::Struct(sn) => prog
+                    .struct_fields(sn)
+                    .is_some_and(|fs| fs.iter().all(|(_, fty)| scalar_ty(prog, fty, depth + 1))),
+                Ty::Arr(..) | Ty::Map(..) | Ty::Opaque | Ty::Lit | Ty::Fn(_) => false,
+            }
+        }
+        matches!(ty, Ty::Struct(_)) && scalar_ty(self.prog, ty, 0)
+    }
+
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
         // a cycle of calls passing the reference on: assume it written
         let key = format!("{}.{}.{n}", f.contract, f.name);
@@ -5968,7 +7571,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         match &callee.peel_parens().kind {
             ExprKind::Ident(i) => {
                 let n = i.as_str();
-                if self.prog.struct_fields(n).is_some() {
+                if self.prog.resolve_struct(Some(self.c), None, n).is_some() {
                     return true;
                 }
                 let named: Vec<&Func<'a>> = self
@@ -6030,13 +7633,56 @@ impl<'p, 'a> Vc<'p, 'a> {
         };
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
+        let mut scalar_names: FxHashSet<String> = FxHashSet::default();
+        let mut ref_names: FxHashSet<String> = FxHashSet::default();
+        let is_ref_ty = |t: &Ty| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque);
+        for (name, ty) in f.params.iter().chain(f.rets.iter()) {
+            if !name.is_empty() {
+                if is_ref_ty(ty) {
+                    ref_names.insert(name.clone());
+                } else {
+                    scalar_names.insert(name.clone());
+                }
+            }
+        }
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(id) = v.name {
+                        let ty = self.ty_of_decl(&v.ty);
+                        if is_ref_ty(&ty) {
+                            ref_names.insert(id.as_str().into());
+                        } else {
+                            scalar_names.insert(id.as_str().into());
+                        }
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|x| x.as_ref().unspan()) {
+                        if let Some(id) = v.name {
+                            let ty = self.ty_of_decl(&v.ty);
+                            if is_ref_ty(&ty) {
+                                ref_names.insert(id.as_str().into());
+                            } else {
+                                scalar_names.insert(id.as_str().into());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
+        scalar_names.retain(|k| !ref_names.contains(k));
         let mut hit = false;
-        let mut out = BTreeSet::new();
+        let mut out = FieldModset::new();
         let mut all = false;
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
-                    StmtKind::Assembly(a) => hit |= yul::asm_names(&a.block).contains(n),
+                    StmtKind::Assembly(a) => {
+                        hit |= yul::asm_names(&a.block).contains(n)
+                            && yul::asm_may_write_through(&a.block, &scalar_names)
+                    }
                     StmtKind::DeclSingle(v) if v.initializer.as_deref().is_some_and(is_n) => {
                         hit = true
                     }
@@ -6057,7 +7703,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     walk::sub_exprs(e, &mut |x| {
                         // what a callee writes through the parameter `n` is passed as lands in
                         // `out` (`call_effects`)
-                        self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                        let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+                        self.effects(x, owner, &mut out, &mut all, &mut FxHashSet::default());
                         match &x.kind {
                             ExprKind::Call(callee, args) => {
                                 let mut passed = args.exprs().any(is_n);
@@ -6081,7 +7728,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 });
             });
         }
-        hit || out.contains(n)
+        hit || out.contains_key(n)
     }
 
     fn cast(&mut self, ty: Ty, v: Val) -> Val {
@@ -6098,6 +7745,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             (Ty::Bytes(n), Ty::Bytes(m) | Ty::Uint(m)) if n < m => {
                 Self::val(ty.clone(), format!("(div {} {})", v.t, num(&pow2((m - n) as u32))))
+            }
+            // `bytesN(b)` of dynamic bytes keeps their first N bytes, and pads bytes shorter than
+            // that with zeros on the right: the leading N bytes of their first word. It is not
+            // the bytes themselves, which two values that agree on a prefix would then share.
+            // (A literal keeps the constant that stands for it at every type.)
+            (Ty::Bytes(n), Ty::Opaque) if !v.t.starts_with("|str.0x") => {
+                let w = self.bytes_word(&v.t, "0");
+                let t = match 256 - *n as u32 {
+                    0 => w,
+                    pad => format!("(div {w} {})", num(&pow2(pad))),
+                };
+                Self::val(ty, t)
             }
             (Ty::Bytes(_), _) | (_, Ty::Bytes(_)) => Self::val(ty, v.t),
             (Ty::Uint(n), Ty::Uint(m)) if n >= m => Self::val(ty, v.t),
@@ -6205,47 +7864,341 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// Whether these statements mention one of `names`, directly or through modifiers and the
     /// internal functions (and `super` targets) they call.
+    /// Storage access paths `(root_var, top_level_field)` an lvalue or storage-pointer expression
+    /// may refer to. Preserves the first struct field after a root (e.g.
+    /// `_getStorage().items[a][b]` -> `("__erc7201_...", Some("items"))`) so disjoint
+    /// fields of an ERC-7201 storage struct do not falsely alias in `storage_arg_caps`.
+    fn lval_storage_paths(
+        &self,
+        e: &'a Expr<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<(String, Option<String>)> {
+        match &e.peel_parens().kind {
+            ExprKind::Ident(i) => vec![(i.as_str().to_string(), None)],
+            ExprKind::Index(b, _) => self.lval_storage_paths(b, owner, seen),
+            ExprKind::Member(b, m) => self
+                .lval_storage_paths(b, owner, seen)
+                .into_iter()
+                .map(|(r, f)| (r, Some(f.unwrap_or_else(|| m.as_str().to_string()))))
+                .collect(),
+            ExprKind::Tuple(xs) => xs
+                .iter()
+                .filter_map(|x| x.as_ref().unspan())
+                .flat_map(|x| self.lval_storage_paths(x, owner, seen))
+                .collect(),
+            ExprKind::Ternary(_, a, b) => {
+                let mut v = self.lval_storage_paths(a, owner, seen);
+                v.extend(self.lval_storage_paths(b, owner, seen));
+                v
+            }
+            ExprKind::Call(callee, args) => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                let lookup_owner =
+                    if owner.kind == ast::ContractKind::Library { owner } else { self.host };
+                match &callee.peel_parens().kind {
+                    ExprKind::Ident(id) => {
+                        let n = id.as_str();
+                        let key = format!("{}.{n}/{}", lookup_owner.name, argv.len());
+                        if !seen.insert(key) {
+                            return vec![("*".into(), None)];
+                        }
+                        let mut out = vec![];
+                        let mut found = false;
+                        for f in lookup_owner
+                            .funcs
+                            .iter()
+                            .filter(|f| f.name == n && f.params.len() == argv.len())
+                        {
+                            found = true;
+                            if let Some(sb) = f.spec_body {
+                                out.extend(self.lval_storage_paths(sb, lookup_owner, seen));
+                            } else if f
+                                .item
+                                .header
+                                .returns()
+                                .iter()
+                                .any(|p| p.data_location == Some(ast::DataLocation::Storage))
+                            {
+                                out.extend(self.storage_return_paths(f, lookup_owner, seen));
+                            } else {
+                                out.push(("*".into(), None));
+                            }
+                        }
+                        if !found || out.is_empty() { vec![("*".into(), None)] } else { out }
+                    }
+                    ExprKind::Member(base, m) => {
+                        if let ExprKind::Ident(lib_id) = &base.peel_parens().kind
+                            && let Some(lib) = self
+                                .prog
+                                .contract(lib_id.as_str())
+                                .filter(|c| c.kind == ast::ContractKind::Library)
+                        {
+                            let mut out = vec![];
+                            for f in lib
+                                .funcs
+                                .iter()
+                                .filter(|f| f.name == m.as_str() && f.params.len() == argv.len())
+                            {
+                                if let Some(sb) = f.spec_body {
+                                    out.extend(self.lval_storage_paths(sb, lib, seen));
+                                } else if let Some((pidx, _)) =
+                                    crate::prog::extract_lib_slot_accessor(f)
+                                    && let Some(arg) = argv.get(pidx)
+                                    && let Some(val) = crate::prog::eval_const_slot(
+                                        arg,
+                                        owner,
+                                        &self.prog.contracts,
+                                        0,
+                                    )
+                                    && let Some((sv_name, _, _)) = self.host.slot_vars.get(&val)
+                                {
+                                    out.push((sv_name.clone(), None));
+                                } else {
+                                    out.push(("*".into(), None));
+                                }
+                            }
+                            if !out.is_empty() {
+                                return out;
+                            }
+                        }
+                        vec![("*".into(), None)]
+                    }
+                    _ => vec![("*".into(), None)],
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    fn storage_paths_overlap(a: &(String, Option<String>), b: &(String, Option<String>)) -> bool {
+        if a.0 == "*" || b.0 == "*" {
+            return true;
+        }
+        a.0 == b.0 && (a.1.is_none() || b.1.is_none() || a.1 == b.1)
+    }
+
+    /// Whether `stmts` (or functions they call) in `owner` may access any storage location
+    /// overlapping `targets` (`(root_name, top_field)`).
+    fn reaches_storage_paths(
+        &self,
+        owner: &'p Contract<'a>,
+        stmts: Vec<&'a Stmt<'a>>,
+        targets: &[(String, Option<String>)],
+        seen: &mut FxHashSet<String>,
+    ) -> bool {
+        let overlaps_any = |p: &(String, Option<String>)| -> bool {
+            targets.iter().any(|t| Self::storage_paths_overlap(p, t))
+        };
+        // Local storage aliases declared or assigned in `stmts`.
+        let local_aliases = self.alias_paths(&stmts, &[], owner);
+        let getter_root = |e: &'a Expr<'a>| -> Option<String> {
+            let ExprKind::Call(callee, args) = &e.peel_parens().kind else { return None };
+            match &callee.peel_parens().kind {
+                ExprKind::Ident(id) if args.is_empty() => {
+                    let g = owner
+                        .funcs
+                        .iter()
+                        .find(|f| f.name == id.as_str() && f.params.is_empty())?;
+                    let ExprKind::Ident(root) = &g.spec_body?.peel_parens().kind else {
+                        return None;
+                    };
+                    Some(root.as_str().to_string())
+                }
+                ExprKind::Member(base, m) => {
+                    let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return None };
+                    let lib = self
+                        .prog
+                        .contract(lib_id.as_str())
+                        .filter(|c| c.kind == ast::ContractKind::Library)?;
+                    let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                    let g = lib
+                        .funcs
+                        .iter()
+                        .find(|f| f.name == m.as_str() && f.params.len() == argv.len())?;
+                    if let Some(sb) = g.spec_body
+                        && let ExprKind::Ident(root) = &sb.peel_parens().kind
+                    {
+                        return Some(root.as_str().to_string());
+                    }
+                    if let Some((pidx, _)) = crate::prog::extract_lib_slot_accessor(g)
+                        && let Some(arg) = argv.get(pidx)
+                        && let Some(val) =
+                            crate::prog::eval_const_slot(arg, owner, &self.prog.contracts, 0)
+                        && let Some((sv_name, _, _)) = self.host.slot_vars.get(&val)
+                    {
+                        return Some(sv_name.clone());
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        let mut state: (bool, Vec<(&'p Contract<'a>, String)>) = (false, vec![]);
+        fn visit<'p, 'a>(
+            vc: &Vc<'p, 'a>,
+            owner: &'p Contract<'a>,
+            x: &'a Expr<'a>,
+            local_aliases: &FxHashMap<String, Vec<(String, Option<String>)>>,
+            overlaps_any: &impl Fn(&(String, Option<String>)) -> bool,
+            getter_root: &impl Fn(&'a Expr<'a>) -> Option<String>,
+            state: &mut (bool, Vec<(&'p Contract<'a>, String)>),
+        ) {
+            if state.0 {
+                return;
+            }
+            match &x.peel_parens().kind {
+                ExprKind::Member(base, m) => {
+                    let field = m.as_str().to_string();
+                    if let Some(root) = getter_root(base) {
+                        if overlaps_any(&(root, Some(field))) {
+                            state.0 = true;
+                        }
+                        return;
+                    }
+                    if let ExprKind::Ident(id) = &base.peel_parens().kind {
+                        if let Some(ps) = local_aliases.get(id.as_str()) {
+                            for (r, f) in ps {
+                                if overlaps_any(&(
+                                    r.clone(),
+                                    Some(f.clone().unwrap_or_else(|| field.clone())),
+                                )) {
+                                    state.0 = true;
+                                }
+                            }
+                            return;
+                        }
+                        if owner.state.iter().any(|s| s.name == id.as_str()) {
+                            if overlaps_any(&(id.as_str().to_string(), Some(field))) {
+                                state.0 = true;
+                            }
+                            return;
+                        }
+                    }
+                    visit(vc, owner, base, local_aliases, overlaps_any, getter_root, state);
+                }
+                ExprKind::Ident(i) => {
+                    if let Some(ps) = local_aliases.get(i.as_str()) {
+                        if ps.iter().any(overlaps_any) {
+                            state.0 = true;
+                        }
+                    } else if overlaps_any(&(i.as_str().to_string(), None)) {
+                        state.0 = true;
+                    }
+                }
+                ExprKind::Call(callee, args) => {
+                    for a in args.exprs() {
+                        visit(vc, owner, a, local_aliases, overlaps_any, getter_root, state);
+                    }
+                    if let Some(root) = getter_root(x) {
+                        if overlaps_any(&(root, None)) {
+                            state.0 = true;
+                        }
+                        return;
+                    }
+                    match &callee.peel_parens().kind {
+                        ExprKind::Ident(i) => state.1.push((owner, i.as_str().to_string())),
+                        ExprKind::Member(b, m) if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::super_) =>
+                        {
+                            state.1.push((owner, m.as_str().to_string()));
+                        }
+                        ExprKind::Member(b, m) => {
+                            visit(vc, owner, b, local_aliases, overlaps_any, getter_root, state);
+                            if let ExprKind::Ident(i) = &b.kind
+                                && let Some(target_c) = vc.prog.contract(i.as_str()).filter(|c| {
+                                    matches!(
+                                        c.kind,
+                                        ast::ContractKind::Contract
+                                            | ast::ContractKind::AbstractContract
+                                            | ast::ContractKind::Library
+                                    )
+                                })
+                            {
+                                let lookup = if target_c.kind == ast::ContractKind::Library {
+                                    target_c
+                                } else {
+                                    owner
+                                };
+                                state.1.push((lookup, m.as_str().to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {
+                    walk::sub_exprs_direct(x, &mut |sub| {
+                        visit(vc, owner, sub, local_aliases, overlaps_any, getter_root, state);
+                    });
+                }
+            }
+        }
+        for s in &stmts {
+            walk::all_stmts(s, &mut |st| {
+                // Initializer of a storage-pointer local only binds the alias; accesses through it
+                // are checked where the local is used, though sub-expressions like index arguments
+                // are still visited.
+                if let StmtKind::DeclSingle(v) = &st.kind
+                    && v.data_location == Some(ast::DataLocation::Storage)
+                    && let Some(n) = v.name
+                    && local_aliases.contains_key(n.as_str())
+                {
+                    if let Some(init) = &v.initializer {
+                        walk::sub_exprs(init, &mut |sub| {
+                            if let ExprKind::Index(_, IndexKind::Index(Some(ix))) = &sub.kind {
+                                visit(
+                                    self,
+                                    owner,
+                                    ix,
+                                    &local_aliases,
+                                    &overlaps_any,
+                                    &getter_root,
+                                    &mut state,
+                                );
+                            }
+                        });
+                    }
+                    return;
+                }
+                walk::stmt_exprs(st, &mut |e| {
+                    visit(self, owner, e, &local_aliases, &overlaps_any, &getter_root, &mut state);
+                });
+            });
+        }
+        let (hit, calls) = state;
+        if hit {
+            return true;
+        }
+        for (target_c, n) in calls {
+            for g in target_c.funcs.iter().chain(target_c.overridden.iter()).filter(|g| g.name == n)
+            {
+                let key = format!("{}.{}/{}", g.contract, g.name, g.params.len());
+                if !seen.insert(key) {
+                    continue;
+                }
+                if let Some(sb) = g.spec_body
+                    && let ExprKind::Ident(id) = &sb.peel_parens().kind
+                    && overlaps_any(&(id.as_str().to_string(), None))
+                {
+                    return true;
+                }
+                let next_owner = self.prog.contract(&g.contract).unwrap_or(target_c);
+                if self.reaches_storage_paths(next_owner, self.fn_stmts(g), targets, seen) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn reaches_names(
         &self,
         stmts: Vec<&'a Stmt<'a>>,
         names: &FxHashSet<String>,
         seen: &mut FxHashSet<String>,
     ) -> bool {
-        let mut hit = false;
-        let mut calls: Vec<String> = vec![];
-        for s in &stmts {
-            walk::all_stmts(s, &mut |s| {
-                walk::stmt_exprs(s, &mut |e| {
-                    walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Ident(i) if names.contains(i.as_str()) => hit = true,
-                        ExprKind::Call(c, _) => match &c.kind {
-                            ExprKind::Ident(i) => calls.push(i.as_str().to_string()),
-                            ExprKind::Member(b, m) if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::super_) => {
-                                calls.push(m.as_str().to_string())
-                            }
-                            _ => {}
-                        },
-                        _ => {}
-                    })
-                });
-            });
-        }
-        if hit {
-            return true;
-        }
-        let c = self.c;
-        for n in calls {
-            for g in c.funcs.iter().chain(c.overridden.iter()).filter(|g| g.name == n) {
-                let key = format!("{}.{}/{}", g.contract, g.name, g.params.len());
-                if !seen.insert(key) {
-                    continue;
-                }
-                if self.reaches_names(self.fn_stmts(g), names, seen) {
-                    return true;
-                }
-            }
-        }
-        false
+        let targets: Vec<(String, Option<String>)> =
+            names.iter().map(|n| (n.clone(), None)).collect();
+        self.reaches_storage_paths(self.c, stmts, &targets, seen)
     }
 
     /// A function's body statements followed by its modifiers' bodies.
@@ -6356,8 +8309,33 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
-    /// Debit `v` wei from this contract (EVM CALL moves value before the callee runs). With
-    /// `ok`, only when the call succeeds, and success implies the balance covered it.
+    /// The code length term `(sv_blen (sv_code addr __code_epoch))` for `addr`, matching
+    /// `addr.code.length`. Also asserts that the zero address has empty code at this epoch.
+    fn code_len(&mut self, addr: &str) -> Option<String> {
+        let ep =
+            self.env.get("__code_epoch").or_else(|| self.env.get("@host.__code_epoch"))?.t.clone();
+        self.declare_fun("sv_code", 2, "Int");
+        self.declare_fun("sv_blen", 1, "Int");
+        if self.declared_funs.insert(format!("sv_code_zero/{ep}")) {
+            self.smt.send(&format!("(assert (= (sv_blen (sv_code 0 {ep})) 0))\n"));
+        }
+        let len = format!("(sv_blen (sv_code {addr} {ep}))");
+        if self.bound.is_empty() {
+            self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&len).unwrap()));
+        }
+        Some(len)
+    }
+
+    /// Where this contract's balance can't cover sending `v`, when the balance is tracked.
+    fn unfunded(&mut self, v: &str) -> Option<String> {
+        if self.in_library() {
+            let v = v.to_string();
+            return self.with_host(|s| s.unfunded(&v));
+        }
+        let (bal, this) = (self.env.get("__balance")?, self.env.get("this")?);
+        Some(format!("(< (select {} {}) {v})", bal.t, this.t))
+    }
+
     fn send_value(&mut self, v: &str, ok: Option<&str>) {
         if self.in_library() {
             let v = v.to_string();
@@ -6510,6 +8488,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         for (k, v) in &saved {
             if let Some(n) = k.strip_prefix("@host.") {
                 self.env.insert(n.to_string(), v.clone());
@@ -6522,6 +8501,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (k, v) in inner {
             let hk = format!("@host.{k}");
             if self.env.contains_key(&hk) {
+                if crate::prog::CALL_COUNTERS.contains(&k.as_str()) && self.env.contains_key(&k) {
+                    self.env.insert(k, v.clone());
+                }
                 self.env.insert(hk, v);
             } else if k.contains('.') && self.env.contains_key(&k) {
                 self.env.insert(k, v);
@@ -6530,6 +8512,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.c = saved_c;
         r
     }
@@ -6552,6 +8535,19 @@ impl<'p, 'a> Vc<'p, 'a> {
             // outside code may run: it may change what code the created addresses hold
             self.known_code.clear();
         }
+        let in_ctor = self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor");
+        if !self.spec && is_static && !in_ctor && !self.c.invariants.is_empty() {
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before a static external call (read-only reentrancy)",
+                span,
+            );
+        }
         let locked = !self.spec && !is_static && self.lock_held();
         // Entry points the callee can still reach under the lock: the invariants must hold before
         // the call, and afterwards everything those entry points may write is unknown (each of
@@ -6572,6 +8568,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                 items.push((self.eval_spec(inv.expr)?.t, inv));
             }
             self.check_invs(items, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span);
+        } else if locked && !in_ctor && !self.c.invariants.is_empty() {
+            // Even when every mutating entry point is behind the lock, the callee can still
+            // reenter view entry points, which assume the contract invariants.
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (read-only reentrancy)",
+                span,
+            );
         }
         if locked {
             // Under a reentrancy lock the callee cannot run our code, but it can still force ETH
@@ -6650,6 +8659,53 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assume(&v.t);
             }
             self.assume_call_stable(pre_call)?;
+        }
+        Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
+    }
+
+    /// A `delegatecall` executes arbitrary external code directly in this contract's storage
+    /// context (bypassing entry points and any reentrancy lock). It may mutate any non-constant,
+    /// non-immutable contract storage, raw/transient storage, ETH balance, and code epoch, and does
+    /// not necessarily preserve contract invariants, `lock-stable`, or `call-stable` relations.
+    pub(super) fn delegate_call(&mut self, rets: Vec<Ty>, span: Span) -> R<Vec<Val>> {
+        if self.in_library() {
+            return self.with_host(|s| s.delegate_call(rets, span));
+        }
+        self.call_value = None;
+        if self.spec {
+            return Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect());
+        }
+        self.bump_code_epoch();
+        self.known_code.clear();
+        let in_ctor = self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor");
+        if !in_ctor && !self.c.invariants.is_empty() {
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (reentrancy)",
+                span,
+            );
+        }
+        let c = self.c;
+        for sv in c.state.iter().filter(|s| {
+            !s.constant
+                && !s.immutable
+                && s.name != "__time"
+                && !c.frame_ghosts.contains(&s.name)
+                && !crate::prog::CALL_COUNTERS.contains(&s.name.as_str())
+        }) {
+            let v = self.fresh_var(&sv.name, &sv.ty);
+            self.env.insert(sv.name.clone(), v);
+        }
+        for raw in ["__raw", "__traw", "__balance"] {
+            if let Some(cur) = self.env.get(raw).cloned() {
+                let v = self.fresh_var(raw, &cur.ty);
+                self.env.insert(raw.into(), v);
+            }
         }
         Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
     }
@@ -6806,9 +8862,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         match &callee.peel_parens().kind {
             ExprKind::Member(b, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &b.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && m == "wrap"
+                    && self
+                        .prog
+                        .resolve_udvt(Some(self.c), Some(owner.as_str()), un.as_str())
+                        .is_some()
+                {
+                    return Some(un.as_str().to_string());
+                }
                 if let ExprKind::Ident(bn) = &b.peel_parens().kind
                     && m == "wrap"
-                    && self.prog.udvts.contains_key(bn.as_str())
+                    && self.prog.resolve_udvt(Some(self.c), None, bn.as_str()).is_some()
                 {
                     return Some(bn.as_str().to_string());
                 }
@@ -6906,6 +8972,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // Any call into a library while verifying a non-library host runs in the host's frame,
+        // including unqualified sibling calls inside an inlined library function.
+        let library = library
+            || (c.kind == ast::ContractKind::Library
+                && self.host.kind != ast::ContractKind::Library);
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure is >= 0 here and smaller at the call's arguments.
         let mut measured = false;
@@ -7082,17 +9153,31 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         let saved_raw_enums = std::mem::take(&mut self.raw_enums);
         let saved_old = self.old.take();
         let saved_c = std::mem::replace(&mut self.c, c);
-        let caller_lib = saved_c.kind == ast::ContractKind::Library;
+        let host_state = &self.host.state;
         for (k, v) in &saved_env {
             if k.contains('.') || k == "this" || (!library && c.state.iter().any(|s| &s.name == k))
             {
                 self.env.insert(k.clone(), v.clone());
-            } else if library && !caller_lib && saved_c.state.iter().any(|s| &s.name == k) {
-                // the caller's state stays live, out of reach of the library's names
+            } else if library
+                && host_state.iter().any(|s| &s.name == k)
+                && !saved_env.contains_key(&format!("@host.{k}"))
+            {
+                // the host contract's state stays live, out of reach of the library's names
                 self.env.insert(format!("@host.{k}"), v.clone());
+            }
+        }
+        // a library's call counters are its caller's: the library runs in the caller's frame
+        if library {
+            for k in crate::prog::CALL_COUNTERS {
+                if c.state.iter().any(|s| s.name == k)
+                    && let Some(hv) = self.env.get(&format!("@host.{k}")).cloned()
+                {
+                    self.env.insert(k.to_string(), hv);
+                }
             }
         }
         for ((n, ty), a) in f.params.iter().zip(&args) {
@@ -7100,7 +9185,22 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
         let result = (|| -> R<Vec<Val>> {
-            if f.has_contract() {
+            // A `public` function's contract was proved under its external-entry assumptions
+            // (`msg.value == 0` when non-payable; `address(this).balance >= msg.value` when
+            // payable). An internal call from a payable or standalone internal caller skips the
+            // external dispatcher, so inline the body when possible instead of assuming those
+            // external-entry facts; otherwise check them at the call site.
+            let inline_public = f.is_entry()
+                && !library
+                && !self.non_payable_entry
+                && !f.trusted
+                && !f.opaque
+                && f.decreases.is_none()
+                && f.item.body.is_some()
+                && self.depth < 8
+                && !self.reaches_current(f)
+                && !self.unfolding.iter().any(|(cn, nm)| cn == &f.contract && nm == &f.name);
+            if f.has_contract() && !inline_public {
                 for r in &f.requires {
                     let v = self.eval_spec(r.expr)?;
                     self.check(
@@ -7123,6 +9223,35 @@ impl<'p, 'a> Vc<'p, 'a> {
                         f.name
                     );
                     self.check_invs(items, &kind, span);
+                    if !self.non_payable_entry {
+                        if f.item.header.state_mutability() == ast::StateMutability::Payable {
+                            if let (Some(bal), Some(this), Some(val)) = (
+                                self.env.get("__balance").cloned(),
+                                self.env.get("this").cloned(),
+                                self.env.get("msg.value").cloned(),
+                            ) {
+                                self.check(
+                                    &format!("(>= (select {} {}) {})", bal.t, this.t, val.t),
+                                    &format!(
+                                        "address(this).balance must be at least msg.value at an internal call of payable public function `{}` (its contract assumes external value credit)",
+                                        f.name
+                                    ),
+                                    span,
+                                    None,
+                                );
+                            }
+                        } else if let Some(val) = self.env.get("msg.value").cloned() {
+                            self.check(
+                                &format!("(= {} 0)", val.t),
+                                &format!(
+                                    "msg.value must be 0 at an internal call of non-payable public function `{}` (its contract assumes the external callvalue check)",
+                                    f.name
+                                ),
+                                span,
+                                None,
+                            );
+                        }
+                    }
                 }
                 // Its body is not executed here, so whether it reverts is known only through
                 // its succeeds-if: without one, the call may revert. A callee that can call back
@@ -7148,33 +9277,62 @@ impl<'p, 'a> Vc<'p, 'a> {
                 for ck in &f.checks {
                     self.runtime_check(ck)?;
                 }
+                if library
+                    && !f.trusted
+                    && self.calls_out(c, f.item, &mut FxHashSet::default())
+                    && !self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor")
+                    && !self.host.invariants.is_empty()
+                {
+                    let kind = if f.is_static() {
+                        "contract invariant must hold before a static external call (read-only reentrancy)"
+                    } else {
+                        "contract invariant must hold before an external call (reentrancy)"
+                    };
+                    self.with_host(|s| -> R<()> {
+                        let hc = s.c;
+                        let mut items = vec![];
+                        for inv in &hc.invariants {
+                            items.push((s.eval_spec(inv.expr)?.t, inv));
+                        }
+                        s.check_invs(items, kind, span);
+                        Ok(())
+                    })?;
+                }
                 self.old = Some(self.env.clone());
+                let has_modifies = !f.modifies.is_empty();
                 let under_lock = if library { None } else { self.modset_under_lock(f) };
                 let keep_invs = under_lock.as_ref().and_then(|(_, own)| own.clone());
-                if let Some(ms) = under_lock
+                let ms: FieldModset = under_lock
                     .map(|(ms, _)| Some(ms))
-                    .unwrap_or_else(|| self.modset(f, &mut FxHashSet::default()))
-                    .map(Some)
+                    .unwrap_or_else(|| self.modset_paths(f, &mut FxHashSet::default()))
                     .unwrap_or_else(|| {
-                        Some(
-                            c.state
-                                .iter()
-                                .filter(|s| !s.constant && !s.immutable)
-                                .map(|s| s.name.clone())
-                                .collect(),
-                        )
-                    })
-                {
-                    for n in ms {
-                        if let Some(sv) = c.state.iter().find(|s| s.name == n) {
-                            let v = self.fresh_var(&n, &sv.ty);
-                            self.env.insert(n, v);
-                        } else if let Some(hv) = self.env.get(&format!("@host.{n}")).cloned() {
-                            // raw/transient storage a library writes with sstore/tstore
-                            let v = self.fresh_var(&n, &hv.ty);
-                            self.env.insert(format!("@host.{n}"), v);
-                        }
+                        c.state
+                            .iter()
+                            .filter(|s| !s.constant && !s.immutable)
+                            .map(|s| (s.name.clone(), None))
+                            .collect()
+                    });
+                for (n, flds) in ms {
+                    if has_modifies && !is_builtin_state(&n) {
+                        continue;
                     }
+                    if c.state.iter().any(|s| s.name == n) {
+                        self.havoc_var(&n, &n, flds.as_ref());
+                        if library && crate::prog::CALL_COUNTERS.contains(&n.as_str()) {
+                            let hk = format!("@host.{n}");
+                            if self.env.contains_key(&hk)
+                                && let Some(v) = self.env.get(&n).cloned()
+                            {
+                                self.env.insert(hk, v);
+                            }
+                        }
+                    } else if self.env.contains_key(&format!("@host.{n}")) {
+                        // raw/transient storage a library writes with sstore/tstore
+                        self.havoc_var(&format!("@host.{n}"), &n, flds.as_ref());
+                    }
+                }
+                if has_modifies {
+                    self.apply_modifies(f)?;
                 }
                 if let Some(own) = keep_invs {
                     let c = self.c;
@@ -7182,6 +9340,24 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.spec_state_names(inv.expr).iter().all(|n| !own.contains(n)) {
                             let v = self.eval_spec(inv.expr)?;
                             self.assume(&v.t);
+                        }
+                    }
+                }
+                // A library function runs in this frame: the calls it makes count in this frame's
+                // call counters, whatever else it is trusted not to touch (a view or pure one
+                // only STATICCALLs).
+                if library && self.calls_out(c, f.item, &mut FxHashSet::default()) {
+                    for k in crate::prog::CALL_COUNTERS {
+                        if f.is_static() && k != "__staticcalls" {
+                            continue;
+                        }
+                        let hk = format!("@host.{k}");
+                        if let Some(hv) = self.env.get(&hk).cloned() {
+                            let v = self.fresh_var(k, &hv.ty);
+                            if c.state.iter().any(|s| s.name == k) {
+                                self.env.insert(k.to_string(), v.clone());
+                            }
+                            self.env.insert(hk, v);
                         }
                     }
                 }
@@ -7232,7 +9408,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.with_host(|s| s.assume_call_stable(pre))?;
                     }
                 }
-                if !f.is_static() {
+                if !f.is_static() && !has_modifies {
                     for (i, p) in f.item.header.parameters.iter().enumerate() {
                         if p.data_location == Some(ast::DataLocation::Storage) {
                             let (n, ty) = &f.params[i];
@@ -7299,9 +9475,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let z = self.zero_var(ty);
                     self.env.insert(n.clone(), z);
                 }
-                for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+                for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
                     if p.data_location == Some(ast::DataLocation::Storage) {
-                        self.slocals.insert(n.clone());
+                        self.slocals.insert(n.clone(), ty.clone());
                     }
                 }
                 self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
@@ -7340,7 +9516,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     });
                     let mut ok = true;
                     for i in ids {
-                        if cap.contains_key(&i) || c.state.iter().any(|s| s.name == i) {
+                        if cap.contains_key(&i)
+                            || c.state.iter().any(|s| s.name == i)
+                            || self.host.state.iter().any(|s| s.slot.is_some() && s.name == i)
+                        {
                             continue;
                         }
                         if self.aliases.contains_key(&i) {
@@ -7349,20 +9528,29 @@ impl<'p, 'a> Vc<'p, 'a> {
                             cap.insert(i, v.clone());
                         }
                     }
-                    if ok && !library {
-                        ra = Some((t, cap));
+                    let roots = self.lval_roots(t, c, &mut FxHashSet::default());
+                    let host_slot = !roots.is_empty()
+                        && roots.iter().all(|r| {
+                            self.host.state.iter().any(|s| s.slot.is_some() && s.name == *r)
+                        });
+                    if ok && (!library || host_slot) {
+                        let owner = self.alias_owner.get(n).copied().or(if library {
+                            Some(c)
+                        } else {
+                            None
+                        });
+                        ra = Some((t, cap, owner));
                     }
                 }
                 break;
             }
-            self.ret_alias_out = ra;
             for (n, _) in &f.rets {
                 self.check_raw_enum(n, span)?;
             }
             for (n, _) in &f.rets {
                 match self.aliases.get(n).copied() {
                     // a storage return variable pointed somewhere: its current value
-                    Some(t) => out.push(self.eval(t)?),
+                    Some(_) => out.push(self.with_alias(n, |s, t| s.eval(t))?),
                     None => out.push(
                         self.env
                             .get(n)
@@ -7371,6 +9559,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ),
                 }
             }
+            // Set after `self.eval(t)` above: evaluating `t` may itself call a
+            // storage-returning helper and overwrite `ret_alias_out`.
+            self.ret_alias_out = ra;
             for (i, p) in f.item.header.parameters.iter().enumerate() {
                 if Self::writes_back(p, &f.params[i].1) {
                     out.push(self.env[&f.params[i].0].clone());
@@ -7383,6 +9574,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.old = saved_old;
         self.c = saved_c;
         let mut rets = result?;
@@ -7401,14 +9593,23 @@ impl<'p, 'a> Vc<'p, 'a> {
         {
             self.assume(&format!("(= {} {uf})", rets[0].t));
         }
+        let caller_lib = self.in_library();
         for (k, v) in callee_env {
-            if let Some(n) = k.strip_prefix("@host.").filter(|_| !caller_lib) {
-                if self.env.contains_key(n) {
-                    self.env.insert(n.to_string(), v);
-                }
+            if !caller_lib
+                && let Some(n) = k.strip_prefix("@host.")
+                && self.env.contains_key(n)
+            {
+                self.env.insert(n.to_string(), v);
             } else if self.env.contains_key(&k)
                 && (k.contains('.') || (!library && c.state.iter().any(|s| s.name == k)))
             {
+                if caller_lib
+                    && let Some(cn) = k.strip_prefix("@host.")
+                    && crate::prog::CALL_COUNTERS.contains(&cn)
+                    && self.env.contains_key(cn)
+                {
+                    self.env.insert(cn.to_string(), v.clone());
+                }
                 self.env.insert(k, v);
             }
         }
@@ -7748,11 +9949,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         _ => None,
                                     };
                                     let abi = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if l.as_str() == "abi");
+                                    let udvt = (matches!(&b.peel_parens().kind, ExprKind::Ident(l)
+                                        if self.prog.resolve_udvt(Some(self.c), None, l.as_str()).is_some())
+                                        || matches!(&b.peel_parens().kind, ExprKind::Member(b2, un)
+                                            if matches!(&b2.peel_parens().kind, ExprKind::Ident(o)
+                                                if self.prog.resolve_udvt(Some(self.c), Some(o.as_str()), un.as_str()).is_some())))
+                                        && matches!(m.as_str(), "wrap" | "unwrap");
                                     if let Some(lib) = lib {
                                         callees.extend(lib.funcs.iter().filter(|g| {
                                             g.name == m.as_str() && g.params.len() == n
                                         }));
-                                    } else if !abi {
+                                    } else if !abi && !udvt {
                                         let using = self.prog.using_fns(m.as_str(), n);
                                         if using.is_empty() {
                                             ok = false;
@@ -7782,6 +9989,74 @@ impl<'p, 'a> Vc<'p, 'a> {
         l
     }
 
+    /// The 32 bytes of untracked bytes `b` from byte `off` on, as a `bytes32`, the bytes past
+    /// the end of `b` read as zero: what `calldataload` reads of calldata, and what a conversion
+    /// to `bytesN` keeps the leading bytes of. A function of the bytes and the offset, so two
+    /// evaluations (in code and in a spec) agree, and nothing else is known of it.
+    fn bytes_word(&mut self, b: &str, off: &str) -> String {
+        self.declare_fun("sv_bword", 2, "Int");
+        self.ret_bound("sv_bword", &Ty::Bytes(256));
+        let w = format!("(sv_bword {b} {off})");
+        if self.bound.is_empty() && self.declared_funs.insert(format!("{w}/range")) {
+            self.smt.send(&format!("(assert {})\n", Ty::Bytes(256).range(&w).unwrap()));
+        }
+        self.link_msg_sig();
+        w
+    }
+
+    /// `msg.sig` is the first four bytes of the calldata: the EVM has no selector of its own,
+    /// and Solidity reads `msg.sig` as `calldataload(0) >> 224`, which pads calldata shorter than
+    /// four bytes with zeros on the right exactly as `bytes4(msg.data)` does. So the equation
+    /// holds in every call, whatever its entry point (a function, `fallback`, `receive`) and
+    /// however short its calldata. Stated once per function, when a word of some bytes is first
+    /// read, about the calldata of the call being verified: the specs of an interface function
+    /// are evaluated without one, since the callee's calldata is another.
+    fn link_msg_sig(&mut self) {
+        let (Some(sig), Some(data)) = (self.env.get("msg.sig"), self.env.get("msg.data")) else {
+            return;
+        };
+        let fact =
+            format!("(assert (= {} (div (sv_bword {} 0) {})))\n", sig.t, data.t, num(&pow2(224)));
+        if self.declared_funs.insert("msg.sig/calldata".into()) {
+            self.smt.send(&fact);
+        }
+    }
+
+    /// The slice `b[lo:hi]` of untracked bytes: a function of the bytes and the bounds, so the
+    /// same slice is the same value wherever it is evaluated, in code and in specs. `ok` says
+    /// that the bounds are those of a slice (`0 <= lo <= hi <= b.length`), and what is known of
+    /// the slice is known only there, since a spec may name a slice whose bounds do not hold:
+    ///
+    /// - it has `hi - lo` bytes;
+    /// - its first word is that of `b` at `lo` (its byte `i` is byte `lo + i` of `b`): all of it
+    ///   when the slice has 32 bytes or more, and its leading `hi - lo` bytes followed by zeros
+    ///   (the padding past the slice's end) when the slice is shorter. The shorter case is stated
+    ///   for a length that is a numeral only, which keeps the divisor a constant;
+    /// - the slice of all of `b` is `b`.
+    fn bytes_slice(&mut self, b: &str, lo: &str, hi: &str, ok: &str) -> String {
+        self.declare_fun("sv_bslice", 3, "Int");
+        let s = format!("(sv_bslice {b} {lo} {hi})");
+        // inside a quantifier the bounds may name its variables: the slice is only a function
+        if !self.bound.is_empty() || !self.declared_funs.insert(format!("{s}/facts")) {
+            return s;
+        }
+        let (len, blen) = (self.opaque_len(&s), self.opaque_len(b));
+        let (w, wb) = (self.bytes_word(&s, "0"), self.bytes_word(b, lo));
+        let mut facts = format!(
+            "(assert (=> {ok} (= {len} (- {hi} {lo}))))\n\
+             (assert (=> (and {ok} (<= 32 (- {hi} {lo}))) (= {w} {wb})))\n\
+             (assert (=> (and (= {lo} 0) (= {hi} {blen})) (= {s} {b})))\n"
+        );
+        if let (Ok(lo), Ok(hi)) = (lo.parse::<u64>(), hi.parse::<u64>())
+            && let Some(k) = hi.checked_sub(lo).filter(|k| *k < 32)
+        {
+            let pad = num(&pow2(8 * (32 - k as u32)));
+            facts.push_str(&format!("(assert (=> {ok} (= {w} (* (div {wb} {pad}) {pad}))))\n"));
+        }
+        self.smt.send(&facts);
+        s
+    }
+
     /// A memory allocation of n items of size bytes panics when the free memory pointer would
     /// pass 2^64 (it starts below 2^32, see the assembly model).
     fn alloc_limit(&mut self, n: &str, size: u32) {
@@ -7797,15 +10072,16 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn unfoldings(&self, f: &'p Func<'a>) -> usize {
         let key = (f.contract.clone(), f.name.clone());
         let on_stack = self.unfolding.iter().filter(|k| **k == key).count();
-        on_stack + usize::from(self.cur_fn.as_ref().is_some_and(|(_, n)| *n == f.name))
+        on_stack + usize::from(self.cur_fn.as_ref() == Some(&key))
     }
 
     /// Whether internal function f is, or can call back into, the function being verified.
-    /// Calls are matched by name alone, over every contract's functions and the modifiers they
+    /// Transitive calls are matched by name over every contract's functions and the modifiers they
     /// use, which can only find more paths.
     fn reaches_current(&self, f: &'p Func<'a>) -> bool {
-        let Some((_, cf)) = self.cur_fn.clone() else { return false };
-        f.name == cf || self.calls_reach(self.fn_stmts(f), &cf, &mut FxHashSet::default())
+        let Some((cc, cf)) = self.cur_fn.clone() else { return false };
+        (f.contract == cc && f.name == cf)
+            || self.calls_reach(self.fn_stmts(f), &cf, &mut FxHashSet::default())
     }
 
     fn calls_reach(
@@ -7926,7 +10202,54 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok((!cap.is_empty()).then_some(cap))
     }
 
-    /// Runs f with the variables of cap set to their captured values, then restores them.
+    /// Decodes a struct value from `abi.decode`, modelling scalar fields (and nested structs) as
+    /// deterministic uninterpreted functions of `decode_src` so specs and code agree on repeated
+    /// decodes of the same bytes.
+    fn decode_struct(&mut self, sn: &str, prefix: &str, decode_src: Option<&str>) -> String {
+        let fields = self.prog.struct_fields(sn).cloned().unwrap_or_default();
+        let mut ts = vec![];
+        let mut lens = vec![];
+        for (f, fty) in &fields {
+            if let Ty::Struct(inner) = fty {
+                ts.push(self.decode_struct(inner, &format!("{prefix}.{f}"), decode_src));
+            } else if let (
+                Some(src),
+                Ty::Bool
+                | Ty::Uint(_)
+                | Ty::Bytes(_)
+                | Ty::Int(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Enum(..),
+            ) = (decode_src, fty)
+            {
+                let fn_name = format!("|sv_decode.{prefix}.{f}|");
+                self.declare_fun(&fn_name, 1, &fty.sort());
+                let app = format!("({fn_name} {src})");
+                if let Some(r) = fty.range(&format!("({fn_name} sv_b)"))
+                    && self.declared_funs.insert(format!("{fn_name}/range"))
+                {
+                    self.smt.send(&format!(
+                        "(assert (forall ((sv_b Int)) (! {r} :pattern (({fn_name} sv_b)))))\n"
+                    ));
+                }
+                ts.push(app);
+            } else {
+                let v = self.fresh_var(f, fty);
+                if matches!(fty, Ty::Arr(_, None)) {
+                    lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
+                }
+                ts.push(v.t);
+            }
+        }
+        ts.extend(lens);
+        if ts.is_empty() {
+            format!("|S.{sn}.zero|")
+        } else {
+            format!("(|mk.{sn}| {})", ts.join(" "))
+        }
+    }
+
     fn with_env<T>(&mut self, cap: Env, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let mut saved = vec![];
         for (k, v) in cap {
@@ -7953,7 +10276,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
     ) -> R<Vec<Option<Env>>> {
         let mut caps = vec![];
-        let mut roots: Vec<String> = vec![];
+        let mut paths: Vec<(String, Option<String>)> = vec![];
         // Memory arguments are written back too: one object passed twice would be written back
         // twice, the later copy winning, while the callee's writes through either name were
         // visible through the other.
@@ -7980,30 +10303,48 @@ impl<'p, 'a> Vc<'p, 'a> {
                 caps.push(None);
                 continue;
             }
+            // A `view`/`pure` function cannot write storage, so a copy of a storage argument is
+            // exact without write-back or aliasing restrictions.
+            if f.is_static() {
+                caps.push(None);
+                continue;
+            }
             let a = args[i];
-            let mut r = walk::root(a);
-            if let [n] = &r[..]
+            let mut ps = self.lval_storage_paths(a, self.c, &mut FxHashSet::default());
+            if let [(n, fld)] = &ps[..]
                 && let Some(t) = self.aliases.get(n)
             {
-                r = walk::root(t);
+                let fld = fld.clone();
+                let aowner = self.alias_owner.get(n).copied().unwrap_or(self.c);
+                ps = self
+                    .lval_storage_paths(t, aowner, &mut FxHashSet::default())
+                    .into_iter()
+                    .map(|(r, f)| (r, f.or_else(|| fld.clone())))
+                    .collect();
             }
-            for n in &r {
-                if roots.contains(n) {
+            for pth in &ps {
+                if paths.iter().any(|o| Self::storage_paths_overlap(o, pth)) {
                     return Err((
                         span,
                         format!("two storage arguments of `{}` may name the same storage", f.name),
                     ));
                 }
             }
-            // A library reaches the caller's storage only through its storage arguments.
-            let library = self
-                .prog
-                .contract(&f.contract)
-                .is_some_and(|c| c.kind == ast::ContractKind::Library);
-            let names: FxHashSet<String> = r.iter().cloned().collect();
-            if !library
-                && !names.is_empty()
-                && self.reaches_names(self.fn_stmts(f), &names, &mut FxHashSet::default())
+            // Filter to contract state variables so a caller's storage parameter name (e.g.
+            // `entry`) is not confused with a callee parameter of the same name.
+            let callee_owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+            let state_ps: Vec<(String, Option<String>)> = ps
+                .iter()
+                .filter(|(r, _)| self.host.state.iter().any(|s| s.name == *r) || r == "*")
+                .cloned()
+                .collect();
+            if !state_ps.is_empty()
+                && self.reaches_storage_paths(
+                    callee_owner,
+                    self.fn_stmts(f),
+                    &state_ps,
+                    &mut FxHashSet::default(),
+                )
             {
                 return Err((
                     span,
@@ -8028,7 +10369,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ),
                 ));
             }
-            roots.extend(r);
+            paths.extend(ps);
             caps.push(self.index_capture(a)?);
         }
         Ok(caps)
@@ -8048,7 +10389,7 @@ fn enum_index(p: &Program<'_>, e: &str, m: &str) -> Option<usize> {
     p.enum_variants.get(&format!("{e}.{m}")).copied()
 }
 
-pub(crate) fn ty_of<'a>(p: &Program<'a>, t: &'a ast::Type<'a>) -> Ty {
+pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: Option<&Contract<'a>>, t: &'a ast::Type<'a>) -> Ty {
     use ast::{ElementaryType as E, TypeKind as K};
     match &t.kind {
         K::Elementary(e) => match e {
@@ -8059,25 +10400,32 @@ pub(crate) fn ty_of<'a>(p: &Program<'a>, t: &'a ast::Type<'a>) -> Ty {
             E::FixedBytes(n) => Ty::Bytes(n.bytes() as u16 * 8),
             _ => Ty::Opaque,
         },
-        K::Mapping(m) => Ty::Map(Box::new(ty_of(p, &m.key)), Box::new(ty_of(p, &m.value))),
+        K::Mapping(m) => {
+            Ty::Map(Box::new(ty_of(p, scope, &m.key)), Box::new(ty_of(p, scope, &m.value)))
+        }
         K::Array(a) => Ty::Arr(
-            Box::new(ty_of(p, &a.element)),
+            Box::new(ty_of(p, scope, &a.element)),
             a.size.as_deref().and_then(|e| crate::prog::array_size(&p.const_sizes, e)),
         ),
         K::Function(f) if f.visibility() != Some(ast::Visibility::External) => {
-            let params = f.parameters.iter().map(|v| ty_of(p, &v.ty)).collect();
-            let rets = f.returns().iter().map(|v| ty_of(p, &v.ty)).collect();
+            let params = f.parameters.iter().map(|v| ty_of(p, scope, &v.ty)).collect();
+            let rets = f.returns().iter().map(|v| ty_of(p, scope, &v.ty)).collect();
             Ty::Fn(Box::new((params, rets)))
         }
         K::Custom(path) => {
-            let n = path.last().as_str();
-            if let Some(k) = p.enums.get(n) {
-                Ty::Enum(n.into(), *k)
-            } else if p.contract(n).is_some() {
+            let segs: Vec<&str> = path.segments().iter().map(|s| s.as_str()).collect();
+            let (qual, n) = match segs.as_slice() {
+                [.., q, n] => (Some(*q), *n),
+                [n] => (None, *n),
+                [] => (None, ""),
+            };
+            if let Some((canon, k)) = p.resolve_enum(scope, qual, n) {
+                Ty::Enum(canon.into(), k)
+            } else if qual.is_none() && p.contract(n).is_some() {
                 Ty::Contract(n.into())
-            } else if p.struct_fields(n).is_some() {
-                Ty::Struct(n.into())
-            } else if let Some(u) = p.udvts.get(n) {
+            } else if let Some(canon) = p.resolve_struct(scope, qual, n) {
+                Ty::Struct(canon.into())
+            } else if let Some((_, u)) = p.resolve_udvt(scope, qual, n) {
                 u.clone()
             } else {
                 Ty::Opaque
@@ -8229,10 +10577,15 @@ enum Residual {
 
 /// Decides each residual (a universal statement over a model's values, as z3's evaluator left
 /// it, or `false`) with one fresh z3 run.
-fn decide_residuals(rs: &[(usize, Vec<usize>, crate::sexp::Sexp)], ms: u64) -> Vec<Residual> {
+fn decide_residuals(
+    dt_decls: &str,
+    rs: &[(usize, Vec<usize>, crate::sexp::Sexp)],
+    ms: u64,
+) -> Vec<Residual> {
     use crate::sexp::Sexp;
     let mut out = vec![Residual::Unknown; rs.len()];
     let mut script = String::from("(set-option :timeout 2000)\n");
+    script.push_str(dt_decls);
     let mut asked = vec![];
     for (i, (_, _, r)) in rs.iter().enumerate() {
         if r.as_atom() == Some("false") {

@@ -14,6 +14,6 @@ contract SpecErrors {
 
     function orphan() external {
         x = 1;
-        /// @custom:ghost x = 2
+        /// @custom:invariant x == 2
     }
 }

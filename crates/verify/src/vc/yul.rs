@@ -481,7 +481,7 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// `n.slot` / `n.offset` of a state variable in assembly, or None when `n` is not one.
     fn y_state_slot(&mut self, cx: &Yc<'a>, span: Span, n: &str, f: &str) -> R<Option<String>> {
-        if Self::is_local(cx, n) || self.aliases.contains_key(n) || self.slocals.contains(n) {
+        if Self::is_local(cx, n) || self.aliases.contains_key(n) || self.slocals.contains_key(n) {
             return Ok(None);
         }
         let Some(sv) = self.c.state.iter().find(|s| s.name == n) else { return Ok(None) };
@@ -1271,6 +1271,46 @@ impl<'p, 'a> Vc<'p, 'a> {
         p: &'a ast::AstPath<'a>,
         v: String,
     ) -> R<()> {
+        // ERC-7201 / fixed-slot storage pointer assignment: `$.slot := CONST` (or `r.slot :=
+        // slot`).
+        if let [ptr_seg, field_seg] = p.segments()
+            && field_seg.name == sym::slot
+            && let Some(ptr_ty) = self.slocals.get(ptr_seg.as_str()).cloned()
+        {
+            let Ok(slot_val) = v.trim().parse::<BigInt>() else {
+                return unsupported(
+                    span,
+                    format!(
+                        "assembly assignment `{}.slot := ...` requires a compile-time constant slot",
+                        ptr_seg.as_str()
+                    ),
+                );
+            };
+            let Some((_, sv_ty, sv_expr)) = self.host.slot_vars.get(&slot_val) else {
+                return unsupported(
+                    span,
+                    format!(
+                        "assembly assignment `{}.slot := 0x{slot_val:x}` is not a modelled fixed-slot storage struct",
+                        ptr_seg.as_str()
+                    ),
+                );
+            };
+            if sv_ty != &ptr_ty {
+                return unsupported(
+                    span,
+                    format!(
+                        "storage slot 0x{slot_val:x} assigned to `{}` of type {}, expected {}",
+                        ptr_seg.as_str(),
+                        ptr_ty.name(),
+                        sv_ty.name()
+                    ),
+                );
+            }
+            let ptr_name = ptr_seg.as_str().to_string();
+            self.aliases.insert(ptr_name.clone(), *sv_expr);
+            self.alias_env.remove(&ptr_name);
+            return Ok(());
+        }
         let n = self.y_path(span, p)?;
         if Self::is_local(cx, &n) {
             self.y_set_local(&n, v);
@@ -2185,10 +2225,63 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .ok_or((span, format!("`{name}()` is not available here")))?;
                 one(v.t)
             }
+            "extcodesize" => {
+                want(1)?;
+                match self.code_len(&a[0]) {
+                    Some(len) => one(len),
+                    None => one(self.y_fresh(span, name)?),
+                }
+            }
+            "extcodehash" => {
+                want(1)?;
+                if let Some(ep) = self
+                    .env
+                    .get("__code_epoch")
+                    .or_else(|| self.env.get("@host.__code_epoch"))
+                    .cloned()
+                {
+                    self.declare_fun("sv_codehash", 2, "Int");
+                    let t = format!("(sv_codehash {} {})", a[0], ep.t);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
+            "balance" => {
+                want(1)?;
+                if let Some(bal) =
+                    self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned()
+                {
+                    let t = format!("(select {} {})", bal.t, a[0]);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
+            "selfbalance" => {
+                want(0)?;
+                if let (Some(bal), Some(this)) = (
+                    self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned(),
+                    self.env.get("this").cloned(),
+                ) {
+                    let t = format!("(select {} {})", bal.t, this.t);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
             "gas" | "gasprice" | "returndatasize" | "coinbase" | "basefee" | "blobbasefee"
             | "prevrandao" | "difficulty" | "gaslimit" | "msize" | "codesize" | "calldatasize"
-            | "selfbalance" | "balance" | "extcodesize" | "extcodehash" | "blockhash"
-            | "blobhash" => one(self.y_fresh(span, name)?),
+            | "blockhash" | "blobhash" => one(self.y_fresh(span, name)?),
             "pop" | "log0" | "log1" | "log2" | "log3" | "log4" => Ok(vec![]),
             "revert" | "invalid" => {
                 if self.spec {
@@ -2403,14 +2496,28 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 one(r)
             }
+            "delegatecall" => {
+                want(6)?;
+                if self.spec {
+                    return unsupported(span, "assembly `delegatecall` inside a spec evaluation");
+                }
+                // runs arbitrary external code in this contract's storage context
+                self.y_clobber(cx, span, &a[4], &a[5])?;
+                self.count_call("__delegatecalls", &a[1], None);
+                self.delegate_call(vec![], span)?;
+                let ok = self.decl("delegatecall", &Ty::Bool);
+                one(Self::y_flagt(&ok))
+            }
             "staticcall" => {
                 want(6)?;
                 if self.spec {
                     return unsupported(span, "assembly `staticcall` inside a spec evaluation");
                 }
-                // the output buffer becomes unknown; the result is an arbitrary success flag
+                // the output buffer becomes unknown; the result is an arbitrary success flag;
+                // the callee cannot mutate state, but can still reenter view entry points
                 self.y_clobber(cx, span, &a[4], &a[5])?;
                 self.count_call("__staticcalls", &a[1], None);
+                self.external_call(vec![], true, span)?;
                 let ok = self.decl("staticcall", &Ty::Bool);
                 one(Self::y_flagt(&ok))
             }
@@ -2451,6 +2558,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             return not_spec("recursion");
         }
         let saved_env = self.env.clone();
+        let saved_aliases = std::mem::take(&mut self.aliases);
+        let saved_slocals = std::mem::take(&mut self.slocals);
+        let saved_alias_env = std::mem::take(&mut self.alias_env);
         let saved_c = std::mem::replace(&mut self.c, c);
         for ((n, ty), a) in f.params.iter().zip(args) {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
@@ -2458,6 +2568,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (n, ty) in &f.rets {
             let z = self.zero_var(ty);
             self.env.insert(n.clone(), z);
+        }
+        for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
+            if p.data_location == Some(ast::DataLocation::Storage) {
+                self.slocals.insert(n.clone(), ty.clone());
+            }
         }
         self.depth += 1;
         let fname = f.name.clone();
@@ -2474,7 +2589,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 };
                 match &s.kind {
                     StmtKind::DeclSingle(v)
-                        if v.data_location != Some(ast::DataLocation::Storage) =>
+                        if v.data_location != Some(ast::DataLocation::Storage)
+                            || v.initializer.is_some() =>
                     {
                         let ty = self.ty_of_decl(&v.ty);
                         let val = match &v.initializer {
@@ -2504,7 +2620,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 }
                                 self.eval_multi(e)
                             }
-                            None => Ok(f.rets.iter().map(|(n, _)| self.env[n].clone()).collect()),
+                            None => f
+                                .rets
+                                .iter()
+                                .map(|(n, _)| match self.aliases.get(n).copied() {
+                                    Some(t) => self.eval(t),
+                                    None => Ok(self.env[n].clone()),
+                                })
+                                .collect(),
                         };
                     }
                     StmtKind::If(..)
@@ -2515,10 +2638,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                     _ => return bad("unsupported statement"),
                 }
             }
-            Ok(f.rets.iter().map(|(n, _)| self.env[n].clone()).collect())
+            f.rets
+                .iter()
+                .map(|(n, _)| match self.aliases.get(n).copied() {
+                    Some(t) => self.eval(t),
+                    None => Ok(self.env[n].clone()),
+                })
+                .collect()
         })();
         self.depth -= 1;
         self.env = saved_env;
+        self.aliases = saved_aliases;
+        self.slocals = saved_slocals;
+        self.alias_env = saved_alias_env;
         self.c = saved_c;
         let mut out = r?;
         for (v, (_, ty)) in out.iter_mut().zip(&f.rets) {
@@ -2621,10 +2753,17 @@ pub(super) fn asm_effects(
                 "tstore" => {
                     out.insert("__traw".into());
                 }
+                "staticcall" => {
+                    out.insert("__staticcalls".into());
+                }
                 // under a held reentrancy lock a call or creation reaches only the entry points
                 // still open, whose writes the caller adds (modset_under_lock)
                 "call" if lock => {}
-                "call" | "callcode" | "delegatecall" | "selfdestruct" => *all = true,
+                "delegatecall" => {
+                    out.insert("__delegatecalls".into());
+                    *all = true;
+                }
+                "call" | "callcode" | "selfdestruct" => *all = true,
                 _ => {}
             }
             for a in c.arguments.iter() {
@@ -2637,7 +2776,10 @@ pub(super) fn asm_effects(
         match &s.kind {
             K::Block(b) => asm_effects(b, out, all, lock, quiet),
             K::AssignSingle(p, e) => {
-                out.insert(p.segments()[0].as_str().to_string());
+                // Rebinding `$.slot` moves a storage pointer rather than writing storage.
+                if !(p.segments().len() == 2 && p.segments()[1].name == sym::slot) {
+                    out.insert(p.segments()[0].as_str().to_string());
+                }
                 ex(e, out, all, lock, quiet);
             }
             K::AssignMulti(ps, e) => {
@@ -2799,8 +2941,103 @@ pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
     out
 }
 
-/// Whether an assembly block may remove its contract's code or run other code in its place
-/// (`selfdestruct`, `delegatecall`, `callcode`).
+/// Whether an assembly block may write memory or make a Solidity memory reference point elsewhere:
+/// a store or copy into memory, a call (whose output lands in memory), or an assignment to an
+/// outer non-scalar name, which may move `n` or make another memory reference alias it for the
+/// Solidity code after. Assigning only Yul locals or known scalar Solidity names (`scalar_names`,
+/// e.g. `addr := create2(...)` or `len := mload(b)`) leaves what `n` points to unchanged.
+pub(super) fn asm_may_write_through(b: &yul::Block<'_>, scalar_names: &FxHashSet<String>) -> bool {
+    fn ex(e: &yul::Expr<'_>) -> bool {
+        match &e.kind {
+            yul::ExprKind::Call(c) => {
+                matches!(
+                    c.name.as_str(),
+                    "mstore"
+                        | "mstore8"
+                        | "mcopy"
+                        | "calldatacopy"
+                        | "codecopy"
+                        | "extcodecopy"
+                        | "returndatacopy"
+                        | "datacopy"
+                        | "call"
+                        | "staticcall"
+                        | "delegatecall"
+                        | "callcode"
+                        | "verbatim"
+                ) || c.name.as_str().starts_with("verbatim")
+                    || c.arguments.iter().any(ex)
+            }
+            _ => false,
+        }
+    }
+    fn walk_block(
+        b: &yul::Block<'_>,
+        scalar_names: &FxHashSet<String>,
+        yul_locals: &mut FxHashSet<String>,
+    ) -> bool {
+        let mut added = vec![];
+        let is_safe_lhs = |p: &ast::PathSlice, locals: &FxHashSet<String>| -> bool {
+            let segs = p.segments();
+            segs.len() == 1 && {
+                let s = segs[0].as_str();
+                locals.contains(s) || scalar_names.contains(s)
+            }
+        };
+        let mut hit = false;
+        for s in b.stmts.iter() {
+            use yul::StmtKind as K;
+            let s_hit = match &s.kind {
+                K::Block(b) => walk_block(b, scalar_names, yul_locals),
+                K::VarDecl(vs, init) => {
+                    for v in vs.iter() {
+                        let name = v.as_str().to_string();
+                        if yul_locals.insert(name.clone()) {
+                            added.push(name);
+                        }
+                    }
+                    init.as_ref().is_some_and(ex)
+                }
+                K::AssignSingle(p, e) => !is_safe_lhs(p, yul_locals) || ex(e),
+                K::AssignMulti(ps, e) => ps.iter().any(|p| !is_safe_lhs(p, yul_locals)) || ex(e),
+                K::Expr(e) => ex(e),
+                K::If(c, b) => ex(c) || walk_block(b, scalar_names, yul_locals),
+                K::Switch(sw) => {
+                    ex(&sw.selector)
+                        || sw.cases.iter().any(|c| walk_block(&c.body, scalar_names, yul_locals))
+                }
+                K::For(f) => {
+                    let mut for_locals = yul_locals.clone();
+                    walk_block(&f.init, scalar_names, &mut for_locals)
+                        || ex(&f.cond)
+                        || walk_block(&f.step, scalar_names, &mut for_locals)
+                        || walk_block(&f.body, scalar_names, &mut for_locals)
+                }
+                K::FunctionDef(f) => {
+                    let mut fn_locals: FxHashSet<String> = f
+                        .parameters
+                        .iter()
+                        .chain(f.returns.iter())
+                        .map(|i| i.as_str().into())
+                        .collect();
+                    walk_block(&f.body, scalar_names, &mut fn_locals)
+                }
+                _ => false,
+            };
+            if s_hit {
+                hit = true;
+                break;
+            }
+        }
+        for name in added {
+            yul_locals.remove(&name);
+        }
+        hit
+    }
+    let mut yul_locals = FxHashSet::default();
+    walk_block(b, scalar_names, &mut yul_locals)
+}
+
 pub(super) fn asm_destroys(b: &yul::Block<'_>) -> bool {
     fn ex(e: &yul::Expr<'_>) -> bool {
         match &e.kind {
@@ -2843,13 +3080,32 @@ impl<'p, 'a> Vc<'p, 'a> {
         let n: BigInt = c
             .state
             .iter()
-            .filter(|s| !s.constant && !s.immutable && !s.ghost && s.transient == transient)
+            .filter(|s| {
+                !s.constant
+                    && !s.immutable
+                    && !s.ghost
+                    && s.transient == transient
+                    && s.slot.is_none()
+            })
             .map(|s| slots_of(self.prog, &s.ty))
             .sum();
-        if n.is_zero() {
+        let mut guards = vec![];
+        if !n.is_zero() {
+            guards.push(format!("(>= {slot} {})", num(&n)));
+        }
+        for s in c.state.iter().filter(|s| s.transient == transient && s.slot.is_some()) {
+            let base = s.slot.as_ref().unwrap();
+            let end = base + slots_of(self.prog, &s.ty);
+            guards.push(format!("(or (< {slot} {}) (>= {slot} {}))", num(base), num(&end)));
+        }
+        if guards.is_empty() {
             return Ok(());
         }
-        let phi = format!("(>= {slot} {})", num(&n));
+        let phi = if guards.len() == 1 {
+            guards.pop().unwrap()
+        } else {
+            format!("(and {})", guards.join(" "))
+        };
         let kind = if transient { "transient storage" } else { "storage" };
         if self.spec {
             let g = self.guard.clone();
@@ -2861,15 +3117,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             return Ok(());
         }
-        self.prove(
-            &phi,
-            &format!(
+        let msg = if n.is_zero() {
+            format!("raw {kind} slot may overlap a fixed-slot state variable")
+        } else {
+            format!(
                 "raw {kind} slot may overlap a declared state variable (they take at most slots 0 to {})",
                 n - 1
-            ),
-            span,
-            None,
-        );
+            )
+        };
+        self.prove(&phi, &msg, span, None);
         Ok(())
     }
 }
