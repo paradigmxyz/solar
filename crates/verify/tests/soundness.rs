@@ -396,10 +396,11 @@ fn instrument_refusal_proving_nothing_is_unproved() {
 
 /// Every other way `--instrument` can fail says nothing about the file and fails the run, even
 /// where the mutant proves nothing: an error that is not the refusal, a refusal that wrote a file,
-/// a panic or a kill (exit 5), success without a file or with one that is not the source with its
-/// checks, and a binary that does not start (exit 3). A refusal where something is proved fails
-/// the run too: that proof assumed the checks.
-#[cfg(unix)]
+/// only its insertions, or a dangling link at either, a panic or a kill (exit 5), success without
+/// a file or with one that is not the source with its checks, and a binary that does not start
+/// (exit 3). A refusal where something is proved fails the run too: that proof assumed the checks.
+/// Only debug builds read `SOLAR_VERIFY_MUTATE_INSTRUMENT`.
+#[cfg(all(unix, debug_assertions))]
 #[test]
 fn instrument_failures_fail_closed() {
     if z3_missing() {
@@ -410,6 +411,21 @@ fn instrument_failures_fail_closed() {
     let failures = [
         ("other-error", "echo 'error: something else' >&2; exit 1", Some(3)),
         ("refused-wrote", "\"$SOLAR_VERIFY_REAL\" \"$@\"; s=$?; echo x > \"$2\"; exit $s", Some(3)),
+        (
+            "refused-wrote-insertions",
+            "\"$SOLAR_VERIFY_REAL\" \"$@\"; s=$?; echo '[]' > \"$2.insertions.json\"; exit $s",
+            Some(3),
+        ),
+        (
+            "refused-dangling-file",
+            "\"$SOLAR_VERIFY_REAL\" \"$@\"; s=$?; ln -s \"$2.nowhere\" \"$2\"; exit $s",
+            Some(3),
+        ),
+        (
+            "refused-dangling-insertions",
+            "\"$SOLAR_VERIFY_REAL\" \"$@\"; s=$?; ln -s \"$2.nowhere\" \"$2.insertions.json\"; exit $s",
+            Some(3),
+        ),
         ("panic", "\"$SOLAR_VERIFY_REAL\" \"$@\"; exit 101", Some(5)),
         ("kill", "kill -9 $$", Some(5)),
         ("silent", "exit 0", Some(3)),
@@ -447,6 +463,24 @@ fn instrument_failures_fail_closed() {
     assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
     assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
     assert!(r.stdout.contains("nothing instrumented"), "{}", r.stdout);
+}
+
+/// A release build ignores `SOLAR_VERIFY_MUTATE_INSTRUMENT` and instruments with itself: a
+/// missing instrumenter changes nothing, so `real_check.sol` is still refused (exit 4).
+#[cfg(not(debug_assertions))]
+#[test]
+fn release_ignores_instrument_override() {
+    if z3_missing() {
+        return;
+    }
+    let missing = std::env::temp_dir().join("solar-verify-no-such-instrumenter");
+    let r = original(
+        "tests/cases/real_check.sol",
+        &[("SOLAR_VERIFY_MUTATE_INSTRUMENT", missing.to_str().unwrap())],
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unproved     original"), "{}", r.stdout);
+    assert!(!r.stdout.contains("could not run"), "{}", r.stdout);
 }
 
 /// An instance pinned at deployment keeps pointing at what the constructor created, even where
