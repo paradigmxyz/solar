@@ -846,9 +846,18 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             },
         )?;
         values.extend(arguments);
-        if let Some((return_expr, struct_id, args)) = self.pure_struct_constructor(function_id) {
+        if let Some((stmt, return_expr, struct_id, args)) =
+            self.pure_struct_constructor(function_id)
+        {
             return self
-                .lower_pure_struct_constructor(function_id, &values, return_expr, struct_id, args)
+                .lower_pure_struct_constructor(
+                    function_id,
+                    &values,
+                    stmt,
+                    return_expr,
+                    struct_id,
+                    args,
+                )
                 .map(CallResult::Value);
         }
         if function.returns.is_empty() {
@@ -871,12 +880,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         Some(CallResult::Value(result))
     }
 
-    /// Returns the struct constructor call that the pure function `function_id` returns, with
-    /// the struct it builds and its arguments, when a call can inline it.
+    /// Returns the return statement of the pure function `function_id` and the struct
+    /// constructor call it returns, with the struct it builds and its arguments, when a call can
+    /// inline it.
     fn pure_struct_constructor(
         &self,
         function_id: hir::FunctionId,
-    ) -> Option<(&'gcx hir::Expr<'gcx>, hir::StructId, hir::CallArgs<'gcx>)> {
+    ) -> Option<(&'gcx hir::Stmt<'gcx>, &'gcx hir::Expr<'gcx>, hir::StructId, hir::CallArgs<'gcx>)>
+    {
         let function = self.cx.gcx.hir.function(function_id);
         if function.state_mutability != StateMutability::Pure
             || !function.modifiers.is_empty()
@@ -911,7 +922,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         {
             return None;
         }
-        Some((return_expr, struct_id, *args))
+        Some((stmt, return_expr, struct_id, *args))
     }
 
     /// Inlines the call of `function_id` with `values`, which returns the struct constructor
@@ -920,6 +931,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         &mut self,
         function_id: hir::FunctionId,
         values: &[ValueId],
+        stmt: &'gcx hir::Stmt<'gcx>,
         return_expr: &'gcx hir::Expr<'gcx>,
         struct_id: hir::StructId,
         args: hir::CallArgs<'gcx>,
@@ -928,6 +940,10 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         let saved = self.snapshot_bindings(function.parameters);
         self.bind_inlined_parameters(function.parameters, values);
         self.inlined_struct_constructors.insert(function_id);
+        // The callee is no part of the modifier expansion that calls it.
+        let scope = std::mem::take(&mut self.coverage_scope);
+        self.coverage(Site::Function(function_id));
+        self.coverage(Site::Stmt(Site::key(stmt)));
         // The callee body is always checked, whatever block the call sits in.
         let unchecked = std::mem::replace(&mut self.unchecked, false);
         // Each call inlines the body again.
@@ -935,6 +951,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             this.lower_struct_constructor(return_expr, struct_id, args)
         });
         self.unchecked = unchecked;
+        self.coverage_scope = scope;
         self.inlined_struct_constructors.remove(&function_id);
         self.restore_bindings(&saved);
         result

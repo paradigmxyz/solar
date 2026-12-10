@@ -223,7 +223,8 @@ fn plan(func: &Function, loops: &LoopInfo, l: &Loop) -> Option<Split> {
 }
 
 /// Whether the header's non-phi instructions can run twice for one iteration: the original
-/// header repeats them for the iteration a main loop or a copy's header declined.
+/// header repeats them for the iteration a main loop or a copy's header declined. Side effects,
+/// coverage probes among them, would run twice.
 pub(super) fn header_repeats_safely(func: &Function, header: BlockId) -> bool {
     func.blocks[header].instructions.iter().all(|&inst| {
         let kind = &func.inst(inst).kind;
