@@ -1,5 +1,5 @@
 # The lines of solidity-lean's command line that the driver's argv must parse under, verbatim
-# from the pin (tools/certify/solidity-lean.rev, 898c36d28be45fdc4b3e009f904af6f8a4d0cf1c).
+# from the pin (tools/certify/solidity-lean.rev, 06e5da0847cd7ba7aafe354ac17b92262e12eec9).
 # Each block is "== FILE SHA256", SHA256 the file's at the pin, then its lines in file order.
 == Certify/Cli.lean fbbc02ca355651f1170d1e286b787af4b8aef7d9c431c1dcf1ed9da274eb40c0
   { name := "modules", usage := "REQUEST", run := Certify.Modules.main },

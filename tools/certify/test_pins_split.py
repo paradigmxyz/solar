@@ -12,10 +12,10 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 
-SHARED = "898c36d28be45fdc4b3e009f904af6f8a4d0cf1c"
+SHARED = "06e5da0847cd7ba7aafe354ac17b92262e12eec9"
 SHELL = "46492dc3e4eb4f99f45b7f8e33af72d56d01bd49"
 # erc20_any/gen.pins as it pins the frontend chain at SHARED.
-GEN_PINS_SHA256 = "82ca34deb16bbec2d7ab2f45f1a5985f8a8e601c3b7133ff565a5416120c3422"
+GEN_PINS_SHA256 = "2709f12179f480f4b1521ad7b25782e3494d248b2b01dfec3fe2b52573189cbe"
 
 
 def rev(name):
