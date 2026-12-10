@@ -16,6 +16,8 @@
 //!   so the unflushed slot is unobservable there; reads of the promoted slot on those paths are
 //!   rewritten to the memory temp so revert data still sees the current value
 //! - reject opaque storage accesses on rollback exits because the rewrite cannot update them.
+//! - read the promoted slot from its temporary after the exits only in blocks reached solely
+//!   through clean paths: no call or write to storage or memory, and no path around the loop
 //! - leave loop-variant mapping/array slots in storage
 
 use crate::mir::{

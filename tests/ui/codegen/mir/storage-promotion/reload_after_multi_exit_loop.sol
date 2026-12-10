@@ -18,6 +18,12 @@
 //@ run-call: callOnOnePath 10, false => 9
 //@ run-call: asmOnOnePath 10, true => 9
 //@ run-call: asmOnOnePath 10, false => 9
+//@ run-call: writeOnOnePath 10, 0 => 100
+//@ run-call: writeOnOnePath 10, 1 => 9
+//@ run-call: laterLoop 10, 3 => 42
+//@ run-call: laterLoop 2, 0 => 7
+//@ run-call-fail: revertExit 10 => Error("x")
+//@ run-call: revertExit 5 => 18
 contract ReloadAfterMultiExitLoop {
     uint256 count = 5;
 
@@ -114,6 +120,54 @@ contract ReloadAfterMultiExitLoop {
             }
         }
         return count;
+    }
+
+    // The write may hit `count`, so the read at the join stays a load.
+    // CHECK-LABEL: fn @writeOnOnePath
+    // CHECK: sload 0
+    // CHECK: sstore
+    // CHECK: sload 0
+    function writeOnOnePath(uint256 n, uint256 slot) external returns (uint256) {
+        for (uint256 i; i < n; ++i) {
+            count++;
+            if (i == 3) break;
+        }
+        if (slot != 1) {
+            assembly {
+                sstore(slot, 100)
+            }
+        }
+        return count;
+    }
+
+    // The second loop writes `count` and has its own header, so reads in it stay loads.
+    // CHECK-LABEL: fn @laterLoop
+    // CHECK: sload 0
+    // CHECK: sload 0
+    function laterLoop(uint256 n, uint256 m) external returns (uint256 r) {
+        for (uint256 i; i < n; ++i) {
+            count++;
+            if (i == 3) break;
+        }
+        for (uint256 j; j < m; ++j) {
+            r += count;
+            count += 1;
+            if (r == 12345) address(this).call("");
+        }
+        r += count;
+    }
+
+    // The revert exit does not flush, so the join after the clean exits is the only one forwarded.
+    // CHECK-LABEL: fn @revertExit
+    // CHECK: sload 0
+    // CHECK-NOT: sload
+    function revertExit(uint256 n) external returns (uint256) {
+        for (uint256 i; i < n; ++i) {
+            count++;
+            if (i == 7) revert("x");
+            if (i == 3 && n == 5) break;
+        }
+        return count * 2;
     }
 
     fallback() external {}
