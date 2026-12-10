@@ -632,6 +632,9 @@ struct Builder<'s, 'a> {
     hook_refused: Vec<(Span, String)>,
     /// Whether the code declares something named `real` (see `Program::declared`).
     real_declared: bool,
+    /// Whether the code declares something named `require`: a `@custom:check` is assumed as
+    /// the builtin, but its `require` would call that declaration (see `Program::global`).
+    require_declared: bool,
     /// See `Program::succeeds_marks`.
     succeeds_marks: FxHashSet<Span>,
     decl_stmts: FxHashSet<Span>,
@@ -1093,6 +1096,9 @@ impl<'s, 'a> Builder<'s, 'a> {
                     self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `{content}`")));
                     continue;
                 }
+                if tag == "check" {
+                    self.check_require(span, &content);
+                }
                 // Still parsed, so that the function, which assumes it, is refused too.
                 let sp = self.parse_spec(&content, span);
                 if tag == "check"
@@ -1150,6 +1156,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                 "succeeds_if" | "succeeds-if" => succeeds.extend(self.parse_spec(&content, span)),
                 "trusted" | "external_body" => trusted = true,
                 "check" => {
+                    self.check_require(span, &content);
                     // Still parsed, so that the function, which assumes it, is refused too.
                     let sp = self.parse_spec(&content, span);
                     if !self.real_declared && sp.as_ref().is_some_and(|sp| calls_real(sp.expr)) {
@@ -1295,6 +1302,16 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
         out
     }
+
+    /// Refuses a `@custom:check` where the code declares `require`. The proof assumes the check
+    /// as the builtin would enforce it, but `--instrument` writes it as `require(P, "..")`, which
+    /// a declaration of that name anywhere may capture: a `require` that does not revert leaves
+    /// the deployed code without the check the proof assumed.
+    fn check_require(&mut self, span: Span, content: &str) {
+        if self.require_declared {
+            self.errors.push((span, format!("@custom:check becomes a require, and the code declares `require`, which the check would call instead of the builtin: `{content}`")));
+        }
+    }
 }
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
@@ -1348,6 +1365,7 @@ pub(crate) fn build<'s, 'a>(
         unknown_sizes: vec![],
         hook_refused: vec![],
         real_declared: declared.contains("real"),
+        require_declared: declared.contains("require"),
         succeeds_marks: FxHashSet::default(),
         decl_stmts: Default::default(),
         contract_names: vec![],

@@ -341,6 +341,37 @@ fn checks_run_instrumented() {
     assert!(!orig.iter().any(|l| l.contains("Checked.strong")), "{}", r.stdout);
 }
 
+/// A mutant that declares `require` would capture the instrumented `@custom:check`: the
+/// verifier refuses its checks, so the mutant proves nothing.
+#[test]
+fn declared_require_does_not_prove_checks() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/soundness/checked_require.sol";
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--ops",
+            "SHB",
+            "--per-fn",
+            "20",
+            "--runs",
+            "64",
+            "--seed",
+            "1",
+            file,
+        ],
+        &[],
+    );
+    assert_ne!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert_eq!(count(&r.stdout, "false"), 0, "{}", r.stdout);
+    // both shadows, in the contract and at file level, are refused
+    let refused = r.stdout.lines().filter(|l| l.starts_with("unproved") && l.contains(" SHB "));
+    assert_eq!(refused.count(), 2, "{}", r.stdout);
+}
+
 /// An instance pinned at deployment keeps pointing at what the constructor created, even where
 /// calls through it leave what the entry points write unknown (the oracle used to point it at a
 /// random address there and report User.ok_sender violated).
@@ -648,10 +679,11 @@ fn ci_script_samples_only_loadable_cases() {
     if z3_missing() {
         return;
     }
-    // control: no run of a real_check file gets an oracle result, which fails any run drawing it
+    // control: a real_check file proves nothing, and its checks cannot be instrumented, so no run
+    // of it gives evidence
     for f in real_checks {
         let r = run(&["mutate", "--soundness", "--sample", "1", "--runs", "16", f], &[]);
-        assert_eq!(r.code, Some(3), "{f}: {}\n{}", r.stdout, r.stderr);
+        assert_eq!(r.code, Some(4), "{f}: {}\n{}", r.stdout, r.stderr);
         assert!(r.stdout.contains("could not be instrumented"), "{f}: {}", r.stdout);
     }
 }

@@ -3054,6 +3054,22 @@ fn real_check_string() {
     assert!(written.contains("require("), "{written}");
 }
 
+/// A @custom:check where the code declares `require`: the check would call that declaration, not
+/// the builtin the proof assumes, so the function is refused in both modes, and `--instrument`
+/// fails rather than write it.
+#[test]
+fn check_require_declared() {
+    let file = "tests/cases/check_require_declared.sol";
+    check(file);
+    check_name_mode(file);
+    let out = std::env::temp_dir()
+        .join(format!("solar-verify-check-require-declared-{}.sol", std::process::id()));
+    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
+    let _ = std::fs::remove_file(&out);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("the code declares `require`"), "{}", run.stderr);
+}
+
 /// The arguments and returns of an interface call bind as its types take them, in both modes.
 #[test]
 fn real_bind_interface() {

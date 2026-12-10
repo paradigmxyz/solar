@@ -511,6 +511,16 @@ fn check(
         if !ok {
             let _ = std::fs::remove_file(file);
             let _ = std::fs::remove_file(crate::insertions_path(&inst));
+            // A mutant that proves nothing assumed none of its checks, so checks the verifier
+            // refuses to instrument hide no proof from the oracle.
+            if out.verified.is_empty() {
+                out.result = "unproved";
+                out.note = Some(
+                    "nothing proved, and the `@custom:check` claims could not be instrumented"
+                        .into(),
+                );
+                return out;
+            }
             out.result = "unchecked";
             out.note = Some("the `@custom:check` claims could not be instrumented".into());
             return out;

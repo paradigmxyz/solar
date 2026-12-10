@@ -28,8 +28,8 @@ mkdir -p "$out"
 cd crates/verify
 # imports.sol needs the remappings of its args line. The others are broken on purpose (cases.rs
 # checks them): spec_import_malformed.sol does not parse, which fails the run like any file that
-# could not be read, and the real_check files have checks `--instrument` cannot write, so no run
-# of them gets an oracle result. The pool is sorted bytewise: a locale's collation would reorder
+# could not be read, and the real_check files have checks `--instrument` cannot write, so they
+# prove nothing and no run of them gives evidence. The pool is sorted bytewise: a locale's collation would reorder
 # it, and the same seed would draw other files on another machine.
 mapfile -t pool < <(ls examples/*.sol tests/cases/*.sol |
     grep -vx -e 'tests/cases/imports\.sol' -e 'tests/cases/spec_import_malformed\.sol' \
