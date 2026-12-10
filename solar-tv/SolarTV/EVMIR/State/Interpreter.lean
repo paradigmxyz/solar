@@ -214,7 +214,7 @@ def instructionWithImage (cfg : Config) (world : Journal) (frame : Frame)
     | 0xf0 | 0xf5 =>
       let size := c.toNat
       if frame.environment.isStatic then stepFailed world
-      else if cfg.fork.atLeast .shanghai && size > 49152 then stepExhausted world
+      else if cfg.fork.atLeast .shanghai && size > (if cfg.fork.atLeast .amsterdam then 131072 else 49152) then stepFailed world
       else
         withMemory world frame (createBoundaryCharge cfg (opcode = 0xf5) size 0 0) b.toNat size fun frame =>
           .ok (.create (if opcode = 0xf5 then some (values[3]?.getD 0) else none) a

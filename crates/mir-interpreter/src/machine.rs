@@ -1682,10 +1682,12 @@ impl<'a> Run<'_, 'a, '_> {
         };
         let (offset, size) = (args[start], args[start + 1]);
         if creation
-            && self.semantic.is_some_and(|version| version >= EvmVersion::Shanghai)
-            && size > U256::from(49152)
+            && self.semantic.is_some_and(|version| {
+                version >= EvmVersion::Shanghai
+                    && size > U256::from(version.initcode_size_limit().unwrap_or(49_152))
+            })
         {
-            return ControlFlow::Break(Outcome::OutOfGas);
+            return ControlFlow::Break(Outcome::Invalid);
         }
         let memory_before = self.memory.size_bytes();
         let input = limit(self.memory.read(offset, size))?;
