@@ -19,9 +19,9 @@ fn @paint() [selector=0xff30d0af, abi_params=[], abi_returns=[], abi_return_para
 ; function paintUint(uint256 value) private pure returns (string memory)
 fn @paintUint(arg0: i256) -> ptr<memory> [pure] {
   bb0:
-    v0 = gas
     mstore 0, 0xb6eb6316 !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v0 = gas
     v1 = staticcall v0, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
     jumpi v1, bb2, bb1
   bb1:                                            ; preds = bb0
@@ -42,11 +42,11 @@ fn @paintUint(arg0: i256) -> ptr<memory> [pure] {
 ; function paintBool(bool value) private pure returns (string memory)
 fn @paintBool(arg0: i1) -> ptr<memory> [pure] {
   bb0:
-    v0 = gas
     mstore 0, 0x57177c8e !metadata(memory=scratch)
-    v1 = zext i1 arg0 to i256
-    mstore 32, v1 !metadata(memory=scratch)
-    v2 = staticcall v0, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
+    v0 = zext i1 arg0 to i256
+    mstore 32, v0 !metadata(memory=scratch)
+    v1 = gas
+    v2 = staticcall v1, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
     jumpi v2, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

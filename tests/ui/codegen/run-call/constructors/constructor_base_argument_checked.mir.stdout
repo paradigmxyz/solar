@@ -294,8 +294,8 @@ fn @deployAdd(arg0: i256) -> i256 [selector=0xec1495a8, abi_params=[uint256], ab
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -324,8 +324,8 @@ fn @deployMul(arg0: i256) -> i256 [selector=0xcb7face2, abi_params=[uint256], ab
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -354,8 +354,8 @@ fn @deployNegate(arg0: i256) -> i256 [selector=0x8ee51801, abi_params=[int256], 
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xa56dfe4a !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -384,8 +384,8 @@ fn @deployElement(arg0: i256) -> i256 [selector=0x178d3c81, abi_params=[uint256]
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -414,8 +414,8 @@ fn @deploySub(arg0: i256) -> i256 [selector=0xd5c4b324, abi_params=[uint256], ab
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -444,8 +444,8 @@ fn @deployExp(arg0: i256) -> i256 [selector=0x2744a5b3, abi_params=[uint256], ab
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3
@@ -474,8 +474,8 @@ fn @deployShift(arg0: i256) -> i256 [selector=0xca2ccfdb, abi_params=[uint256], 
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v7 = gas
     mstore 0, 0xc55699c !metadata(memory=scratch)
+    v7 = gas
     v8 = zext i160 v5 to i256
     v9 = staticcall v7, v8, 28, 4, 0, 32
     jumpi v9, bb4, bb3

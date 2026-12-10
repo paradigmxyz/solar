@@ -8,6 +8,8 @@
 //! - promote only exact storage aliases that are loop-invariant
 //! - promote multiple slots only when they are pairwise provably disjoint
 //! - reject loops with calls, storage accesses the rewrite cannot update, or non-isolated exits
+//! - reject loops that read the gas left: they may stop on it, and a store deferred past that check
+//!   could run out of gas where the unoptimized loop finishes
 //! - use shared read/write effects to detect storage traffic inside semantic operations
 //! - flush dirty promoted values before any clean observable exit
 //! - skip the flush on revert exits: `revert`/`invalid` roll back every storage write of the frame,
@@ -190,17 +192,14 @@ fn exit_rolls_back(func: &Function, exit: BlockId) -> bool {
     func.blocks[exit].terminator.as_ref().is_some_and(Terminator::reverts)
 }
 
-/// A rollback exit must not contain calls (a callee could observe the
-/// unflushed slot and leak that observation into the revert data) or
-/// other instructions whose results escape the rolled-back frame.
+/// A rollback exit must not contain calls: a callee could observe the
+/// unflushed slot and leak that observation into the revert data.
 fn rollback_exit_has_no_observable_effects(func: &Function, exit: BlockId) -> bool {
-    func.blocks[exit].instructions.iter().all(|&inst_id| {
-        let kind = &func.inst(inst_id).kind;
-        !matches!(
-            kind.effect_kind(),
-            EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create
-        ) && !kind.observes_gas()
-    })
+    func.blocks[exit].instructions.iter().all(|&inst_id| !is_call(&func.inst(inst_id).kind))
+}
+
+fn is_call(kind: &InstKind) -> bool {
+    matches!(kind.effect_kind(), EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create)
 }
 
 /// Blocks whose storage accesses are checked and rewritten by promotion:
@@ -213,18 +212,19 @@ fn promotion_block_ids(func: &Function, loop_data: &Loop) -> Vec<BlockId> {
     blocks
 }
 
+/// Whether promotion may move the loop's storage accesses: nothing else in it touches storage
+/// or calls out. A loop that reads the gas left may stop on it, as a gas-bounded batch does.
+/// Promotion would move its stores past that check, where the last iteration's gas has to pay for
+/// them, so a loop that finishes unoptimized could run out of gas.
 fn promotion_effects_are_safe(func: &Function, loop_data: &Loop) -> bool {
     let alias = AliasAnalysis::new(func);
     for block_id in promotion_block_ids(func, loop_data) {
         for &inst_id in &func.blocks[block_id].instructions {
-            let inst = func.inst(inst_id);
-            if inst.kind.observes_gas() {
-                return false;
-            }
-            match &inst.kind {
+            match &func.inst(inst_id).kind {
                 InstKind::Load(_, PtrLocation::Storage)
                 | InstKind::Store(_, _, PtrLocation::Storage) => {}
-                InstKind::Store(_, _, PtrLocation::Transient)
+                InstKind::Gas
+                | InstKind::Store(_, _, PtrLocation::Transient)
                 | InstKind::Call { .. }
                 | InstKind::CallCode { .. }
                 | InstKind::StaticCall { .. }
@@ -323,7 +323,7 @@ fn preheader_tail_is_safe(func: &Function, preheader: BlockId, candidates: &[Can
             | InstKind::Store8(..)
             | InstKind::Copy(_, _, _, PtrLocation::Memory)
             | InstKind::DataCopy(_, _, _) => {}
-            kind if kind.has_side_effects() || kind.observes_gas() => return false,
+            kind if kind.has_side_effects() => return false,
             _ => {}
         }
     }
@@ -392,13 +392,18 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
         for candidate in candidates {
             let temp_addr = temps[&candidate.slot];
             match dirty {
-                Some((dirty_addr, _)) => insert_conditional_final_store(
-                    func,
-                    exit,
-                    candidate.slot_value,
-                    temp_addr,
-                    dirty_addr,
-                ),
+                Some((dirty_addr, _)) => {
+                    let continuation = insert_conditional_final_store(
+                        func,
+                        exit,
+                        candidate.slot_value,
+                        temp_addr,
+                        dirty_addr,
+                    );
+                    if candidate.needs_initial_load {
+                        forward_exit_loads(func, continuation, candidate.slot, temp_addr);
+                    }
+                }
                 None => insert_final_store(func, exit, candidate.slot_value, temp_addr),
             }
         }
@@ -481,7 +486,7 @@ fn insert_conditional_final_store(
     slot_value: ValueId,
     temp_addr: ValueId,
     dirty_addr: ValueId,
-) {
+) -> BlockId {
     let continuation = func.alloc_block_like(exit);
     let store_block = func.alloc_block_like(exit);
 
@@ -526,6 +531,52 @@ fn insert_conditional_final_store(
     }
 
     redirect_successor_predecessors(func, exit, continuation);
+    continuation
+}
+
+/// Turns the loads of `slot` that follow a dirty-guarded flush into loads of its temporary, along
+/// the chain of single-predecessor blocks from `block` and up to the first call or write to storage
+/// or memory, which may overwrite the temporary. The temporary holds the slot's value on both
+/// paths into `block`, which storage load CSE cannot prove across the join.
+fn forward_exit_loads(
+    func: &mut Function,
+    mut block: BlockId,
+    slot: StorageAlias,
+    temp_addr: ValueId,
+) {
+    let alias = AliasAnalysis::new(func);
+    let mut loads = Vec::new();
+    'chain: loop {
+        for &inst_id in &func.blocks[block].instructions {
+            match &func.inst(inst_id).kind {
+                InstKind::Load(load_slot, PtrLocation::Storage) => {
+                    if func.storage_alias(inst_id, *load_slot) == slot {
+                        loads.push(inst_id);
+                    }
+                }
+                kind => {
+                    let effects = alias.instruction_mod_ref(func, inst_id);
+                    if is_call(kind)
+                        || effects.writes_space(AddressSpace::Storage)
+                        || effects.writes_space(AddressSpace::Memory)
+                    {
+                        break 'chain;
+                    }
+                }
+            }
+        }
+        match func.blocks[block].terminator {
+            Some(Terminator::Jump(next))
+                if func.blocks[next].predecessors.as_slice() == [block] =>
+            {
+                block = next;
+            }
+            _ => break,
+        }
+    }
+    for inst_id in loads {
+        retarget_to_temp(func, inst_id, temp_addr);
+    }
 }
 
 // NOTE: The temporary is an absolute address in the entry's local region, and `lower-abi`
@@ -535,9 +586,10 @@ fn insert_conditional_final_store(
 //   helper frames above the local region of each function they reach that writes it at absolute
 //   addresses, so above this address too.
 // - The other words of an entry's local region are its own temporaries, live only inside the
-//   call-free loops promoted here, and the inliner's return staging buffers, read right after the
-//   inlined return. Neither is live across a call to `f.body`, and promoted loops get no code
-//   inlined later because they had no calls to inline.
+//   call-free loops promoted here and the call-free exit tails `forward_exit_loads` reads them in,
+//   and the inliner's return staging buffers, read right after the inlined return. Neither is live
+//   across a call to `f.body`, and promoted loops get no code inlined later because they had no
+//   calls to inline.
 // - No inliner after this pass takes a callee with a frame: all check `internal_frame_size` or need
 //   a single block, which a promoted loop never is. So the address never moves into a caller whose
 //   frame rebasing, which rewrites only `internal_frame_addr`, would miss it.

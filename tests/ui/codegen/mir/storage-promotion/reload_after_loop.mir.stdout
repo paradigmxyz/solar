@@ -1,0 +1,98 @@
+; === ROOT/tests/ui/codegen/mir/storage-promotion/reload_after_loop.sol:ReloadAfterLoop ===
+@module ReloadAfterLoop
+; creation entry
+fn @constructor() [constructor] {
+  bb0:
+    sstore 0, 5 !metadata(storage=slot(0))
+    ret
+}
+
+; fallback() external [fallback]
+fn @fallback() [fallback] {
+  bb0:
+    ret
+}
+
+; function counter(uint256 n) external returns (uint256) [selector 0xb1f525c6]
+fn @counter(arg0: i256) -> i256 [selector=0xb1f525c6, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    jump bb1
+  bb1:                                            ; preds = bb0, bb3
+    v0 = phi [bb0: arg0], [bb3: v0]
+    v1 = phi [bb0: 0], [bb3: v1]
+    v2 = phi [bb0: 0], [bb3: v6]
+    v3 = lt v2, v0
+    jumpi v3, bb4, bb5
+  bb5:                                            ; preds = bb1
+    jump bb2
+  bb2:                                            ; preds = bb5
+    v7 = sload 0 !metadata(storage=slot(0))
+    ret v7
+  bb4:                                            ; preds = bb1
+    v4 = sload 0 !metadata(storage=slot(0))
+    v5 = checked_add uint256, v4, 1
+    sstore 0, v5 !metadata(storage=slot(0))
+    jump bb6
+  bb6:                                            ; preds = bb4
+    jump bb3
+  bb3:                                            ; preds = bb6
+    v6 = checked_add uint256, v2, 1
+    jump bb1
+}
+
+; function afterCall(uint256 n) external returns (uint256) [selector 0x848c400d]
+fn @afterCall(arg0: i256) -> i256 [selector=0x848c400d, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    jump bb1
+  bb1:                                            ; preds = bb0, bb3
+    v0 = phi [bb0: arg0], [bb3: v0]
+    v1 = phi [bb0: 0], [bb3: v1]
+    v2 = phi [bb0: 0], [bb3: v6]
+    v3 = lt v2, v0
+    jumpi v3, bb4, bb5
+  bb5:                                            ; preds = bb1
+    jump bb2
+  bb2:                                            ; preds = bb5
+    v7 = address
+    v8 = extcall v7, ptr<memory> 96
+    v9 = sload 0 !metadata(storage=slot(0))
+    ret v9
+  bb4:                                            ; preds = bb1
+    v4 = sload 0 !metadata(storage=slot(0))
+    v5 = checked_add uint256, v4, 1
+    sstore 0, v5 !metadata(storage=slot(0))
+    jump bb6
+  bb6:                                            ; preds = bb4
+    jump bb3
+  bb3:                                            ; preds = bb6
+    v6 = checked_add uint256, v2, 1
+    jump bb1
+}
+
+; function asmTail(uint256 n) external returns (uint256) [selector 0x8cf2a828]
+fn @asmTail(arg0: i256) -> i256 [selector=0x8cf2a828, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    jump bb1
+  bb1:                                            ; preds = bb0, bb3
+    v0 = phi [bb0: arg0], [bb3: v0]
+    v1 = phi [bb0: 0], [bb3: v1]
+    v2 = phi [bb0: 0], [bb3: v6]
+    v3 = lt v2, v0
+    jumpi v3, bb4, bb5
+  bb5:                                            ; preds = bb1
+    jump bb2
+  bb2:                                            ; preds = bb5
+    mstore 128, 0xdead
+    v7 = sload 0 !metadata(storage=slot(0))
+    ret v7
+  bb4:                                            ; preds = bb1
+    v4 = sload 0 !metadata(storage=slot(0))
+    v5 = checked_add uint256, v4, 1
+    sstore 0, v5 !metadata(storage=slot(0))
+    jump bb6
+  bb6:                                            ; preds = bb4
+    jump bb3
+  bb3:                                            ; preds = bb6
+    v6 = checked_add uint256, v2, 1
+    jump bb1
+}

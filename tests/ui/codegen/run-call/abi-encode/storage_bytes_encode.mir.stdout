@@ -503,12 +503,12 @@ fn @externalCall() -> i1 [selector=0xa6310257, view, abi_params=[], abi_returns=
     jump bb2
   bb2:                                            ; preds = bb5
     v55 = address
-    v56 = gas
-    v57 = abi_encode [storage_bytes], scratch, selector 0x71e910c600000000000000000000000000000000000000000000000000000000, args 2
-    v58 = extract_value slice<memory>, v57, 0
-    v59 = extract_value slice<memory>, v57, 1
+    v56 = abi_encode [storage_bytes], scratch, selector 0x71e910c600000000000000000000000000000000000000000000000000000000, args 2
+    v57 = extract_value slice<memory>, v56, 0
+    v58 = extract_value slice<memory>, v56, 1
+    v59 = gas
     v60 = zext i160 v55 to i256
-    v61 = staticcall v56, v60, v58, v59, 0, 32
+    v61 = staticcall v59, v60, v57, v58, 0, 32
     jumpi v61, bb18, bb17
   bb17:                                           ; preds = bb2
     revert_returndata
@@ -525,18 +525,18 @@ fn @externalCall() -> i1 [selector=0xa6310257, view, abi_params=[], abi_returns=
     ret v69
   bb4:                                            ; preds = bb1
     v4 = address
-    v5 = gas
-    v6 = sload 0 !metadata(storage=slot(0))
-    v7 = lt v1, v6
-    v8 = eq v7, false
-    icall panic_if<0x32>, v8
-    v9 = storage_array_data_slot 0
-    v10 = add v9, v1
-    v11 = abi_encode [storage_bytes], scratch, selector 0x71e910c600000000000000000000000000000000000000000000000000000000, args v10
-    v12 = extract_value slice<memory>, v11, 0
-    v13 = extract_value slice<memory>, v11, 1
+    v5 = sload 0 !metadata(storage=slot(0))
+    v6 = lt v1, v5
+    v7 = eq v6, false
+    icall panic_if<0x32>, v7
+    v8 = storage_array_data_slot 0
+    v9 = add v8, v1
+    v10 = abi_encode [storage_bytes], scratch, selector 0x71e910c600000000000000000000000000000000000000000000000000000000, args v9
+    v11 = extract_value slice<memory>, v10, 0
+    v12 = extract_value slice<memory>, v10, 1
+    v13 = gas
     v14 = zext i160 v4 to i256
-    v15 = staticcall v5, v14, v12, v13, 0, 32
+    v15 = staticcall v13, v14, v11, v12, 0, 32
     jumpi v15, bb8, bb7
   bb7:                                            ; preds = bb4
     revert_returndata
@@ -561,18 +561,18 @@ fn @externalCall() -> i1 [selector=0xa6310257, view, abi_params=[], abi_returns=
     jump bb11
   bb11:                                           ; preds = bb10
     v29 = address
-    v30 = gas
-    v31 = sload 0 !metadata(storage=slot(0))
-    v32 = lt v1, v31
-    v33 = eq v32, false
-    icall panic_if<0x32>, v33
-    v34 = storage_array_data_slot 0
-    v35 = add v34, v1
-    v36 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args v35, 9
-    v37 = extract_value slice<memory>, v36, 0
-    v38 = extract_value slice<memory>, v36, 1
+    v30 = sload 0 !metadata(storage=slot(0))
+    v31 = lt v1, v30
+    v32 = eq v31, false
+    icall panic_if<0x32>, v32
+    v33 = storage_array_data_slot 0
+    v34 = add v33, v1
+    v35 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args v34, 9
+    v36 = extract_value slice<memory>, v35, 0
+    v37 = extract_value slice<memory>, v35, 1
+    v38 = gas
     v39 = zext i160 v29 to i256
-    v40 = staticcall v30, v39, v37, v38, 0, 32
+    v40 = staticcall v38, v39, v36, v37, 0, 32
     jumpi v40, bb13, bb12
   bb12:                                           ; preds = bb11
     revert_returndata
@@ -646,12 +646,12 @@ fn @slotNinetySix() -> i1 [selector=0x2b5197ce, abi_params=[], abi_returns=[word
     jump bb9
   bb9:                                            ; preds = bb8
     v22 = address
-    v23 = gas
-    v24 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args 96, 9
-    v25 = extract_value slice<memory>, v24, 0
-    v26 = extract_value slice<memory>, v24, 1
+    v23 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args 96, 9
+    v24 = extract_value slice<memory>, v23, 0
+    v25 = extract_value slice<memory>, v23, 1
+    v26 = gas
     v27 = zext i160 v22 to i256
-    v28 = staticcall v23, v27, v25, v26, 0, 32
+    v28 = staticcall v26, v27, v24, v25, 0, 32
     jumpi v28, bb11, bb10
   bb10:                                           ; preds = bb9
     revert_returndata
@@ -670,27 +670,26 @@ fn @slotNinetySix() -> i1 [selector=0x2b5197ce, abi_params=[], abi_returns=[word
     jump bb14
   bb14:                                           ; preds = bb13
     v37 = address
-    v38 = gas
-    v39 = abi_encode [], object, selector 0x3cf95b1e00000000000000000000000000000000000000000000000000000000
-    v40 = extcall v37, v39, gas v38
-    v41 = icall returndata_bytes<>
-    v42 = eq v40, false
-    jumpi v42, bb15, bb16
+    v38 = abi_encode [], object, selector 0x3cf95b1e00000000000000000000000000000000000000000000000000000000
+    v39 = extcall v37, v38
+    v40 = icall returndata_bytes<>
+    v41 = eq v39, false
+    jumpi v41, bb15, bb16
   bb16:                                           ; preds = bb14
     jump bb17
   bb15:                                           ; preds = bb14
-    v43 = ptradd v41, 32
-    v44 = mload v41
-    v45 = keccak256 v43, v44
-    v46 = abi_encode [memory_bytes], object, selector 0x4eb9487200000000000000000000000000000000000000000000000000000000, args v0
-    v47 = ptradd v46, 32
-    v48 = mload v46
-    v49 = keccak256 v47, v48
-    v50 = eq v45, v49
+    v42 = ptradd v40, 32
+    v43 = mload v40
+    v44 = keccak256 v42, v43
+    v45 = abi_encode [memory_bytes], object, selector 0x4eb9487200000000000000000000000000000000000000000000000000000000, args v0
+    v46 = ptradd v45, 32
+    v47 = mload v45
+    v48 = keccak256 v46, v47
+    v49 = eq v44, v48
     jump bb17
   bb17:                                           ; preds = bb15, bb16
-    v51 = phi [bb15: v50], [bb16: false]
-    ret v51
+    v50 = phi [bb15: v49], [bb16: false]
+    ret v50
   bb12:                                           ; preds = bb11
     ret false
   bb7:                                            ; preds = bb6
@@ -814,13 +813,13 @@ fn @concatAfterMutation() -> i1 [selector=0xaebd6f9c, abi_params=[], abi_returns
 fn @callAfterMutation() -> i1 [selector=0x23654daa, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = icall @mutate
-    v3 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args 1, v2
-    v4 = extract_value slice<memory>, v3, 0
-    v5 = extract_value slice<memory>, v3, 1
+    v1 = icall @mutate
+    v2 = abi_encode [storage_bytes, word], scratch, selector 0xa45d888a00000000000000000000000000000000000000000000000000000000, args 1, v1
+    v3 = extract_value slice<memory>, v2, 0
+    v4 = extract_value slice<memory>, v2, 1
+    v5 = gas
     v6 = zext i160 v0 to i256
-    v7 = staticcall v1, v6, v4, v5, 0, 32
+    v7 = staticcall v5, v6, v3, v4, 0, 32
     jumpi v7, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

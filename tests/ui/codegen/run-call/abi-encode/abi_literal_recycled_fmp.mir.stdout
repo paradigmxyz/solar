@@ -33,12 +33,12 @@ fn @probe() -> i256 [selector=0xb74af5a9, view, abi_params=[], abi_returns=[word
     v5 = add v4, 32
     mstore v5, 0xabcd000000000000000000000000000000000000000000000000000000000000
     v6 = address
-    v7 = gas
-    v8 = abi_encode [memory_bytes], scratch, selector 0x624fbfdc00000000000000000000000000000000000000000000000000000000, args v2
-    v9 = extract_value slice<memory>, v8, 0
-    v10 = extract_value slice<memory>, v8, 1
+    v7 = abi_encode [memory_bytes], scratch, selector 0x624fbfdc00000000000000000000000000000000000000000000000000000000, args v2
+    v8 = extract_value slice<memory>, v7, 0
+    v9 = extract_value slice<memory>, v7, 1
+    v10 = gas
     v11 = zext i160 v6 to i256
-    v12 = staticcall v7, v11, v9, v10, 0, 32
+    v12 = staticcall v10, v11, v8, v9, 0, 32
     jumpi v12, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

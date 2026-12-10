@@ -1,0 +1,29 @@
+; === ROOT/tests/ui/codegen/lowering/evm-ir/calls/late_gas_read.sol:LateGasRead ===
+@module LateGasRead
+; function burn() external [selector 0x44df8e70]
+fn @burn() [selector=0x44df8e70, abi_params=[], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    sstore 1, 1 !metadata(storage=slot(1))
+    ret
+}
+
+; function store() external [selector 0x975057e7]
+fn @store() [selector=0x975057e7, abi_params=[], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    sstore 2, 1 !metadata(storage=slot(2))
+    ret
+}
+
+; function h() external returns (bool ok) [selector 0xb8c9d365]
+fn @h() -> i1 [selector=0xb8c9d365, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
+  bb0:
+    v0 = gas
+    v1 = sub v0, 0xea60
+    v2 = address
+    v3 = abi_encode [], object, selector 0x44df8e7000000000000000000000000000000000000000000000000000000000
+    v4 = extcall v2, v3, gas 0x7530
+    v5 = address
+    v6 = abi_encode [], object, selector 0x975057e700000000000000000000000000000000000000000000000000000000
+    v7 = extcall v5, v6, gas v1
+    ret v7
+}

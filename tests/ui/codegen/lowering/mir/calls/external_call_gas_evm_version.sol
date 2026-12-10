@@ -112,8 +112,8 @@ contract CallGasCalls {
     // HOMESTEAD: [[FWD:v[0-9]+]] = sub [[GAS]], 50
     // HOMESTEAD: call [[FWD]], {{v[0-9]+}}, 0, [[INPUT]], {{v[0-9]+}}, [[INPUT]], 64
     // TANGERINE-LABEL: fn @twoReturns
-    // TANGERINE: [[GAS:v[0-9]+]] = gas
     // TANGERINE: [[INPUT:v[0-9]+]] = extract_value slice<memory>, {{[^,]+}}, 0
+    // TANGERINE: [[GAS:v[0-9]+]] = gas
     // TANGERINE: call [[GAS]], {{v[0-9]+}}, 0, [[INPUT]], {{v[0-9]+}}, [[INPUT]], 64
     function twoReturns() external returns (uint256) {
         (uint256 first, uint256 second) =
@@ -168,8 +168,8 @@ contract CallGasCalls {
     // HOMESTEAD-NOT: = gas
     // HOMESTEAD: extcall
     // TANGERINE-LABEL: fn @bare
-    // TANGERINE: [[GAS:v[0-9]+]] = gas
-    // TANGERINE: extcall {{.*}}, gas [[GAS]]
+    // TANGERINE-NOT: = gas
+    // TANGERINE: extcall
     function bare() external returns (uint256) {
         (bool ok,) = address(new CallGasCallee()).call(abi.encodeWithSignature("noop()"));
         return ok ? 1 : 0;

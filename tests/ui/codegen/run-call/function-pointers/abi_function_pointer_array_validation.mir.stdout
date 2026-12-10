@@ -85,14 +85,13 @@ fn @invoke(arg0: i256, arg1: i1, arg2: i256) -> i256 [view] {
     jump bb3
   bb3:                                            ; preds = bb1, bb2
     v14 = address
-    v15 = gas
-    v16 = extcall static v14, v10, gas v15
-    v17 = icall returndata_bytes<>
-    v18 = eq v16, false
-    icall revert_if<empty>, v18
-    v19 = abi_decode [uint256], v17
-    v20 = eq v19, arg2
-    v21 = eq v20, false
-    icall revert_if<empty>, v21
-    ret v19
+    v15 = extcall static v14, v10
+    v16 = icall returndata_bytes<>
+    v17 = eq v15, false
+    icall revert_if<empty>, v17
+    v18 = abi_decode [uint256], v16
+    v19 = eq v18, arg2
+    v20 = eq v19, false
+    icall revert_if<empty>, v20
+    ret v18
 }

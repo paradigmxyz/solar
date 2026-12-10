@@ -209,21 +209,20 @@ run whole passes; unit-test only small pure helpers.
 
 ### Solc Parity
 
+Fix only real vulnerabilities, or wrong behavior that ordinary Solidity hits
+and solc gets right. Drop everything else, without a fix, test, or doc entry:
+differences in error codes, messages, or revert data; malformed or forged
+calldata; values forged by assembly; hand-written MIR; pre-Byzantium targets;
+and cases solc also gets wrong. Add a
+[SOLC_DIVERGENCE.md](docs/SOLC_DIVERGENCE.md) entry only for a difference
+ordinary users will notice.
+
 For requested comparisons with solc, use
 `uv run --project tools/compiler-diff compiler-diff` from the repository root
 and read its [guide](tools/compiler-diff/README.md) first. Never hide errors or
-unsupported checks with expectations. Report coverage counts, record accepted
-differences in [SOLC_DIVERGENCE.md](docs/SOLC_DIVERGENCE.md), and reduce each
-new failure from compiler-diff or `cargo tq foundry-external` into a regression
-test.
-
-Do not chase parity on differences ordinary Solidity would not hit, such as
-revert data alone, assembly-forged values, dirty bits left by earlier storage
-writes, or absurd type sizes. Record them in SOLC_DIVERGENCE.md too, with a UI
-test that pins our behavior. Malformed calldata may differ from solc only in
-revert data: never accept an input that solc rejects. Reject a parity fix that
-makes the compiler more complex or slower, or the generated code bigger or
-slower, unless ordinary Solidity hits the difference.
+unsupported checks with expectations. Report coverage counts, and reduce each
+new failure from compiler-diff or `cargo tq foundry-external` that the rule
+above keeps into a regression test.
 
 When porting a solc test, split `==== Source: ... ====` sections into
 `auxiliary/` and fix imports. If the port keeps the test's semantics one to one

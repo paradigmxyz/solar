@@ -94,8 +94,8 @@ fn @signedSource() -> struct0 [selector=0xeacc97f1, pure, abi_params=[], abi_ret
 fn @signedTry(arg0: i1) -> i256 [selector=0x3ac87366, view, abi_params=[bool], abi_returns=[word], abi_return_params=[int256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xeacc97f1 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = staticcall v1, v2, 28, 4, 0, 0
     jumpi v3, bb1, bb2
@@ -135,8 +135,8 @@ fn @signedTry(arg0: i1) -> i256 [selector=0x3ac87366, view, abi_params=[bool], a
 fn @signedCallTuple(arg0: i1) -> i256 [selector=0xf2329614, view, abi_params=[bool], abi_returns=[word], abi_return_params=[int256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xeacc97f1 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = staticcall v1, v2, 28, 4, 0, 0
     jumpi v3, bb2, bb1

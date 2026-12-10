@@ -36,8 +36,8 @@ fn @first() -> i256 [selector=0x3df4ddf4, abi_params=[], abi_returns=[word], abi
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 32
     jumpi v6, bb4, bb3
@@ -63,8 +63,8 @@ fn @second() -> i256 [selector=0x5a8ac02d, abi_params=[], abi_returns=[word], ab
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 32
     jumpi v6, bb4, bb3
@@ -99,8 +99,8 @@ fn @pair() -> i256 [selector=0xa8aa1b31, abi_params=[], abi_returns=[word], abi_
   bb3:                                            ; preds = bb2
     revert_returndata
   bb4:                                            ; preds = bb2
-    v8 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v8 = gas
     v9 = zext i160 v2 to i256
     v10 = staticcall v8, v9, 28, 4, 0, 32
     jumpi v10, bb6, bb5
@@ -111,8 +111,8 @@ fn @pair() -> i256 [selector=0xa8aa1b31, abi_params=[], abi_returns=[word], abi_
     v12 = lt v11, 32
     icall revert_if<tuple_data_too_short>, v12
     v13 = mload 0 !metadata(memory=scratch)
-    v14 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v14 = gas
     v15 = zext i160 v6 to i256
     v16 = staticcall v14, v15, 28, 4, 0, 32
     jumpi v16, bb8, bb7

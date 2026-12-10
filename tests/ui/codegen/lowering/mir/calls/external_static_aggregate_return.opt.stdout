@@ -156,13 +156,13 @@ fn @structReturn() {
   bb7:                                            ; preds = bb0
     v23 = calldataload 4
     v0: i256 = address
-    v1 = gas
     v27 = heap_floor !metadata(alloc_ptr)
     v28 = add v27, 64 !metadata(alloc_ptr)
     mstore 64, v28 !metadata(memory=scratch)
     mstore 0, 0x62dc8436 !metadata(memory=scratch)
     mstore 32, v23
-    v4 = staticcall v1, v0, 28, 36, v27, 64
+    v2 = gas
+    v4 = staticcall v2, v0, 28, 36, v27, 64
     jumpi v4, bb2, bb1
   bb1 [cold]:                                     ; preds = bb7
     v19 = returndatasize
@@ -201,13 +201,13 @@ fn @arrayReturn() {
   bb8:                                            ; preds = bb0
     v39 = calldataload 4
     v0: i256 = address
-    v1 = gas
     v49 = heap_floor !metadata(alloc_ptr)
     v50 = add v49, 96 !metadata(alloc_ptr)
     mstore 64, v50 !metadata(memory=scratch)
     mstore 0, 0x9510f212 !metadata(memory=scratch)
     mstore 32, v39
-    v4 = staticcall v1, v0, 28, 36, v49, 96
+    v2 = gas
+    v4 = staticcall v2, v0, 28, 36, v49, 96
     jumpi v4, bb2, bb1
   bb1 [cold]:                                     ; preds = bb8
     v35 = returndatasize
@@ -255,13 +255,13 @@ fn @tryStructReturn() {
   bb7:                                            ; preds = bb0
     v21 = calldataload 4
     v0: i256 = address
-    v1 = gas
     v25 = heap_floor !metadata(alloc_ptr)
     v26 = add v25, 64 !metadata(alloc_ptr)
     mstore 64, v26 !metadata(memory=scratch)
     mstore 0, 0x62dc8436 !metadata(memory=scratch)
     mstore 32, v21
-    v4 = staticcall v1, v0, 28, 36, v25, 64
+    v2 = gas
+    v4 = staticcall v2, v0, 28, 36, v25, 64
     jumpi v4, bb1, bb2
   bb2 [cold, cold_hint]:                          ; preds = bb7
     mstore 0, 0 !metadata(memory=scratch)
@@ -298,13 +298,13 @@ fn @pairReturn() {
   bb7:                                            ; preds = bb0
     v44 = calldataload 4
     v0: i256 = address
-    v1 = gas
     v46 = heap_floor !metadata(alloc_ptr)
     v47 = add v46, 96 !metadata(alloc_ptr)
     mstore 64, v47 !metadata(memory=scratch)
     mstore 0, 0xf4d7be11 !metadata(memory=scratch)
     mstore 32, v44
-    v4 = staticcall v1, v0, 28, 36, v46, 96
+    v2 = gas
+    v4 = staticcall v2, v0, 28, 36, v46, 96
     jumpi v4, bb2, bb1
   bb1 [cold]:                                     ; preds = bb7
     v40 = returndatasize
@@ -342,12 +342,12 @@ fn @pairReturn() {
 fn @shortReturn() {
   bb0:
     v0: i256 = address
-    v1 = gas
     v24 = heap_floor !metadata(alloc_ptr)
     v25 = add v24, 64 !metadata(alloc_ptr)
     mstore 64, v25 !metadata(memory=scratch)
     mstore 0, 0xe3b21a7a !metadata(memory=scratch)
-    v4 = staticcall v1, v0, 28, 4, v24, 64
+    v2 = gas
+    v4 = staticcall v2, v0, 28, 4, v24, 64
     jumpi v4, bb2, bb1
   bb1 [cold]:                                     ; preds = bb0
     v19 = returndatasize
