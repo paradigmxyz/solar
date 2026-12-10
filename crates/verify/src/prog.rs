@@ -514,7 +514,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             let body_txt = text.trim_start_matches("@custom:");
             let (tag, content) = body_txt.split_once(char::is_whitespace).unwrap_or((body_txt, ""));
             match tail {
-                Some(b) if tag == "assert" || tag == "assume" => {
+                Some(b) if tag == "assert" || tag == "assume" || tag == "ghost" => {
                     if let Some(spec) = self.parse_spec(content.trim(), sp) {
                         self.block_tail.entry(b.span).or_default().push((tag.to_string(), spec));
                     }

@@ -3659,15 +3659,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             && let Some(specs) = self.prog.block_tail.get(&b.span)
         {
             for (tag, sp) in specs {
-                if tag == "assert" {
-                    let saved_guard = self.guard.clone();
-                    let v = self.eval_spec(sp.expr)?;
-                    self.check(&v.t, "assertion failed", sp.span, Some(sp));
-                    self.guard = saved_guard;
-                    self.assume(&v.t);
-                } else {
-                    let v = self.eval_spec(sp.expr)?;
-                    self.assume(&v.t);
+                match tag.as_str() {
+                    "assert" => {
+                        let saved_guard = self.guard.clone();
+                        let v = self.eval_spec(sp.expr)?;
+                        self.check(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.guard = saved_guard;
+                        self.assume(&v.t);
+                    }
+                    "ghost" => {
+                        self.eval_spec(sp.expr)?;
+                    }
+                    _ => {
+                        let v = self.eval_spec(sp.expr)?;
+                        self.assume(&v.t);
+                    }
                 }
             }
         }
@@ -4120,6 +4126,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             if let Some(specs) = self.prog.stmt_specs.get(&s.span) {
+                for (tag, sp) in specs {
+                    if tag == "ghost" {
+                        visit(sp.expr, &mut out, &mut all_state);
+                    }
+                }
+            }
+            if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind
+                && let Some(specs) = self.prog.block_tail.get(&bl.span)
+            {
                 for (tag, sp) in specs {
                     if tag == "ghost" {
                         visit(sp.expr, &mut out, &mut all_state);
@@ -4747,7 +4762,26 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 self.effects(x, owner, &mut w, &mut all, seen)
                             });
                         }
+                        if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
+                            for (tag, g) in self.prog.block_tail.get(&bl.span).into_iter().flatten()
+                            {
+                                if tag == "ghost" {
+                                    walk::sub_exprs(g.expr, &mut |x| {
+                                        self.effects(x, owner, &mut w, &mut all, seen)
+                                    });
+                                }
+                            }
+                        }
                     });
+                }
+                if let Some(b) = &f.item.body {
+                    for (tag, g) in self.prog.block_tail.get(&b.span).into_iter().flatten() {
+                        if tag == "ghost" {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut w, &mut all, seen)
+                            });
+                        }
+                    }
                 }
                 let ghost = |n: &String| {
                     [self.c, self.host]
@@ -4802,6 +4836,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.effects(x, owner, &mut out, &mut all, seen)
                     });
                 }
+                if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
+                    for (tag, g) in self.prog.block_tail.get(&bl.span).into_iter().flatten() {
+                        if tag == "ghost" {
+                            walk::sub_exprs(g.expr, &mut |x| {
+                                self.effects(x, owner, &mut out, &mut all, seen)
+                            });
+                        }
+                    }
+                }
                 if let StmtKind::Assembly(a) = &s.kind {
                     let mut asm_out = BTreeSet::new();
                     yul::asm_effects(
@@ -4819,6 +4862,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
             });
+        }
+        if let Some(b) = &f.item.body {
+            for (tag, g) in self.prog.block_tail.get(&b.span).into_iter().flatten() {
+                if tag == "ghost" {
+                    walk::sub_exprs(g.expr, &mut |x| {
+                        self.effects(x, owner, &mut out, &mut all, seen)
+                    });
+                }
+            }
         }
         if all {
             return None;

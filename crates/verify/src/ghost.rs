@@ -271,14 +271,16 @@ impl<'p, 'a> Cx<'p, 'a> {
                     }
                 }
                 if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
-                    for (_, sp) in prog.block_tail.get(&bl.span).into_iter().flatten() {
-                        self.spec(c, sp, sc, Mode::Spec);
+                    for (tag, sp) in prog.block_tail.get(&bl.span).into_iter().flatten() {
+                        let mode = if tag == "ghost" { Mode::Update } else { Mode::Spec };
+                        self.spec(c, sp, sc, mode);
                     }
                 }
             });
         }
-        for (_, sp) in prog.block_tail.get(&b.span).into_iter().flatten() {
-            self.spec(c, sp, sc, Mode::Spec);
+        for (tag, sp) in prog.block_tail.get(&b.span).into_iter().flatten() {
+            let mode = if tag == "ghost" { Mode::Update } else { Mode::Spec };
+            self.spec(c, sp, sc, mode);
         }
     }
 

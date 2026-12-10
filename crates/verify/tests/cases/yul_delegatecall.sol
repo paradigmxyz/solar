@@ -71,6 +71,29 @@ contract DelegateBreaksContracts {
     }
 }
 
+/// @custom:ghost bool migrated
+/// @custom:invariant !migrated ==> x == 0
+/// @custom:call-stable (old(migrated) ==> migrated) && (!migrated ==> y >= old(y))
+contract DelegateWithBlockTailGhost {
+    uint256 x;
+    uint256 y;
+
+    /// @custom:ensures migrated
+    function ok_migrate_sets_ghost_before_and_after(address target, bytes memory data) external {
+        /// @custom:ghost migrated = true
+        DelegateLib.delegateNoReturn(target, data);
+        /// @custom:ghost migrated = true
+    }
+
+    // expect: postcondition not satisfied
+    /// @custom:ensures y == old(y)
+    function bad_unguarded_frame_after_delegatecall(address target, bytes memory data) external {
+        /// @custom:ghost migrated = true
+        DelegateLib.delegateNoReturn(target, data);
+        /// @custom:ghost migrated = true
+    }
+}
+
 /// @custom:reentrancy-guard locked
 contract LockedDelegate {
     bool locked;
