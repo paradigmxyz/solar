@@ -1427,6 +1427,11 @@ fn create2_fresh_mem() {
     check("tests/cases/create2_fresh_mem.sol")
 }
 
+#[test]
+fn selectors() {
+    check("tests/cases/selectors.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

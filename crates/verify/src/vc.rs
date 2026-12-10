@@ -5964,19 +5964,120 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fit(Self::val(ty, t), span)
     }
 
+    fn abi_ty_from_ty(&self, ty: &Ty) -> Option<String> {
+        Some(match ty {
+            Ty::Bool => "bool".into(),
+            Ty::Uint(n) => format!("uint{n}"),
+            Ty::Int(n) => format!("int{n}"),
+            Ty::Addr | Ty::Contract(_) => "address".into(),
+            Ty::Bytes(n) => format!("bytes{}", n / 8),
+            Ty::Enum(..) => "uint8".into(),
+            Ty::Arr(el, sz) => {
+                let inner = self.abi_ty_from_ty(el)?;
+                match sz {
+                    Some(n) => format!("{inner}[{n}]"),
+                    None => format!("{inner}[]"),
+                }
+            }
+            Ty::Struct(sn) => {
+                let fields = self.prog.struct_fields(sn)?;
+                let mut parts = Vec::with_capacity(fields.len());
+                for (_, fty) in fields {
+                    parts.push(self.abi_ty_from_ty(fty)?);
+                }
+                format!("({})", parts.join(","))
+            }
+            Ty::Opaque | Ty::Lit | Ty::Map(..) | Ty::Fn(_) => return None,
+        })
+    }
+
+    fn abi_ty(&self, scope: Option<&Contract<'a>>, t: &'a ast::Type<'a>) -> Option<String> {
+        match &t.kind {
+            ast::TypeKind::Elementary(e) => Some(match e {
+                ast::ElementaryType::Bool => "bool".into(),
+                ast::ElementaryType::Address(_) => "address".into(),
+                ast::ElementaryType::UInt(n) => format!("uint{}", n.bits()),
+                ast::ElementaryType::Int(n) => format!("int{}", n.bits()),
+                ast::ElementaryType::FixedBytes(n) => format!("bytes{}", n.bytes()),
+                ast::ElementaryType::Bytes => "bytes".into(),
+                ast::ElementaryType::String => "string".into(),
+            }),
+            ast::TypeKind::Array(a) => {
+                let inner = self.abi_ty(scope, &a.element)?;
+                match ty_of(self.prog, scope, t) {
+                    Ty::Arr(_, Some(n)) => Some(format!("{inner}[{n}]")),
+                    Ty::Arr(_, None) => Some(format!("{inner}[]")),
+                    _ => None,
+                }
+            }
+            ast::TypeKind::Custom(p) => {
+                let name = p.last().as_str();
+                let qual = if p.segments().len() >= 2 {
+                    Some(p.segments()[p.segments().len() - 2].as_str())
+                } else {
+                    None
+                };
+                if let Some((canon, uty)) = self.prog.resolve_udvt(scope, qual, name) {
+                    if self.prog.udvt_bytes.contains(canon)
+                        && let Ty::Uint(n) | Ty::Bytes(n) = uty
+                    {
+                        return Some(format!("bytes{}", n / 8));
+                    }
+                    return self.abi_ty_from_ty(uty);
+                }
+                let ty = ty_of(self.prog, scope, t);
+                self.abi_ty_from_ty(&ty)
+            }
+            _ => None,
+        }
+    }
+
+    fn fn_selector(&self, owner: &'p Contract<'a>, name: &str) -> Option<u32> {
+        let matches: Vec<&Func<'a>> = owner
+            .funcs
+            .iter()
+            .filter(|f| f.name == name && f.is_entry() && !f.item.kind.is_constructor())
+            .collect();
+        let [f] = matches[..] else { return None };
+        let scope = self.prog.contract(&f.contract).or(Some(owner));
+        let mut parts = Vec::with_capacity(f.item.header.parameters.len());
+        for p in f.item.header.parameters.iter() {
+            parts.push(self.abi_ty(scope, &p.ty)?);
+        }
+        let sig = format!("{}({})", f.name, parts.join(","));
+        let h = alloy_primitives::keccak256(sig.as_bytes());
+        Some(u32::from_be_bytes([h[0], h[1], h[2], h[3]]))
+    }
+
     fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str) -> R<Val> {
         if m == "selector" {
-            // a function selector: an opaque bytes4 constant per named function
-            let key = match &base.kind {
+            // Compute the 4-byte keccak256 ABI selector when the target function signature is
+            // known unambiguously; otherwise fall back to an opaque constant per named member.
+            let resolved = match &base.kind {
                 ExprKind::Member(b2, f) => match &b2.kind {
-                    ExprKind::Ident(c) => Some(format!("sel.{}.{}", c.as_str(), f.as_str())),
+                    ExprKind::Ident(c) => {
+                        let owner = if c.as_str() == "this" {
+                            Some(self.c)
+                        } else {
+                            self.contract_named(c.as_str()).or_else(|| {
+                                self.env.get(c.as_str()).and_then(|v| match &v.ty {
+                                    Ty::Contract(cn) => self.contract_named(cn),
+                                    _ => None,
+                                })
+                            })
+                        };
+                        Some((owner, c.as_str(), f.as_str()))
+                    }
                     _ => None,
                 },
-                ExprKind::Ident(f) => Some(format!("sel.{}.{}", self.c.name, f.as_str())),
+                ExprKind::Ident(f) => Some((Some(self.c), self.c.name.as_str(), f.as_str())),
                 _ => None,
             };
-            if let Some(k) = key {
-                return Ok(self.named_const(&k, &Ty::Bytes(32)));
+            if let Some((owner, cname, fname)) = resolved {
+                if let Some(sel) = owner.and_then(|o| self.fn_selector(o, fname)) {
+                    return Ok(Self::val(Ty::Bytes(32), sel.to_string()));
+                }
+                return Ok(self.named_const(&format!("sel.{cname}.{fname}"), &Ty::Bytes(32)));
             }
         }
         if let ExprKind::Member(b2, en) = &base.kind {
