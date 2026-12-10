@@ -2225,10 +2225,63 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .ok_or((span, format!("`{name}()` is not available here")))?;
                 one(v.t)
             }
+            "extcodesize" => {
+                want(1)?;
+                match self.code_len(&a[0]) {
+                    Some(len) => one(len),
+                    None => one(self.y_fresh(span, name)?),
+                }
+            }
+            "extcodehash" => {
+                want(1)?;
+                if let Some(ep) = self
+                    .env
+                    .get("__code_epoch")
+                    .or_else(|| self.env.get("@host.__code_epoch"))
+                    .cloned()
+                {
+                    self.declare_fun("sv_codehash", 2, "Int");
+                    let t = format!("(sv_codehash {} {})", a[0], ep.t);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
+            "balance" => {
+                want(1)?;
+                if let Some(bal) =
+                    self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned()
+                {
+                    let t = format!("(select {} {})", bal.t, a[0]);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
+            "selfbalance" => {
+                want(0)?;
+                if let (Some(bal), Some(this)) = (
+                    self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned(),
+                    self.env.get("this").cloned(),
+                ) {
+                    let t = format!("(select {} {})", bal.t, this.t);
+                    if self.bound.is_empty() {
+                        self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&t).unwrap()));
+                    }
+                    one(t)
+                } else {
+                    one(self.y_fresh(span, name)?)
+                }
+            }
             "gas" | "gasprice" | "returndatasize" | "coinbase" | "basefee" | "blobbasefee"
             | "prevrandao" | "difficulty" | "gaslimit" | "msize" | "codesize" | "calldatasize"
-            | "selfbalance" | "balance" | "extcodesize" | "extcodehash" | "blockhash"
-            | "blobhash" => one(self.y_fresh(span, name)?),
+            | "blockhash" | "blobhash" => one(self.y_fresh(span, name)?),
             "pop" | "log0" | "log1" | "log2" | "log3" | "log4" => Ok(vec![]),
             "revert" | "invalid" => {
                 if self.spec {

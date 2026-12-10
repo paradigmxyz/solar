@@ -6072,7 +6072,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if m == "balance" {
             let b = self.eval(base)?;
-            if let Some(bal) = self.env.get("__balance").cloned() {
+            if let Some(bal) =
+                self.env.get("__balance").or_else(|| self.env.get("@host.__balance")).cloned()
+            {
                 let t = format!("(select {} {})", bal.t, b.t);
                 if self.bound.is_empty() {
                     self.smt.send(&format!(
@@ -6085,7 +6087,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         if (m == "code" || m == "codehash")
-            && let Some(ep) = self.env.get("__code_epoch").cloned()
+            && let Some(ep) =
+                self.env.get("__code_epoch").or_else(|| self.env.get("@host.__code_epoch")).cloned()
         {
             // the code at an address is a function of the address and the code epoch
             let b = self.eval(base)?;
@@ -6093,6 +6096,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.declare_fun(&f, 2, "Int");
             let t = format!("({f} {} {})", b.t, ep.t);
             if m == "code" {
+                if self.declared_funs.insert(format!("sv_code_zero/{}", ep.t)) {
+                    self.declare_fun("sv_blen", 1, "Int");
+                    self.smt.send(&format!("(assert (= (sv_blen (sv_code 0 {})) 0))\n", ep.t));
+                }
                 return Ok(Self::val(Ty::Opaque, t));
             }
             if self.bound.is_empty() {

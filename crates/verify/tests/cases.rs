@@ -1412,6 +1412,11 @@ fn yul_delegatecall() {
     check("tests/cases/yul_delegatecall.sol")
 }
 
+#[test]
+fn lib_code_balance() {
+    check("tests/cases/lib_code_balance.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]
