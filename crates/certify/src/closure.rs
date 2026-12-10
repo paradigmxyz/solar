@@ -1,6 +1,7 @@
 //! A frozen source closure: a copy of every file a compile reads (`closure/`) beside
 //! `closure.json`, which lists each file with its SHA-256, the entry, the remappings and the
-//! closure's digest ([`manifest::closure_sha256`], the digest the stage manifest records).
+//! closure's digest ([`solar_certify_schema::manifest::closure_sha256`], the digest the stage
+//! manifest records).
 //!
 //! `solar-certify run --closure DIR` refuses a closure before compiling it ([`check`]), copies it
 //! into the run's inputs in the solidity-lean checkout and into the run's private directory
