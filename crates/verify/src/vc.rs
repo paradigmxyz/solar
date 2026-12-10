@@ -2736,7 +2736,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return Err((
                 *sp,
                 format!(
-                    "spec comment `{t}` is attached to no statement: only @custom:assert and @custom:assume may end a block; put a statement after it"
+                    "spec comment `{t}` is attached to no statement: only @custom:assert, @custom:assume and @custom:ghost may end a block; put a statement after it"
                 ),
             ));
         }
@@ -8972,6 +8972,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // Any call into a library while verifying a non-library host runs in the host's frame,
+        // including unqualified sibling calls inside an inlined library function.
+        let library = library
+            || (c.kind == ast::ContractKind::Library
+                && self.host.kind != ast::ContractKind::Library);
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure is >= 0 here and smaller at the call's arguments.
         let mut measured = false;
@@ -9313,6 +9318,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     if c.state.iter().any(|s| s.name == n) {
                         self.havoc_var(&n, &n, flds.as_ref());
+                        if library && crate::prog::CALL_COUNTERS.contains(&n.as_str()) {
+                            let hk = format!("@host.{n}");
+                            if self.env.contains_key(&hk)
+                                && let Some(v) = self.env.get(&n).cloned()
+                            {
+                                self.env.insert(hk, v);
+                            }
+                        }
                     } else if self.env.contains_key(&format!("@host.{n}")) {
                         // raw/transient storage a library writes with sstore/tstore
                         self.havoc_var(&format!("@host.{n}"), &n, flds.as_ref());
@@ -10059,15 +10072,16 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn unfoldings(&self, f: &'p Func<'a>) -> usize {
         let key = (f.contract.clone(), f.name.clone());
         let on_stack = self.unfolding.iter().filter(|k| **k == key).count();
-        on_stack + usize::from(self.cur_fn.as_ref().is_some_and(|(_, n)| *n == f.name))
+        on_stack + usize::from(self.cur_fn.as_ref() == Some(&key))
     }
 
     /// Whether internal function f is, or can call back into, the function being verified.
-    /// Calls are matched by name alone, over every contract's functions and the modifiers they
+    /// Transitive calls are matched by name over every contract's functions and the modifiers they
     /// use, which can only find more paths.
     fn reaches_current(&self, f: &'p Func<'a>) -> bool {
-        let Some((_, cf)) = self.cur_fn.clone() else { return false };
-        f.name == cf || self.calls_reach(self.fn_stmts(f), &cf, &mut FxHashSet::default())
+        let Some((cc, cf)) = self.cur_fn.clone() else { return false };
+        (f.contract == cc && f.name == cf)
+            || self.calls_reach(self.fn_stmts(f), &cf, &mut FxHashSet::default())
     }
 
     fn calls_reach(

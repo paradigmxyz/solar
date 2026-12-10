@@ -1132,7 +1132,7 @@ pub(crate) fn build<'a>(
                                 b.walk_stmt_docs(s);
                             }
                             for (sp, t) in b.attach_tails(b2) {
-                                b.errors.push((sp, format!("spec comment `{t}` is attached to no statement: only @custom:assert and @custom:assume may end a block; put a statement after it")));
+                                b.errors.push((sp, format!("spec comment `{t}` is attached to no statement: only @custom:assert, @custom:assume and @custom:ghost may end a block; put a statement after it")));
                             }
                         }
                         con.modifiers.insert(

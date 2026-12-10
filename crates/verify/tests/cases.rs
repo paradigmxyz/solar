@@ -1437,6 +1437,11 @@ fn loop_mem_struct() {
     check("tests/cases/loop_mem_struct.sol")
 }
 
+#[test]
+fn nested_lib_calls() {
+    check("tests/cases/nested_lib_calls.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

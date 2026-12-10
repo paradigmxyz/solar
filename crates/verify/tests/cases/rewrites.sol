@@ -124,9 +124,9 @@ contract C is Mid {
         /// @custom:assert v == 1
     }
     // expect: is attached to no statement
-    function bad_trailing_ghost(uint256 v) external pure {
+    function bad_trailing_orphan(uint256 v) external pure {
         v = 1;
-        /// @custom:ghost v = 2
+        /// @custom:invariant v == 2
     }
 
     /// @custom:ensures y == 5
