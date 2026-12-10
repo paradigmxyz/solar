@@ -2952,11 +2952,7 @@ fn real_check() {
     let file = "tests/cases/real_check.sol";
     check(file);
     check_name_mode(file);
-    let out =
-        std::env::temp_dir().join(format!("solar-verify-real-check-{}.sol", std::process::id()));
-    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
-    let _ = std::fs::remove_file(&out);
-    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    let run = instrument_refused(file, "real-check");
     assert!(
         run.stderr.contains("real() is proof-only, and the check becomes a require"),
         "{}",
@@ -3025,11 +3021,7 @@ fn real_check_parsed() {
     {
         check(file);
         check_name_mode(file);
-        let out = std::env::temp_dir()
-            .join(format!("solar-verify-real-check-parsed-{}-{i}.sol", std::process::id()));
-        let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
-        let _ = std::fs::remove_file(&out);
-        assert_ne!(run.code, Some(0), "{file}: {}", run.stderr);
+        let run = instrument_refused(file, &format!("real-check-parsed-{i}"));
         assert!(
             run.stderr.contains("real() is proof-only, and the check becomes a require"),
             "{file}: {}",
@@ -3062,12 +3054,41 @@ fn check_require_declared() {
     let file = "tests/cases/check_require_declared.sol";
     check(file);
     check_name_mode(file);
-    let out = std::env::temp_dir()
-        .join(format!("solar-verify-check-require-declared-{}.sol", std::process::id()));
-    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
-    let _ = std::fs::remove_file(&out);
-    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    let run = instrument_refused(file, "check-require-declared");
     assert!(run.stderr.contains("the code declares `require`"), "{}", run.stderr);
+}
+
+/// Runs `--instrument` on `file`, whose specs have errors, and asserts that it fails and writes
+/// nothing: neither the file nor its insertions where there were none, and outputs already there
+/// are left byte for byte. Returns the first run.
+fn instrument_refused(file: &str, tag: &str) -> Run {
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-refused-{tag}-{}.sol", std::process::id()));
+    let sidecar = std::path::PathBuf::from(format!("{}.insertions.json", out.display()));
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&sidecar);
+    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
+    let wrote = (out.exists(), sidecar.exists());
+    // earlier outputs at both paths
+    let (old_out, old_sidecar) = (b"// an earlier output\n".to_vec(), b"[[0,\"x\"]]".to_vec());
+    std::fs::write(&out, &old_out).unwrap();
+    std::fs::write(&sidecar, &old_sidecar).unwrap();
+    let again = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
+    let kept = (std::fs::read(&out).unwrap(), std::fs::read(&sidecar).unwrap());
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&sidecar);
+    assert_eq!(wrote, (false, false), "{file}: {}", run.stderr);
+    assert_eq!(kept, (old_out, old_sidecar), "{file}: an earlier output changed");
+    for r in [&run, &again] {
+        assert_eq!(r.code, Some(1), "{file}: {}", r.stderr);
+        assert!(
+            r.stderr.lines().any(|l| l
+                == "error: nothing instrumented: the file's specs have errors, so no `@custom:check` is written"),
+            "{file}: {}",
+            r.stderr
+        );
+    }
+    run
 }
 
 /// The arguments and returns of an interface call bind as its types take them, in both modes.

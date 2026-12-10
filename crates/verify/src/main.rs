@@ -1289,19 +1289,30 @@ pub(crate) fn insertions_path(out: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// The diagnostic `--instrument` ends with when the file's specs have errors and it writes
+/// nothing: `mutate --soundness` reads it as a refusal, not a failure to run.
+pub(crate) const INSTRUMENT_REFUSED: &str =
+    "nothing instrumented: the file's specs have errors, so no `@custom:check` is written";
+
 /// Write the file with each \x60@custom:check P\x60 as \x60require(P, "...")\x60: at the start of
 /// the function body for a function's checks, before the statement for a statement's. The checks
 /// are the runtime half of a checked claim: verification assumed them.
 /// Writes `file` with every `@custom:check` as a `require`. The verification assumed the checks
-/// hold, so one in an imported file, which this does not rewrite, is an error.
+/// hold, so one in an imported file, which this does not rewrite, is an error. A file whose specs
+/// have errors is not written either, nor its insertions: a refused check would be left out, or
+/// written as a `require` the proof does not assume, and an earlier output is left as it was.
 fn instrument(
     sess: &Session,
     program: &prog::Program<'_>,
     file: &std::sync::Arc<solar_parse::interface::source_map::SourceFile>,
     out: &Path,
 ) {
-    for (sp, msg) in &program.errors {
-        report(sess, msg, *sp, &[]);
+    if !program.errors.is_empty() {
+        for (sp, msg) in &program.errors {
+            report(sess, msg, *sp, &[]);
+        }
+        sess.dcx.err(INSTRUMENT_REFUSED).emit();
+        return;
     }
     let in_file =
         |sp: Span| std::sync::Arc::ptr_eq(&sess.source_map().lookup_byte_offset(sp.lo()).sf, file);

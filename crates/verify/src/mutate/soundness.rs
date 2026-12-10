@@ -69,7 +69,7 @@ use solar_parse::{
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -504,25 +504,38 @@ fn check(
     let mut layout = None;
     if msrc.contains("@custom:check") {
         let inst = file.with_extension("instrumented.sol");
-        let mut cmd = Command::new(exe);
-        cmd.arg("--instrument").arg(&inst);
+        // The binary that instruments: this one, unless a test swaps in one that fails otherwise.
+        let instrumenter = std::env::var_os("SOLAR_VERIFY_MUTATE_INSTRUMENT")
+            .map_or(exe.to_path_buf(), PathBuf::from);
+        let mut cmd = Command::new(instrumenter);
+        // Its refusal is read from its diagnostics, which are plain without colors.
+        cmd.env("NO_COLOR", "1").arg("--instrument").arg(&inst);
         cmd.args(o.imports.args()).arg("--mutant-of").arg(&o.file).arg(file);
-        let ok = cmd.output().is_ok_and(|r| r.status.success()) && inst.is_file();
-        if !ok {
+        let res = cmd.output();
+        let failed = match &res {
+            Ok(r) if r.status.success() && inst.is_file() => None,
+            Ok(r) if r.status.success() => {
+                Some("`--instrument` succeeded but wrote no file".into())
+            }
+            Ok(r) => Some(instrument_failure(r, &inst)),
+            Err(e) => Some(format!("`--instrument` could not run: {e}")),
+        };
+        if let Some(why) = failed {
             let _ = std::fs::remove_file(file);
             let _ = std::fs::remove_file(crate::insertions_path(&inst));
-            // A mutant that proves nothing assumed none of its checks, so checks the verifier
-            // refuses to instrument hide no proof from the oracle.
-            if out.verified.is_empty() {
+            let crashed = res.as_ref().is_ok_and(|r| matches!(r.status.code(), None | Some(101)));
+            // Only a refusal of the file's specs, by an ordinary error exit that wrote nothing,
+            // where the mutant proves nothing, hides no proof from the oracle: such a mutant
+            // assumed none of its checks. Any other failure says nothing about the file.
+            if out.verified.is_empty() && res.as_ref().is_ok_and(|r| refused(r, &inst)) {
                 out.result = "unproved";
-                out.note = Some(
-                    "nothing proved, and the `@custom:check` claims could not be instrumented"
-                        .into(),
-                );
+                out.note = Some(format!(
+                    "nothing proved, and the `@custom:check` claims could not be instrumented: {why}"
+                ));
                 return out;
             }
-            out.result = "unchecked";
-            out.note = Some("the `@custom:check` claims could not be instrumented".into());
+            out.result = if crashed { "crashed" } else { "unchecked" };
+            out.note = Some(format!("the `@custom:check` claims could not be instrumented: {why}"));
             return out;
         }
         // The oracle's rows name declarations in the instrumented text, whose inserted checks
@@ -1441,6 +1454,31 @@ fn line_col(t: &str, p: usize) -> (usize, usize) {
     let before = &t[..p];
     let start = before.rfind('\n').map_or(0, |i| i + 1);
     (before.matches('\n').count() + 1, before[start..].chars().count() + 1)
+}
+
+/// Whether `--instrument` refused the file's specs: an ordinary error exit, its refusal as a
+/// diagnostic of its own, and neither the file nor its insertions written.
+fn refused(r: &Output, inst: &Path) -> bool {
+    let want = format!("error: {}", crate::INSTRUMENT_REFUSED);
+    r.status.code() == Some(1)
+        && String::from_utf8_lossy(&r.stderr).lines().any(|l| l == want)
+        && !inst.exists()
+        && !crate::insertions_path(inst).exists()
+}
+
+/// Why `--instrument` failed, as a note: a crash, or its exit status and first error.
+fn instrument_failure(r: &Output, inst: &Path) -> String {
+    let err = String::from_utf8_lossy(&r.stderr);
+    let first = err.lines().find(|l| l.starts_with("error")).unwrap_or("no error reported");
+    match r.status.code() {
+        None => "`--instrument` was killed by a signal".into(),
+        Some(101) => err
+            .lines()
+            .find(|l| l.contains("panicked"))
+            .map_or_else(|| "`--instrument` panicked".into(), str::to_string),
+        Some(1) if refused(r, inst) => crate::INSTRUMENT_REFUSED.into(),
+        Some(c) => format!("`--instrument` exited with status {c}: {first}"),
+    }
 }
 
 #[cfg(test)]

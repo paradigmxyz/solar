@@ -54,7 +54,8 @@ Flags:
   (see [LEAN.md](LEAN.md)).
 - `--instrument OUT.sol`: write the file with every `@custom:check` as a `require`. A check in an
   imported file is an error, since the verification assumed it, and so is any check where the
-  code declares `require`, which the written check would call instead of the builtin.
+  code declares `require`, which the written check would call instead of the builtin. A file
+  whose specs have errors is not written, nor its insertions, and an earlier output is kept.
 - `--spec-check`: test the trusted base against its code in the file instead of verifying (see
   Testing assumptions); `--spec-check-runs N` samples per function (default 256), `--seed N`.
 - `--spec-check-all`: also test every function the verifier proves, constructors included,

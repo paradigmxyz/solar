@@ -372,6 +372,83 @@ fn declared_require_does_not_prove_checks() {
     assert_eq!(refused.count(), 2, "{}", r.stdout);
 }
 
+/// The refusal `--instrument` gives for a file whose specs have errors: `real_check.sol` proves
+/// nothing, so its checks hide no proof from the oracle, and the run has no evidence (exit 4).
+#[cfg(unix)]
+#[test]
+fn instrument_refusal_proving_nothing_is_unproved() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let pass = shim("instrument-pass", "exec \"$SOLAR_VERIFY_REAL\" \"$@\"");
+    for env in [vec![], vec![("SOLAR_VERIFY_MUTATE_INSTRUMENT", pass.to_str().unwrap()), real]] {
+        let r = original("tests/cases/real_check.sol", &env);
+        assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.starts_with("unproved     original"), "{}", r.stdout);
+        assert!(
+            r.stdout.contains("nothing instrumented: the file's specs have errors"),
+            "{}",
+            r.stdout
+        );
+    }
+}
+
+/// Every other way `--instrument` can fail says nothing about the file and fails the run, even
+/// where the mutant proves nothing: an error that is not the refusal, a refusal that wrote a file,
+/// a panic or a kill (exit 5), success without a file or with one that is not the source with its
+/// checks, and a binary that does not start (exit 3). A refusal where something is proved fails
+/// the run too: that proof assumed the checks.
+#[cfg(unix)]
+#[test]
+fn instrument_failures_fail_closed() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    // `--instrument OUT ...`: `$2` is the file it writes
+    let failures = [
+        ("other-error", "echo 'error: something else' >&2; exit 1", Some(3)),
+        ("refused-wrote", "\"$SOLAR_VERIFY_REAL\" \"$@\"; s=$?; echo x > \"$2\"; exit $s", Some(3)),
+        ("panic", "\"$SOLAR_VERIFY_REAL\" \"$@\"; exit 101", Some(5)),
+        ("kill", "kill -9 $$", Some(5)),
+        ("silent", "exit 0", Some(3)),
+        (
+            "broken",
+            "echo 'contract Other {}' > \"$2\"; echo '[]' > \"$2.insertions.json\"; exit 0",
+            Some(3),
+        ),
+    ];
+    for (name, body, code) in failures {
+        let sh = shim(&format!("instrument-{name}"), body);
+        let r = original(
+            "tests/cases/real_check.sol",
+            &[("SOLAR_VERIFY_MUTATE_INSTRUMENT", sh.to_str().unwrap()), real],
+        );
+        assert_eq!(r.code, code, "{name}\n{}\n{}", r.stdout, r.stderr);
+        assert!(!r.stdout.starts_with("unproved"), "{name}\n{}", r.stdout);
+    }
+    let missing = std::env::temp_dir().join("solar-verify-no-such-instrumenter");
+    let r = original(
+        "tests/cases/real_check.sol",
+        &[("SOLAR_VERIFY_MUTATE_INSTRUMENT", missing.to_str().unwrap())],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("`--instrument` could not run"), "{}", r.stdout);
+    // the refusal itself, where the original proves something
+    let refuse = shim(
+        "instrument-refuse",
+        "echo \"error: nothing instrumented: the file's specs have errors, so no \\`@custom:check\\` is written\" >&2; exit 1",
+    );
+    let r = original(
+        "tests/soundness/checked.sol",
+        &[("SOLAR_VERIFY_MUTATE_INSTRUMENT", refuse.to_str().unwrap())],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
+    assert!(r.stdout.contains("nothing instrumented"), "{}", r.stdout);
+}
+
 /// An instance pinned at deployment keeps pointing at what the constructor created, even where
 /// calls through it leave what the entry points write unknown (the oracle used to point it at a
 /// random address there and report User.ok_sender violated).
