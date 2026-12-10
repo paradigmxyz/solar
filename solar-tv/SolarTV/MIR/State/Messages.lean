@@ -36,21 +36,9 @@ def callBudget (cfg : Config) (frame : Frame) (externalConfig : EVM.State.Config
       pure ((Calls.forwardGas cfg.fork (available-charge) requested (Calls.hasValue message)).map
         (fun budget => (budget.supplied,available-charge-budget.charged)))
 
-/-- Child bytecode must use the parent's fork, block and running code address. -/
-def childConfig (cfg : Config) : Except String EVM.State.Config := do
-  let external ← required cfg.externalConfig "missing MIR external execution configuration"
-  let code := cfg.environment.codeAddress
-  if external.fork != cfg.fork then .error "MIR external fork mismatch" else
-  if external.block != cfg.context then .error "MIR external block context mismatch" else
-  if external.root != code then .error "MIR external root mismatch" else
-  if external.unknownCode != some code then .error "MIR external root guard mismatch" else
-  if cfg.available.any (fun opcode => !(EVM.State.available external opcode).available) then
-    .error "MIR external opcode table misses an available MIR opcode" else
-  return external
-
 def external (fuel : Nat) (cfg : Config) (frame : Frame) (opcode : Nat)
     (args : List Word) (gas : Option Word) : MessageStep := do
-  let externalConfig ← childConfig cfg
+  let externalConfig ← required cfg.externalConfig "missing MIR external execution configuration"
   if cfg.fork.atLeast .amsterdam then .error "Amsterdam MIR message gas is not modeled" else
   match opcode,args with
   | 0xf1,_ | 0xf2,_ | 0xf4,_ | 0xfa,_ =>

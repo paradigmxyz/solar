@@ -19,6 +19,7 @@ use strum::IntoEnumIterator;
 
 mod evm_model;
 mod mir_model;
+mod precompile;
 mod world;
 
 #[derive(Deserialize)]

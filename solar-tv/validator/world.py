@@ -54,7 +54,44 @@ def _bytes(value) -> list[int]:
     return result
 
 
-def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") -> dict:
+def _mir_gas_samples(value) -> dict[str, list[dict]]:
+    _keys(value, {"before", "after"}, "mir_gas_samples")
+    result = {}
+    for side in ("before", "after"):
+        samples = value.get(side)
+        if not isinstance(samples, list) or len(samples) > 128:
+            raise Unsupported(f"mir_gas_samples.{side} requires up to 128 samples")
+        trace = []
+        for sample in samples:
+            _keys(sample, {"function", "block", "instruction", "gas"}, "MIR GAS sample")
+            function = sample.get("function")
+            if not isinstance(function, str) or not re.fullmatch(
+                r"[ -~]{1,256}", function
+            ):
+                raise Unsupported("MIR GAS sample requires a function name")
+            gas = int(_number(sample.get("gas"), 64))
+            if gas > 30_000_000:
+                raise Unsupported("MIR GAS sample exceeds 30000000 gas")
+            trace.append(
+                {
+                    "function": function,
+                    "block": int(_number(sample.get("block"), 32)),
+                    "instruction": int(_number(sample.get("instruction"), 32)),
+                    "gas": gas,
+                }
+            )
+        result[side] = trace
+    return result
+
+
+def read(
+    path: Path,
+    compiler: str,
+    policy: str | None,
+    *,
+    kind: str = "evmir",
+    side: str = "before",
+) -> dict:
     if path.stat().st_size > 262144:
         raise Unsupported("world fixture exceeds 256 KiB")
     try:
@@ -68,6 +105,7 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
             "address",
             "caller",
             "gas",
+            "reservoir",
             "static",
             "accounts",
             "calldata",
@@ -80,16 +118,21 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
             "gas_price",
             "warm_addresses",
             "memory",
-            "creation_gas",
             "message_gas",
+            "creation_gas",
+            "builtin_gas",
+            "debug_reverts",
+            "mir_layout",
+            "mir_gas_samples",
         },
         "world",
     )
     if type(value.get("version")) is not int or value["version"] != 1:
         raise Unsupported("world fixture requires version 1")
-    if kind == "mir" and (policy is not None or "gas" in value):
+    direct_mir = kind == "mir" and "reservoir" not in value
+    if direct_mir and (policy is not None or "gas" in value):
         raise Unsupported("direct MIR state validation does not assign EVM gas costs")
-    if kind != "mir" and "memory" in value:
+    if not direct_mir and "memory" in value:
         raise Unsupported("initial memory is an explicit MIR boundary input")
     initial_memory = value.get("memory", {})
     _keys(initial_memory, {"data", "size"}, "memory")
@@ -105,16 +148,38 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
     creation_gas = [int(_number(gas, 64)) for gas in creation_gas]
     if any(gas > 30_000_000 for gas in creation_gas):
         raise Unsupported("creation child gas exceeds 30000000")
-    if kind != "mir" and creation_gas:
+    if not direct_mir and creation_gas:
         raise Unsupported("creation_gas is an explicit MIR boundary input")
-    message_gas = value.get("message_gas", [])
-    if not isinstance(message_gas, list) or len(message_gas) > 128:
-        raise Unsupported("message_gas requires up to 128 caller budgets")
-    message_gas = [int(_number(gas, 64)) for gas in message_gas]
-    if any(gas > 30_000_000 for gas in message_gas):
-        raise Unsupported("message child gas exceeds 30000000")
-    if kind != "mir" and message_gas:
-        raise Unsupported("message_gas is an explicit MIR boundary input")
+    builtin_gas = value.get("builtin_gas", [])
+    if not isinstance(builtin_gas, list) or len(builtin_gas) > 128:
+        raise Unsupported("builtin_gas requires up to 128 child budgets")
+    builtin_gas = [int(_number(gas, 64)) for gas in builtin_gas]
+    if any(gas > 30_000_000 for gas in builtin_gas):
+        raise Unsupported("builtin child gas exceeds 30000000")
+    if not direct_mir and builtin_gas:
+        raise Unsupported("builtin_gas is an explicit MIR boundary input")
+    if builtin_gas:
+        raise Unsupported(
+            "builtin_gas belongs to removed MIR builtins; use message_gas or explicit extcall gas"
+        )
+    message_gas = value.get("message_gas")
+    if message_gas is not None:
+        if (
+            not direct_mir
+            or not isinstance(message_gas, list)
+            or len(message_gas) > 128
+        ):
+            raise Unsupported("message_gas requires up to 128 MIR caller budgets")
+        message_gas = [int(_number(gas, 64)) for gas in message_gas]
+        if any(gas > 30_000_000 for gas in message_gas):
+            raise Unsupported("message caller gas exceeds 30000000")
+        if creation_gas:
+            raise Unsupported(
+                "message_gas and creation_gas are alternative boundary modes"
+            )
+    debug_reverts = value.get("debug_reverts", False)
+    if type(debug_reverts) is not bool or not direct_mir and debug_reverts:
+        raise Unsupported("debug_reverts requires a direct MIR boolean setting")
     symbols = {}
 
     def word(value):
@@ -135,7 +200,7 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         raise Unsupported("world supports up to 64 blob hashes")
     if not isinstance(addresses, list) or len(addresses) > 64:
         raise Unsupported("world supports up to 64 warm addresses")
-    budget = None if kind == "mir" else int(_number(value.get("gas", 1_000_000), 64))
+    budget = None if direct_mir else int(_number(value.get("gas", 1_000_000), 64))
     fuel = int(_number(value.get("fuel", 512), 32))
     if (budget is not None and budget > 30_000_000) or not 1 <= fuel <= 2048:
         raise Unsupported("world limits: gas <= 30000000, fuel 1..2048")
@@ -163,7 +228,7 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         transient = entry.get("transient", {})
         if not isinstance(transient, dict) or len(transient) > 64:
             raise Unsupported("account supports up to 64 transient cells")
-        if kind != "mir" and transient:
+        if not direct_mir and transient:
             raise Unsupported("EVM transactions start with empty transient storage")
         account = {
             "address": owner,
@@ -224,12 +289,30 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         "gas_policy": policy,
         "fuel": fuel,
         "memory": {"data": memory_data, "size": memory_size},
-        "creation_gas": creation_gas,
         "message_gas": message_gas,
+        "creation_gas": creation_gas,
+        "builtin_gas": builtin_gas,
+        "debug_reverts": debug_reverts,
     }
+    if "reservoir" in value:
+        reservoir = int(_number(value["reservoir"], 64))
+        if budget + reservoir > 30_000_000:
+            raise Unsupported("execution gas and reservoir together exceed 30000000")
+        result["reservoir"] = reservoir
+    if "mir_layout" in value:
+        if not direct_mir:
+            raise Unsupported("mir_layout requires direct MIR execution")
+        from .mir_layout import read as read_layout
+
+        result["mir_layout"] = read_layout(value["mir_layout"], result["memory"])
+    if "mir_gas_samples" in value:
+        if not direct_mir or result.get("mir_layout", {}).get("gas_before") is not None:
+            raise Unsupported("mir_gas_samples requires direct MIR without gas_before")
+        result["mir_gas_samples"] = _mir_gas_samples(value["mir_gas_samples"])
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return {
         **result,
+        **({"mir_gas_side": side} if "mir_gas_samples" in result else {}),
         "fixture_sha256": digest,
         "path": str(path.resolve()),
         "fuel": fuel,
@@ -242,10 +325,11 @@ def runtime(text: str, kind: str, solar: str, version: str, timeout: int) -> byt
 
     with tempfile.TemporaryDirectory(prefix="solar-tv-world-") as directory:
         path = Path(directory) / f"entry.{kind}"
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text)
         command = [
             solar,
             path,
+            "-j1",
             "-Onone",
             "--emit=bin-runtime",
             "--allow=2264",
@@ -253,6 +337,8 @@ def runtime(text: str, kind: str, solar: str, version: str, timeout: int) -> byt
         ]
         if kind == "evmir":
             command.append("-Zevm-ir-pipeline=none")
+        elif kind == "mir":
+            command.append("-Zmir-pipeline=none")
         result = subprocess.run(
             command, text=True, capture_output=True, check=False, timeout=timeout
         )
@@ -278,15 +364,28 @@ def configuration(
     replay: str | None = None,
     *,
     root_is_mir: bool = False,
+    allow_precompile_entry: bool = False,
 ) -> str:
     catalog = native.catalog(replay or native.default(solar), timeout)
     precompiles = catalog.get("precompiles")
     if not isinstance(precompiles, dict):
         raise Unsupported("rebuild the native replay helper for precompile activation")
-    if not root_is_mir and fixture["address"] in precompiles.get(version, []):
+    if (
+        not root_is_mir
+        and not allow_precompile_entry
+        and fixture["address"] in precompiles.get(version, [])
+    ):
         raise Unsupported(
             "world root must be a bytecode account, not an active precompile"
         )
+    rows = opcode_rows(catalog, version)
+    context = context_expression(fixture)
+    unknown = f"some {fixture['address']}" if root_is_mir else "none"
+    return f"def tvWorldConfig : EVM.State.Config := ⟨.{version}, {rows}, {fixture['address']}, {context}, {unknown}⟩\n"
+
+
+def opcode_rows(catalog, version):
+    """Render the fork-specific raw-byte opcode data shared by world proofs."""
     definitions = {op["opcode"]: op for op in catalog["evmir"]}
     rows = []
     for opcode in range(256):
@@ -299,9 +398,7 @@ def configuration(
         rows.append(
             f"⟨{'true' if fork['available'] else 'false'}, {fork['base_gas']}, {fork['dynamic_gas']}, {inputs}, {outputs}⟩"
         )
-    context = context_expression(fixture)
-    unknown = f"some {fixture['address']}" if root_is_mir else "none"
-    return f"def tvWorldConfig : EVM.State.Config := ⟨.{version}, [{', '.join(rows)}], {fixture['address']}, {context}, {unknown}⟩\n"
+    return "[" + ", ".join(rows) + "]"
 
 
 def context_expression(fixture):
@@ -328,20 +425,21 @@ def translate(
 ) -> Program:
     if version not in FORKS:
         raise Unsupported(
-            "explicit-world execution supports Istanbul through Osaka, and Amsterdam's environment fragment"
+            "explicit-world execution supports Istanbul through Amsterdam"
         )
-    if kind == "mir":
+    if "reservoir" in fixture and version != "amsterdam":
+        raise Unsupported("a separate state reservoir requires Amsterdam")
+    if kind == "mir" and "reservoir" not in fixture:
         from . import mir_state
 
         return mir_state.translate(
             text, solar, version, fixture, timeout, function, replay
         )
-    else:
-        if function is not None:
-            raise Unsupported("--function requires MIR")
-        match = re.search(
-            r"^bb\d+(?: \[([^\]]+)\])?(?: !metadata\([^)]*\))?:", text, re.MULTILINE
-        )
+    if function is not None:
+        raise Unsupported("--function requires direct MIR execution")
+    height = 0
+    if kind == "evmir":
+        match = re.search(r"^bb\d+(?: \[([^\]]+)\])?:", text, re.MULTILINE)
         if match is None:
             raise Unsupported("world EVM IR requires an entry block")
         stack = re.search(r"\bstack=(\d+)", match[1] or "")
@@ -357,9 +455,6 @@ def translate(
         return value.removeprefix("$")
 
     warm = warm_addresses(fixture, version)
-    # EIP-2929 access-list slots also warm their owning account. evm2's slot prewarming does
-    # this, so include the owners in the Lean fixture as well.
-    warm.extend(address for address, _ in fixture["warm_slots"])
     warm_slots = (
         "["
         + ", ".join(
@@ -367,16 +462,19 @@ def translate(
         )
         + "]"
     )
+    frame = f"⟨environment, {list(code)}, 0, [{', '.join(stack)}], [], [], {fixture['gas']}⟩"
     body = (
         f"let accounts : List EVM.State.Account := {accounts_expression(fixture, code)}\n"
         f"let world : EVM.State.Journal := ⟨accounts, accounts, [{', '.join(warm)}], {warm_slots}, [], 0⟩\n"
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
-        f"EVM.State.execute {fixture['fuel']} tvWorldConfig world ⟨environment, {list(code)}, 0, [{', '.join(stack)}], [], [], {fixture['gas']}⟩"
     )
+    from_assembly = {}
+    body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
+    result_type = "EVM.State.Run"
     return Program(
         ("world-entry", kind, str(height), fixture["fixture_sha256"]),
         inputs,
-        "EVM.State.Run",
+        result_type,
         body,
         (256,) * len(inputs),
         canonical_ir=text,
@@ -387,6 +485,7 @@ def translate(
             **fixture,
             "configuration": config,
             "image_sha256": hashlib.sha256(code).hexdigest(),
+            **from_assembly,
         },
     )
 
@@ -409,10 +508,29 @@ def replay_input(fixture: dict) -> dict:
         "blob_hashes",
         "warm_addresses",
         "memory",
-        "creation_gas",
         "message_gas",
+        "creation_gas",
+        "builtin_gas",
+        "debug_reverts",
+        "mir_layout",
     }
-    return {key: value for key, value in fixture.items() if key in keys}
+    result = {key: value for key, value in fixture.items() if key in keys}
+    if "mir_gas_samples" in fixture:
+        result["mir_gas_samples"] = fixture["mir_gas_samples"][fixture["mir_gas_side"]]
+    return result
+
+
+def with_runtime(fixture, image):
+    """Install the assembled root image for independent raw-bytecode replay."""
+    return {
+        **fixture,
+        "accounts": [
+            {**account, "code": list(image)}
+            if account["address"] == fixture["address"]
+            else account
+            for account in fixture["accounts"]
+        ],
+    }
 
 
 def accounts_expression(fixture, image=None):

@@ -11,7 +11,7 @@ from .common import Inconclusive, Program, Unsupported
 
 UNFOLD = (
     "before, after, EVM.State.equivalent, EVM.State.observe, "
-    "EVM.State.execute, EVM.State.reduceRun, EVM.State.instruction, EVM.State.available, "
+    "EVM.State.execute, EVM.State.reduceRun, EVM.State.instruction, EVM.State.instructionWithImage, EVM.State.available, "
     "EVM.State.next, EVM.State.stepFailed, EVM.State.stepExhausted, EVM.State.withMemory, EVM.State.account, "
     "EVM.State.putAccount, EVM.State.slotsRead, EVM.State.slotsWrite, EVM.State.warmSlot, "
     "EVM.State.warmAddress, EVM.State.memoryCharge, EVM.State.requiredWords, "
@@ -43,8 +43,10 @@ MIR_UNFOLD = (
     "Execution.ordered, Execution.orderedInsert, Except.bind, Except.map, Except.pure, "
     "Bind.bind, Pure.pure, Functor.map, List.mapM.loop, List.mapM, List.foldl, List.getElem?_cons, List.find?_cons"
 )
-
-
+MIR_GAS_TRACE_UNFOLD = (
+    "MIR.State.executeGasTrace, MIR.State.runGasTrace, MIR.State.gasTraceStep, "
+    "MIR.State.gasSite, MIR.State.layoutOperation, Except.toOption"
+)
 def check(
     a: Program,
     b: Program,
@@ -89,27 +91,45 @@ def check(
 
     def relation(left, right):
         if direct_mir:
-            return f"MIR.State.equivalent ({left}) ({right})"
+            return (
+                f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
+                f"(MIR.State.withinReplayMemory ({right}))"
+            )
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
-        return (
-            f"MIR.State.describe ({term})"
-            if direct_mir
-            else f"EVM.State.describe tvWorldConfig .{policy} ({term})"
-        )
+        if direct_mir:
+            return f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
+        return f"EVM.State.describe tvWorldConfig .{policy} ({term})"
 
     statement = f"theorem pair_correct {binders} : {relation('before ' + arguments, 'after ' + arguments)} := by\n"
     # Closed executions use kernel evaluation directly. Trying definitional
     # equality first duplicates hash evaluation and is much slower for creation.
     unfold = MIR_UNFOLD if direct_mir else UNFOLD
+    if "mir_gas_samples" in a.world:
+        unfold += ", " + MIR_GAS_TRACE_UNFOLD
     if not a.inputs:
         proof = "  decide +kernel\n"
+    elif direct_mir and len(a.inputs) <= 4 and all(width == 1 for width in widths):
+        # A tiny Boolean domain has a complete kernel certificate without
+        # normalizing a machine under unknown control flow. Exhaust every value;
+        # this is not a set of testing assumptions or sampled executions.
+        proof = "  have boolCases : \u2200 value : BitVec 1, value = 0 \u2228 value = 1 := by decide +kernel\n"
+        for index, name in enumerate(a.inputs):
+            proof += (
+                f"  all_goals have cases{index} := boolCases {name}\n"
+                f"  all_goals rcases cases{index} with h | h\n"
+                f"  all_goals subst {name}\n"
+            )
+        proof += "  all_goals decide +kernel\n"
     elif direct_mir:
+        # Preserve symbolic shifts instead of recursively reducing Nat multiplication.
+        declarations += "attribute [local irreducible] Nat.mul\n"
         # Normalize each execution before comparing it. Keep byte memory abstract
         # for the range-proved read/write laws; expanding every symbolic byte
         # before reading a disjoint FMP word loses that useful structure.
-        abstract = MIR_UNFOLD
+        # A fixed slot can reduce even when other frame values are symbolic.
+        abstract = unfold + ", MIR.State.fixedSlot"
         for name in (
             "before",
             "after",
@@ -124,12 +144,13 @@ def check(
         # Compare observation fields before simplifying their contents. Identical
         # account/access sets need no repeated normalization under symbolic bytes.
         # Splitting a guard can expose a continuation, so normalize again there.
-        finish = f"<;> (repeat (first | split | intro _)); all_goals simp_all [{abstract}, MIR.State.equivalent, MIR.State.observe] <;> first | rfl | omega"
+        # Normalize completed word observations if the existing solvers cannot
+        # close equality, including operand order after closed memory reads.
+        finish = f"  repeat (split_mir_guard <;> simp_all [{abstract}, MIR.State.equivalent, MIR.State.observe, Nat.add_comm] <;> try omega)\n  all_goals first | rfl | omega | (solve | simp [MIR.State.equivalent, MIR.State.observe, BitVec.add_comm, Nat.add_comm])\n"
         proof = (
             "  unfold before after\n"
             f"  conv => arg 1; simp [{abstract}]\n"
-            f"  conv => arg 2; simp [{abstract}]\n"
-            f"  simp only [MIR.State.equivalent, MIR.State.observe, MIR.State.Observation.mk.injEq, and_true, true_and, eq_self] {finish}\n"
+            f"  conv => arg 2; simp [{abstract}]\n" + finish
         )
     else:
         proof = (
@@ -140,7 +161,7 @@ def check(
         file = Path(tmp) / "WorldPair.lean"
 
         def lean(text):
-            file.write_text(declarations + text, encoding="utf-8")
+            file.write_text(declarations + text)
             return run(
                 ["lake", "env", "lean", file],
                 Path(__file__).resolve().parents[1],
@@ -152,10 +173,22 @@ def check(
         # budget attempting a false universal theorem. A matching sample still
         # requires the quantified proof below. Mismatches need kernel and native replay.
         concrete_zero = " ".join(f"0#{width}" for width in widths)
-        probe = lean(
-            f'#eval IO.println (if decide ({relation("before " + concrete_zero, "after " + concrete_zero)}) then "equivalent" else "different")\n'
-        )
+        if direct_mir:
+            probe_source = f"""#eval IO.println (
+  match MIR.State.withinReplayMemory (before {concrete_zero}),
+        MIR.State.withinReplayMemory (after {concrete_zero}) with
+  | .error reason,_ | _,.error reason => "unsupported: " ++ reason
+  | old,new => if decide (MIR.State.equivalent old new) then "equivalent" else "different")
+"""
+        else:
+            probe_source = (
+                f"#eval IO.println (if decide ({relation('before ' + concrete_zero, 'after ' + concrete_zero)}) "
+                'then "equivalent" else "different")\n'
+            )
+        probe = lean(probe_source)
         lines = probe.stdout.strip().splitlines()
+        if not probe.returncode and lines and lines[-1].startswith("unsupported: "):
+            raise Unsupported(lines[-1])
         if (
             probe.returncode
             or not lines
@@ -222,36 +255,35 @@ def check(
                 raise Inconclusive(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
-            native_outputs = None
             try:
-                independent = native.replay(
-                    a, b, values, executable=replay_executable, timeout=timeout
-                )
-            except Unsupported as error:
-                # The Lean model defines direct MIR child messages; the native helper only
-                # carries the scalar host fragment. Keep the kernel result, without claiming
-                # an independent replay, instead of turning every such scenario inconclusive.
-                if "external messages are not modeled" not in str(error):
-                    raise
-            else:
-                try:
+                if "mir_gas_samples" in a.world:
+                    native_outputs = [
+                        json.loads(
+                            native.replay(
+                                program,
+                                program,
+                                values,
+                                executable=replay_executable,
+                                timeout=timeout,
+                            )["observations"][0]
+                        )
+                        for program in (a, b)
+                    ]
+                else:
+                    independent = native.replay(
+                        a, b, values, executable=replay_executable, timeout=timeout
+                    )
                     native_outputs = [
                         json.loads(line) for line in independent["observations"]
                     ]
-                except ValueError:
-                    raise Inconclusive("invalid native world observations") from None
-                if outputs != native_outputs:
-                    raise Inconclusive(
-                        f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
-                    )
-            if verified:
-                return audit.Result(
-                    "verified",
-                    "verified\n",
-                    program=a,
-                    pair=(a, b),
-                    native_samples=1 if native_outputs is not None else 0,
+            except ValueError:
+                raise Inconclusive("invalid native world observations") from None
+            if outputs != native_outputs:
+                raise Inconclusive(
+                    f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
                 )
+            if verified:
+                return audit.Result("verified", "verified\n", program=a, pair=(a, b))
             descriptions = [
                 json.dumps(value, separators=(",", ":")) for value in outputs
             ]
@@ -265,11 +297,10 @@ def check(
                     descriptions[1],
                     replay_command,
                     verbose=verbose,
-                    native_checked=native_outputs is not None,
+                    native_checked=True,
                 ),
                 program=a,
                 pair=(a, b),
-                native_samples=1 if native_outputs is not None else 0,
                 witness={
                     "inputs": dict(zip(a.inputs, map(str, values), strict=True)),
                     "observations": outputs,

@@ -360,6 +360,24 @@ bb26 [loop]:
   swap 1
   sstore
   jump bb31
+bb30:
+  mload
+  push 0
+  not
+  dup 3
+  push 32
+  sub
+  push 3
+  shl
+  shl
+  and
+  swap 1
+  dup 1
+  add
+  or
+  push 0
+  sstore
+  jump bb31
 bb31:
   push 0
   sload
@@ -456,24 +474,6 @@ bb37:
   add
   swap 1
   return
-bb30:
-  mload
-  push 0
-  not
-  dup 3
-  push 32
-  sub
-  push 3
-  shl
-  shl
-  and
-  swap 1
-  dup 1
-  add
-  or
-  push 0
-  sstore
-  jump bb31
 bb35 [loop]:
   push 32
   dup 2

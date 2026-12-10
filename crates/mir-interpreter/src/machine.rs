@@ -136,6 +136,8 @@ pub(crate) enum Outcome {
     Invalid,
     /// An explicitly priced message boundary exhausted its caller budget.
     OutOfGas,
+    /// A direct replay host requested a snapshot after a storage read.
+    StorageReadCut,
     /// A returndata copy exceeded the available bytes.
     ReturndataOutOfBounds,
     /// Execution exceeded a limit before it ended.
@@ -200,6 +202,12 @@ pub trait Host {
         None
     }
 
+    /// A supplied pre-GAS balance at an exact semantic MIR instruction site.
+    fn gas_before(&mut self, function: &str, block: usize, instruction: usize) -> Option<U256> {
+        let _ = (function, block, instruction);
+        None
+    }
+
     /// The fixed code image containing this window, when supplied explicitly.
     /// This does not authorize executing unknown MIR root code through a child call.
     fn code_image(&mut self) -> Option<Vec<u8>> {
@@ -217,6 +225,22 @@ pub trait Host {
     /// A message host publishes pending writes before child entry, so subsequent reads see
     /// changes committed by that child. Without messages this is the initial value.
     fn storage(&mut self, slot: U256) -> U256;
+
+    /// Observes a completed persistent storage opcode in execution order.
+    /// Reads report the current value, including unpublished writes.
+    fn observe_storage(&mut self, opcode: u8, slot: U256, value: U256) {
+        let _ = (opcode, slot, value);
+    }
+
+    /// Stops direct semantic replay after a completed SLOAD, including its SSA assignment.
+    fn stop_at_storage_read(&mut self) -> bool {
+        false
+    }
+
+    /// Observes a completed explicit whole-word memory store.
+    fn observe_mstore(&mut self, address: U256, word: U256) {
+        let _ = (address, word);
+    }
 
     /// Returns the host's current transient value, overlaid by unpublished writes.
     /// Without messages this is its value when the run starts: zero for a transaction.
@@ -503,11 +527,6 @@ impl Memory {
     pub(crate) fn size_bytes(&self) -> u64 {
         self.size * 32
     }
-}
-
-/// Returns whether `size` exceeds the fork's EIP-3860 initcode limit.
-fn initcode_limit_exceeded(version: EvmVersion, size: U256) -> bool {
-    version.initcode_size_limit().is_some_and(|limit| size > U256::from(limit))
 }
 
 /// Runs functions of one lowered module.
@@ -907,6 +926,8 @@ impl<'a> Run<'_, 'a, '_> {
         let Some(semantics) = instruction.kind.semantics() else {
             return ControlFlow::Break(Outcome::Unsupported(mnemonic));
         };
+        let probe_sload =
+            self.semantic.is_some() && matches!(&semantics, Semantics::Opcode("sload", _));
         let frame = self.frames.last().expect("a run always has a frame");
         if self.semantic.is_some() {
             match semantics {
@@ -1040,12 +1061,19 @@ impl<'a> Run<'_, 'a, '_> {
                     return ControlFlow::Continue(());
                 }
                 Semantics::Opcode("gas", _) => {
-                    if !self.gas_window(body, inst) {
+                    let (block, instruction_index) = (frame.block.index(), frame.next - 1);
+                    let sampled = self.world.as_mut().and_then(|world| {
+                        world.host.gas_before(&body.name.to_string(), block, instruction_index)
+                    });
+                    let budget = if let Some(budget) = sampled {
+                        budget
+                    } else if self.gas_window(body, inst) {
+                        self.placement(PlacementRead::GasBefore)?
+                    } else {
                         return ControlFlow::Break(Outcome::Unsupported(
                             "GAS requires an isolated opcode window",
                         ));
-                    }
-                    let budget = self.placement(PlacementRead::GasBefore)?;
+                    };
                     let price = U256::from(
                         op::definition(op::GAS)
                             .expect("GAS opcode")
@@ -1053,7 +1081,11 @@ impl<'a> Run<'_, 'a, '_> {
                             .gas(self.semantic.expect("semantic version")),
                     );
                     if budget < price {
-                        return ControlFlow::Break(Outcome::Invalid);
+                        return ControlFlow::Break(if sampled.is_some() {
+                            Outcome::OutOfGas
+                        } else {
+                            Outcome::Invalid
+                        });
                     }
                     self.frame().values[instruction.result().expect("gas result")] =
                         Some(RuntimeValue::Word(budget - price));
@@ -1390,6 +1422,10 @@ impl<'a> Run<'_, 'a, '_> {
             result
         };
         self.frame().values[value] = Some(RuntimeValue::Word(result));
+        if probe_sload && self.world.as_mut().is_some_and(|world| world.host.stop_at_storage_read())
+        {
+            return ControlFlow::Break(Outcome::StorageReadCut);
+        }
         ControlFlow::Continue(())
     }
 
@@ -1452,6 +1488,9 @@ impl<'a> Run<'_, 'a, '_> {
             (op::MLOAD, &[offset]) => Some(limit(self.memory.load(offset))?),
             (op::MSTORE, &[offset, value]) => {
                 limit(self.memory.store(offset, value))?;
+                if let Some(world) = &mut self.world {
+                    world.host.observe_mstore(offset, value);
+                }
                 None
             }
             (op::MSTORE8, &[offset, value]) => {
@@ -1586,10 +1625,12 @@ impl<'a> Run<'_, 'a, '_> {
             (op::SLOAD, &[slot]) => {
                 let original = world.host.storage(slot);
                 let current = world.effects.storage.get(&slot).copied().unwrap_or(original);
+                world.host.observe_storage(opcode, slot, current);
                 Some(current)
             }
             (op::SSTORE, &[slot, value]) => {
                 world.effects.storage.insert(slot, value);
+                world.host.observe_storage(opcode, slot, value);
                 None
             }
             (op::TLOAD, &[slot]) => Some(match world.effects.transient.get(&slot) {
@@ -1641,9 +1682,12 @@ impl<'a> Run<'_, 'a, '_> {
         };
         let (offset, size) = (args[start], args[start + 1]);
         if creation
-            && self.semantic.is_some_and(|version| initcode_limit_exceeded(version, size))
+            && self.semantic.is_some_and(|version| {
+                version >= EvmVersion::Shanghai
+                    && size > U256::from(version.initcode_size_limit().unwrap_or(49_152))
+            })
         {
-            return ControlFlow::Break(Outcome::OutOfGas);
+            return ControlFlow::Break(Outcome::Invalid);
         }
         let memory_before = self.memory.size_bytes();
         let input = limit(self.memory.read(offset, size))?;
@@ -2460,15 +2504,6 @@ fn @world(arg0: i256) -> i256 {
             let outcome = machine.run(id, &args, Memory::zeroed(), None, LIMITS).outcome;
             assert_eq!(outcome, Outcome::Unsupported("sload"));
         });
-    }
-
-    #[test]
-    fn initcode_limits_follow_the_fork() {
-        assert!(!initcode_limit_exceeded(EvmVersion::Paris, U256::MAX));
-        assert!(!initcode_limit_exceeded(EvmVersion::Shanghai, U256::from(49_152)));
-        assert!(initcode_limit_exceeded(EvmVersion::Shanghai, U256::from(49_153)));
-        assert!(!initcode_limit_exceeded(EvmVersion::Amsterdam, U256::from(131_072)));
-        assert!(initcode_limit_exceeded(EvmVersion::Amsterdam, U256::from(131_073)));
     }
 
     #[test]

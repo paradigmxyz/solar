@@ -25,17 +25,16 @@ VERSIONS = {
     "amsterdam",
 }
 UNFOLD = (
-    "EVM.Gas.execute, EVM.Gas.finish, EVM.Gas.finishTransfer, EVM.Gas.cost, "
-    "EVM.Gas.baseCost, "
+    "EVM.Gas.execute, EVM.Gas.finish, EVM.Gas.cost, EVM.Gas.baseCost, "
     "EVM.Gas.pureCost, EVM.Gas.touched, EVM.Gas.expansionCost, EVM.Gas.halted, "
     "EVM.Gas.exhausted, EVM.Gas.refines, Fork.atLeast, Fork.ordinal"
 )
 
 
 def validate(mode: str | None, version: str) -> None:
-    if mode is not None and mode not in {"exact", "refine", "sufficient"}:
-        raise Unsupported("gas policy must be `exact`, `refine`, or `sufficient`")
-    if mode not in {None, "sufficient"} and version not in VERSIONS:
+    if mode is not None and mode not in {"exact", "refine"}:
+        raise Unsupported("gas policy must be `exact` or `refine`")
+    if mode is not None and version not in VERSIONS:
         raise Unsupported("unknown gas-audit EVM version")
 
 

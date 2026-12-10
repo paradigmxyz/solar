@@ -199,7 +199,6 @@ structure Config where
   available : List Nat
   entry : Bool
   callDepth : Nat := 128
-  /-- Child EVM context; it must match this config's fork, block and code address. -/
   externalConfig : Option EVM.State.Config := none
   creationGas : List Nat := []
   layout : Layout := {}
