@@ -1970,7 +1970,7 @@ verdict.json
     /// A closure's contract is one its entry declares: one only an imported file declares is
     /// refused, as the pinned checker refuses it, and so is a name two files share.
     #[test]
-    fn a_closure_contract_is_the_entrys() {
+    fn a_closure_contract_is_one_the_entry_declares() {
         let json = r#"{"contracts":{"Entry.sol:E":{"bin-runtime":"00"},"lib/Lib.sol:L":{"bin-runtime":"00"},"lib/Lib.sol:E2":{"bin-runtime":"00"},"Entry.sol:E2":{"bin-runtime":"00"}}}"#;
         assert_eq!(closure_key("Entry.sol", json, "E").unwrap(), "Entry.sol:E");
         assert_eq!(closure_key("Entry.sol", json, "X").unwrap(), "Entry.sol:X");
