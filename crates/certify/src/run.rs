@@ -8,6 +8,7 @@
 
 use crate::{
     Error, Result,
+    closure::Closure,
     util::{self, HeldDir, HeldExe, sha256},
 };
 use solar_certify_schema::{
@@ -171,18 +172,31 @@ pub fn default_name(file: &Path) -> Result<String> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let digest = sha256(text.as_bytes()).to_string();
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(format!("{}_{}", name_base(&stem), &digest[..8]))
+}
+
+/// The default name of a run of a frozen closure: its entry's stem as [`default_name`] reads it,
+/// then `_` and the first 8 hex digits of the closure's digest.
+pub fn default_closure_name(entry: &str, closure: &Sha256) -> String {
+    let stem = Path::new(entry).file_stem().map(|s| s.to_string_lossy().into_owned());
+    format!("{}_{}", name_base(&stem.unwrap_or_default()), &closure.to_string()[..8])
+}
+
+/// A file stem as a run's name starts: lowered, every character but `a-z`, `0-9` and `_` as `_`,
+/// without leading or trailing `_` (`c` when nothing is left, `c_` before one that does not start
+/// with a letter).
+fn name_base(stem: &str) -> String {
     let base: String = stem
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' })
         .collect();
     let base = base.trim_matches('_');
-    let base = match base.chars().next() {
+    match base.chars().next() {
         None => "c".to_string(),
         Some(c) if !c.is_ascii_lowercase() => format!("c_{base}"),
         Some(_) => base.to_string(),
-    };
-    Ok(format!("{base}_{}", &digest[..8]))
+    }
 }
 
 /// The capitalized form of a name (`my_token` -> `MyToken`), as the run's Lean namespace uses it.
@@ -210,6 +224,56 @@ pub fn contracts_with_runtime(source: &str, json: &str) -> Result<Vec<String>> {
         })
         .filter_map(|(k, _)| k.rsplit_once(':').map(|(_, c)| c.to_string()))
         .collect())
+}
+
+/// The contracts of solar's `--emit=bin-runtime` JSON declared in `source` that have runtime
+/// code, by name: a closure's default contract is its entry's one, not one it imports.
+pub fn contracts_with_runtime_in(source: &str, json: &str) -> Result<Vec<String>> {
+    let out: serde_json::Value = serde_json::from_str(json).map_err(|_| {
+        Error::refused(format!("cannot read solar's output for {source} as its JSON"))
+    })?;
+    let Some(contracts) = out.get("contracts").and_then(|c| c.as_object()) else {
+        return Ok(Vec::new());
+    };
+    Ok(contracts
+        .iter()
+        .filter(|(_, v)| {
+            v.get("bin-runtime").and_then(|b| b.as_str()).is_some_and(|s| !s.is_empty())
+        })
+        .filter_map(|(k, _)| {
+            k.rsplit_once(':').filter(|(f, _)| *f == source).map(|(_, c)| c.to_string())
+        })
+        .collect())
+}
+
+/// The key (`FILE:CONTRACT`) of `contract` in solar's `--emit=bin-runtime` JSON for a closure
+/// whose entry is `source`: the one file of the closure that declares it. A name several
+/// contracts of the closure share is refused, naming them: the facts exporter writes documents
+/// for none of them, and a run names its contract's documents by name.
+pub fn closure_key(source: &str, json: &str, contract: &str) -> Result<String> {
+    let out: serde_json::Value = serde_json::from_str(json).map_err(|_| {
+        Error::refused(format!("cannot read solar's output for {source} as its JSON"))
+    })?;
+    let keys: Vec<&String> = out
+        .get("contracts")
+        .and_then(|c| c.as_object())
+        .into_iter()
+        .flat_map(|c| c.keys())
+        .filter(|k| k.rsplit_once(':').is_some_and(|(_, c)| c == contract))
+        .collect();
+    match keys.as_slice() {
+        [] => Ok(format!("{source}:{contract}")),
+        [key] => Ok(key.to_string()),
+        several => {
+            let files: Vec<&str> =
+                several.iter().filter_map(|k| k.rsplit_once(':').map(|(f, _)| f)).collect();
+            Err(Error::refused(format!(
+                "no facts documents for {contract}: {} contracts of the closure are named {contract} ({}), and the exporter writes documents for none of them",
+                several.len(),
+                files.join(", ")
+            )))
+        }
+    }
 }
 
 /// `bin_runtime WHAT`: the runtime bytecode of `key` (`SOURCE:CONTRACT`) in solar's JSON, failing
@@ -362,7 +426,10 @@ pub const RUNS_DIR: &str = "target/certify/runs";
 /// refuses when the export flags change the bytecode or when it is not the pin
 /// `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
 /// and the bytecode. The inputs are in the run's directory `run` (relative to `root`), held open
-/// at `inputs`, through which they are read; `dir` is held open too. `stderr` gets solar's
+/// at `inputs`, through which they are read; `dir` is held open too. A frozen `closure` compiles
+/// in the inputs' copy of it, `inputs/closure`, with its entry `source` and its remappings as
+/// solar's only positional arguments, so solar resolves imports only inside it; its stage
+/// manifest must name exactly the closure ([`check_stage_manifest`]). `stderr` gets solar's
 /// diagnostics and the detail of a refusal.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_and_export(
@@ -375,9 +442,19 @@ pub fn compile_and_export(
     contract: Option<&str>,
     options: &[String],
     layout: &Layout,
+    closure: Option<&Closure>,
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
-    let plain = solar.compile(root, source, options, &[])?;
+    // A closure's remappings come first among solar's arguments, then the run's options.
+    let closure_dir = inputs.join(crate::closure::CLOSURE_DIR);
+    let cwd = match closure {
+        Some(_) => closure_dir.as_path(),
+        None => root,
+    };
+    let mut arguments = closure.map(Closure::remapping_args).unwrap_or_default();
+    arguments.extend(options.iter().cloned());
+    let options = arguments.as_slice();
+    let plain = solar.compile(cwd, source, options, &[])?;
     if plain.status != 0 {
         let _ = stderr.write_all(plain.stderr.as_bytes());
         return Err(Error::refused(format!(
@@ -387,16 +464,25 @@ pub fn compile_and_export(
     }
     let contract = match contract {
         Some(c) => c.to_string(),
-        None => match <[String; 1]>::try_from(contracts_with_runtime(source, &plain.stdout)?) {
-            Ok([c]) => c,
-            Err(_) => {
-                return Err(Error::refused(format!(
-                    "{source} has no single contract with runtime code; name one with --contract"
-                )));
+        None => {
+            let found = match closure {
+                Some(_) => contracts_with_runtime_in(source, &plain.stdout)?,
+                None => contracts_with_runtime(source, &plain.stdout)?,
+            };
+            match <[String; 1]>::try_from(found) {
+                Ok([c]) => c,
+                Err(_) => {
+                    return Err(Error::refused(format!(
+                        "{source} has no single contract with runtime code; name one with --contract"
+                    )));
+                }
             }
-        },
+        }
     };
-    let key = format!("{source}:{contract}");
+    let key = match closure {
+        Some(_) => closure_key(source, &plain.stdout, &contract)?,
+        None => format!("{source}:{contract}"),
+    };
     let bytecode = bin_runtime("solar's output", &plain.stdout, &key).map_err(|e| {
         let _ = writeln!(stderr, "certify: error: {e}");
         Error::refused(format!("{source} has no contract {contract} with runtime bytecode (above)"))
@@ -425,7 +511,7 @@ pub fn compile_and_export(
     if let Some(prefix) = export_namespace(&inputs.join("shape.json"), run, &contract)? {
         flags.push(format!("-Zlean-stages-namespace={prefix}"));
     }
-    let exported = solar.compile(root, source, options, &flags)?;
+    let exported = solar.compile(cwd, source, options, &flags)?;
     if exported.status != 0 {
         let errors: Vec<&str> =
             exported.stderr.lines().filter(|l| l.starts_with("error")).collect();
@@ -459,9 +545,10 @@ pub fn compile_and_export(
 
     // The source the manifest must hash to is the run's own copy, read through the held directory:
     // a compile that read another file under the source's name does not match it.
-    let source_bytes = match source.strip_prefix(run).and_then(|s| s.strip_prefix('/')) {
-        Some(in_run) => util::read(&inputs.join(in_run))?,
-        None => util::read(&root.join(source))?,
+    let source_bytes = match (closure, source.strip_prefix(run).and_then(|s| s.strip_prefix('/'))) {
+        (Some(_), _) => util::read(&closure_dir.join(source))?,
+        (None, Some(in_run)) => util::read(&inputs.join(in_run))?,
+        (None, None) => util::read(&root.join(source))?,
     };
     let manifest_rel = layout.stage_manifest(&contract);
     let manifest_path = dir.join(&manifest_rel);
@@ -469,7 +556,7 @@ pub fn compile_and_export(
         return Err(Error::refused(format!("the exporter wrote no {manifest_rel}")));
     }
     let manifest_bytes = util::read(&manifest_path)?;
-    let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode)?;
+    let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode, closure)?;
     let manifest_sha256 = sha256(&manifest_bytes);
 
     let mut exports = BTreeMap::new();
@@ -565,25 +652,36 @@ pub fn check_pin(dir: &Path, run: &str, bytecode: &str) -> Result<()> {
 }
 
 /// Reads the stage manifest at `path` and checks it against the compiled artifacts: its sources
-/// are exactly `source` with the digest of `source_bytes`, its bytecode is `bytecode` with that
-/// digest, and each stage file next to it has its recorded digest.
+/// are exactly `source` with the digest of `source_bytes` (with a frozen `closure`, exactly the
+/// closure's files, remappings and digest, [`crate::closure::check_manifest`], whose entry is
+/// `source` with that digest), its bytecode is `bytecode` with that digest, and each stage file
+/// next to it has its recorded digest.
 pub fn check_stage_manifest(
     path: &Path,
     source: &str,
     source_bytes: &[u8],
     bytecode: &str,
+    closure: Option<&Closure>,
 ) -> Result<StageManifest> {
     let mismatch = |what: String| {
         Error::refused(format!("the manifest does not match the compiled artifacts: {what}"))
     };
     let manifest =
         StageManifest::read(&util::read_to_string(path)?).map_err(|e| mismatch(e.to_string()))?;
-    let paths: Vec<&str> = manifest.sources.iter().map(|s| s.path.as_str()).collect();
-    if paths != [source] {
-        return Err(mismatch(format!("sources {paths:?}, not [{source:?}]")));
-    }
-    if manifest.sources[0].sha256 != sha256(source_bytes) {
-        return Err(mismatch("source hash".into()));
+    if let Some(closure) = closure {
+        crate::closure::check_manifest(&manifest, closure)?;
+        let entry = manifest.sources.iter().find(|s| s.path == source);
+        if entry.is_none_or(|s| s.sha256 != sha256(source_bytes)) {
+            return Err(mismatch("source hash".into()));
+        }
+    } else {
+        let paths: Vec<&str> = manifest.sources.iter().map(|s| s.path.as_str()).collect();
+        if paths != [source] {
+            return Err(mismatch(format!("sources {paths:?}, not [{source:?}]")));
+        }
+        if manifest.sources[0].sha256 != sha256(source_bytes) {
+            return Err(mismatch("source hash".into()));
+        }
     }
     if manifest.bytecode.hex.to_string() != bytecode {
         return Err(mismatch("manifest bytecode".into()));
@@ -635,6 +733,8 @@ pub struct RequestInputs<'a> {
     pub heartbeats: u64,
     /// `maxRecDepth`, when raised.
     pub max_rec_depth: Option<u64>,
+    /// The digest of the frozen source closure the run compiled, if it compiled one.
+    pub source_closure_sha256: Option<Sha256>,
 }
 
 /// The [`CertifyRequest`] of a run: every document the export wrote, each with its digest.
@@ -654,7 +754,7 @@ pub fn request(
         module: inputs.module.clone(),
         tier: inputs.tier,
         source: SourceFile { path: inputs.source.into(), sha256: sha256(source_bytes) },
-        source_closure_sha256: None,
+        source_closure_sha256: inputs.source_closure_sha256,
         documents,
         constructor_args: Vec::new(),
         lean: LeanOptions::new(inputs.heartbeats, inputs.max_rec_depth),
@@ -1079,9 +1179,13 @@ pub fn request_inputs(
     let req = read(&take(request.to_path_buf(), sha256)?, request)?;
     let dir = request.parent().unwrap_or(Path::new(""));
     take(dir.join(&req.source.path), &req.source.sha256)?;
+    let mut solc_ast = None;
     for doc in &req.documents {
         let rel = dir.join(&doc.path);
         let text = take(rel.clone(), &doc.sha256)?;
+        if doc.kind == Kind::SolcAst {
+            solc_ast = Some((rel.clone(), text.clone()));
+        }
         if doc.kind == Kind::StageManifest {
             let manifest = StageManifest::read(&text).map_err(|e| {
                 Error::refused(format!("{}: {e}", held.shown().join(&rel).display()))
@@ -1090,6 +1194,27 @@ pub fn request_inputs(
             for stage in &manifest.stages {
                 take(stages.join(&stage.file), &stage.sha256)?;
             }
+        }
+    }
+    // A closure run's frozen files, each by the digest its solc_ast's listing records, under the
+    // listing's root: Lean's source front end reads them there (`Closure.load`).
+    if req.source_closure_sha256.is_some() {
+        let Some((rel, text)) = solc_ast else {
+            return Err(Error::refused(format!(
+                "{}: a closure run that names no solc_ast",
+                held.shown().join(request).display()
+            )));
+        };
+        let shown = held.shown().join(&rel);
+        let doc = solar_certify_schema::source::SolcAst::read(&text)
+            .map_err(|e| Error::refused(format!("{}: {e}", shown.display())))?;
+        doc.validate()
+            .map_err(|e| Error::refused(format!("{}: {}", shown.display(), e.join("; "))))?;
+        doc.check_request(&req).map_err(|e| Error::refused(format!("{}: {e}", shown.display())))?;
+        let closure = doc.closure.as_ref().expect("check_request: a closure run's solc_ast");
+        let root = dir.join(&closure.root);
+        for s in &closure.listing.sources {
+            take(root.join(&s.path), &s.sha256)?;
         }
     }
     let inputs: Vec<(PathBuf, Vec<u8>)> = inputs.into_iter().collect();
@@ -1434,7 +1559,7 @@ the pinned Examples/counter/bytecode.hex is empty
         let path = dir.path().join("stages.json");
         std::fs::write(&path, manifest.clone().write()).unwrap();
         let hex = manifest.bytecode.hex.to_string();
-        let checked = check_stage_manifest(&path, "Entry.sol", source, &hex).unwrap();
+        let checked = check_stage_manifest(&path, "Entry.sol", source, &hex, None).unwrap();
         assert_eq!(checked, manifest);
         assert_data_eq!(
             export_summary(&checked),
@@ -1445,12 +1570,47 @@ bytecode: 346031575f3560e01c80638f51edf80360315760443610600160043511176031576004
 "#]]
         );
 
+        // A closure run: the manifest names exactly the closure, whose entry is the source.
+        let mut closed = manifest.clone();
+        closed.source_closure_sha256 = Some(
+            solar_certify_schema::manifest::closure_sha256(&closed.sources, &closed.remappings)
+                .unwrap(),
+        );
+        std::fs::write(&path, closed.clone().write()).unwrap();
+        let closure = Closure {
+            entry: "Entry.sol".into(),
+            sources: closed.sources.clone(),
+            remappings: closed.remappings.clone(),
+            source_closure_sha256: closed.source_closure_sha256.unwrap(),
+        };
+        let checked = check_stage_manifest(&path, "Entry.sol", source, &hex, Some(&closure));
+        assert_eq!(checked.unwrap(), closed);
+        let other = Closure { entry: "Other.sol".into(), ..closure.clone() };
+        let lines = [
+            refusal(check_stage_manifest(&path, "Entry.sol", b"x", &hex, Some(&closure))),
+            refusal(check_stage_manifest(&path, "Other.sol", source, &hex, Some(&other))),
+        ];
+        std::fs::write(&path, manifest.clone().write()).unwrap();
+        let lines = [
+            lines.to_vec(),
+            vec![refusal(check_stage_manifest(&path, "Entry.sol", source, &hex, Some(&closure)))],
+        ]
+        .concat();
+        assert_data_eq!(
+            lines.join("\n").raw(),
+            str![[r#"
+the manifest does not match the compiled artifacts: source hash
+the manifest does not match the source closure: the stage manifest does not name the entry Other.sol
+the manifest does not match the source closure: the stage manifest's source_closure_sha256 is 5d2d9e11b8fe1fa64f3db07e4f36703f41f05f25a180329ce99818e175cf10e9, not closure.json's 869d24ef74351b1f40bf73c33c0851f9fc6a98f70826b9efb87f3a095de8f231
+"#]]
+        );
+
         std::fs::write(dir.path().join(&manifest.stages[0].file), "edited\n").unwrap();
         let lines = [
-            refusal(check_stage_manifest(&path, "Other.sol", source, &hex)),
-            refusal(check_stage_manifest(&path, "Entry.sol", b"x", &hex)),
-            refusal(check_stage_manifest(&path, "Entry.sol", source, "00")),
-            refusal(check_stage_manifest(&path, "Entry.sol", source, &hex)),
+            refusal(check_stage_manifest(&path, "Other.sol", source, &hex, None)),
+            refusal(check_stage_manifest(&path, "Entry.sol", b"x", &hex, None)),
+            refusal(check_stage_manifest(&path, "Entry.sol", source, "00", None)),
+            refusal(check_stage_manifest(&path, "Entry.sol", source, &hex, None)),
         ];
         assert_data_eq!(
             lines.join("\n").raw(),

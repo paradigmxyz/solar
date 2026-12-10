@@ -17,6 +17,7 @@ use {snapbox as _, tempfile as _};
 
 pub mod bind;
 pub mod cli;
+pub mod closure;
 pub mod error;
 pub mod generic;
 pub mod guard;

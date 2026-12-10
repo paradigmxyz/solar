@@ -13,10 +13,16 @@ use crate::{
 };
 use alloy_primitives::U256;
 use solar_certify_schema::{
-    Body, Int, Sha256, manifest::SourceFile, pins::SolcPin, request::SucceedsWitness,
-    source::SolcAst,
+    Body, Int, Sha256,
+    closure::Closure,
+    manifest::SourceFile,
+    pins::SolcPin,
+    request::SucceedsWitness,
+    source::{ClosureUnit, SolcAst, SolcClosure},
 };
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     io::Write as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
@@ -241,25 +247,28 @@ pub fn compile(solc: &HeldExe, source: &Path) -> Result<Compiled> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
+    let paths =
+        [OsStr::new("--base-path"), dir.as_os_str(), OsStr::new("--allow-paths"), dir.as_os_str()];
+    let stdout = standard_json(solc, &paths, &standard_input(name))?;
+    parse_output(&stdout, name)
+}
+
+/// Runs the held `solc --standard-json ARGS` on `input` and returns its standard output.
+fn standard_json(solc: &HeldExe, args: &[&OsStr], input: &str) -> Result<String> {
     let shown = solc.path();
     let mut cmd = solc.command();
     cmd.arg("--standard-json")
-        .arg("--base-path")
-        .arg(dir)
-        .arg("--allow-paths")
-        .arg(dir)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = util::retry_busy(|| cmd.spawn())
         .map_err(|e| Error::io(format!("running {}", shown.display()), e))?;
-    let input = standard_input(name);
     let written = child.stdin.take().expect("piped stdin").write_all(input.as_bytes());
     let out = child
         .wait_with_output()
         .map_err(|e| Error::io(format!("running {}", shown.display()), e))?;
-    let stdout = finish(shown, written, &out)?;
-    parse_output(&stdout, name)
+    finish(shown, written, &out)
 }
 
 /// The standard output of a solc run whose input was `written`, or why it is refused: its exit
@@ -280,13 +289,13 @@ fn finish(solc: &Path, written: std::io::Result<()>, out: &std::process::Output)
 }
 
 /// The `solc_ast` document of `compiled`, for the source at `path` (as the request names it)
-/// with SHA-256 `source_sha256`, from the pinned `solc`.
+/// with SHA-256 `source_sha256`, from the pinned `solc`: a run of one source, without a closure
+/// ([`solc_ast_closure`] writes a closure run's).
 pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &SolcPin) -> SolcAst {
     SolcAst {
         source: SourceFile { path: path.to_string(), sha256: source_sha256 },
         solc: solc.clone(),
         ast: compiled.ast.clone().into(),
-        // NOTE: the driver compiles one source; a closure run is not ported yet.
         closure: None,
     }
 }
@@ -306,6 +315,161 @@ pub fn solc_ast(
     let source_sha256 = util::sha256_file(source)?;
     let compiled = compile(&solc, source)?;
     let doc = document(&compiled, path, source_sha256, pin);
+    util::write(out, doc.clone().try_write()?)?;
+    Ok((compiled, doc))
+}
+
+// --- solc's AST of a frozen closure --------------------------------------------------------------
+
+/// solc's standard JSON input for a frozen closure: every listed source by its content (no URL,
+/// so solc reads no file), the closure's remappings, and the outputs [`standard_input`] asks for.
+pub fn closure_input(closure: &Closure, contents: &BTreeMap<String, String>) -> String {
+    let sources: serde_json::Map<String, serde_json::Value> = contents
+        .iter()
+        .map(|(path, text)| (path.clone(), serde_json::json!({ "content": text })))
+        .collect();
+    serde_json::json!({
+        "language": "Solidity",
+        "sources": sources,
+        "settings": {
+            "remappings": closure.remapping_args(),
+            "outputSelection": {"*": {"": ["ast"], "*": ["abi"]}},
+        },
+    })
+    .to_string()
+}
+
+/// The entry's AST and ABIs, and every unit's AST in solc's source order (by source id), in
+/// solc's standard JSON output `out` for `closure`: refused on solc's first error and when the
+/// output names a source the closure does not list or misses one it lists.
+pub fn parse_closure_output(out: &str, closure: &Closure) -> Result<(Compiled, Vec<ClosureUnit>)> {
+    let res: serde_json::Value = serde_json::from_str(out)
+        .map_err(|e| Error::Other(format!("solc's output is not JSON: {e}")))?;
+    let first_error = res
+        .get("errors")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .find(|e| e.get("severity").and_then(|s| s.as_str()) == Some("error"));
+    if let Some(e) = first_error {
+        let msg = e
+            .get("formattedMessage")
+            .or_else(|| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("");
+        return Err(Refusal::Failed(format!(
+            "solc rejects the source closure: {}",
+            clip(msg.trim(), 400)
+        ))
+        .into());
+    }
+    let empty = serde_json::Map::new();
+    let sources = res.get("sources").and_then(|s| s.as_object()).unwrap_or(&empty);
+    let mut why = Vec::new();
+    for path in sources.keys() {
+        if !closure.sources.iter().any(|s| &s.path == path) {
+            why.push(format!(
+                "solc's output names {path}, which {} does not list",
+                crate::closure::CLOSURE_JSON
+            ));
+        }
+    }
+    for s in &closure.sources {
+        if !sources.contains_key(&s.path) {
+            why.push(format!(
+                "{} lists {}, which solc's output does not name",
+                crate::closure::CLOSURE_JSON,
+                s.path
+            ));
+        }
+    }
+    if !why.is_empty() {
+        return Err(Error::refused(format!(
+            "solc's output is not the source closure: {}",
+            why.join("; ")
+        )));
+    }
+    let mut units = Vec::with_capacity(sources.len());
+    for (path, s) in sources {
+        let (Some(id), Some(ast)) = (s.get("id").and_then(|i| i.as_u64()), s.get("ast")) else {
+            return Err(Error::Other(format!("solc's output has no source id and AST for {path}")));
+        };
+        units.push(ClosureUnit { path: path.clone(), source_id: id, ast: ast.clone().into() });
+    }
+    units.sort_by_key(|u| u.source_id);
+    let entry = &closure.entry;
+    let ast = sources.get(entry).and_then(|s| s.get("ast")).cloned();
+    let contracts = res.pointer(&format!("/contracts/{}", escape(entry))).cloned();
+    // NOTE: an entry of no contract stays a pass here: a closure run's contract may be one the
+    // entry imports, and the export refuses one no unit declares.
+    let contracts = contracts.unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+    match ast {
+        Some(ast) => Ok((Compiled { ast, contracts }, units)),
+        None => Err(Error::Other(format!("solc's output has no AST for {entry}"))),
+    }
+}
+
+/// Runs the held `solc` on the closure whose files are in `files` (the run's `closure/`): every
+/// listed source by its content, each read once and hashed against the listing, and the
+/// closure's remappings, on standard input, with no base or allowed path. Returns what solc gave,
+/// every unit, and the entry's SHA-256.
+pub fn compile_closure(
+    solc: &HeldExe,
+    files: &Path,
+    closure: &Closure,
+) -> Result<(Compiled, Vec<ClosureUnit>, Sha256)> {
+    let dir = crate::closure::CLOSURE_DIR;
+    let mut contents = BTreeMap::new();
+    let mut entry_sha256 = None;
+    for s in &closure.sources {
+        let bytes = util::read(&files.join(&s.path))?;
+        let found = util::sha256(&bytes);
+        if found != s.sha256 {
+            return Err(Error::refused(format!(
+                "{dir}/{} has SHA-256 {found}, not the listed {}",
+                s.path, s.sha256
+            )));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| Error::refused(format!("{dir}/{} is not UTF-8", s.path)))?;
+        if s.path == closure.entry {
+            entry_sha256 = Some(found);
+        }
+        contents.insert(s.path.clone(), text);
+    }
+    let Some(entry_sha256) = entry_sha256 else {
+        return Err(Error::refused(format!("the entry {} is not listed", closure.entry)));
+    };
+    let out = standard_json(solc, &[], &closure_input(closure, &contents))?;
+    let (compiled, units) = parse_closure_output(&out, closure)?;
+    Ok((compiled, units, entry_sha256))
+}
+
+/// [`solc_ast`] of a closure run: checks that `solc` is the pinned one, runs its checked copy in
+/// `store` on the closure in `files` ([`compile_closure`]), and writes the `solc_ast` document of
+/// the entry to `out` canonically, naming it as `path`, with the closure's listing and every unit
+/// solc gave under [`crate::closure::CLOSURE_DIR`]; refused when that document does not hold
+/// ([`SolcAst::validate`]).
+pub fn solc_ast_closure(
+    solc: &Path,
+    pin: &SolcPin,
+    files: &Path,
+    closure: &Closure,
+    path: &str,
+    out: &Path,
+    store: &Store,
+) -> Result<(Compiled, SolcAst)> {
+    let solc = store_solc(solc, pin, store)?;
+    let (compiled, units, entry_sha256) = compile_closure(&solc, files, closure)?;
+    let mut doc = document(&compiled, path, entry_sha256, pin);
+    doc.closure = Some(SolcClosure {
+        root: crate::closure::CLOSURE_DIR.into(),
+        listing: closure.clone(),
+        units,
+    });
+    doc.validate().map_err(|e| {
+        Error::refused(format!("the solc_ast of the source closure is refused: {}", e.join("; ")))
+    })?;
     util::write(out, doc.clone().try_write()?)?;
     Ok((compiled, doc))
 }

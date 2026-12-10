@@ -13,7 +13,7 @@
 //! it must get. The classes are solidity-lean's: [`Table`] reads each mutation's from its entry in
 //! solidity-lean's table (`Certify/Negative/table.json`), never from a copy of its own.
 
-use crate::{Error, Result, util};
+use crate::{Error, Result, closure, util};
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
@@ -1253,8 +1253,9 @@ fn read_checked(from: &Path, sha256: &Sha256) -> Result<Vec<u8>> {
 /// the path the request names it by, so that the mutant's request names its documents as the
 /// run's does and its stage modules keep their names. Every file copied is checked against the
 /// digest the run names, and an edit that leaves the stage as it was is refused. A run of a source
-/// closure (`source_closure_sha256` set) is refused: its mutant would need the whole closure, which
-/// this driver does not copy.
+/// closure (`source_closure_sha256` set) gets the whole closure too (`closure.json` and
+/// `closure/`, [`closure::copy`]), which Lean reads beside the request: the closure in
+/// `request_dir` must be intact and have the digest the request binds.
 ///
 /// Each assembly certificate the run names (`asm_cert`) is copied bound to the mutant: its
 /// `stage_sha256` the digest of the mutant's copy of the stage it names, its `bytecode_sha256`
@@ -1277,10 +1278,14 @@ pub fn write_mutant(
 ) -> Result<CertifyRequest> {
     let id = mutation.id();
     let negative = table.negative(mutation)?;
-    if base.source_closure_sha256.is_some() {
-        return Err(Error::refused(format!(
-            "the mutant {id} of a source closure run is refused: its directory would need the whole closure"
-        )));
+    if let Some(bound) = base.source_closure_sha256 {
+        let (closure, _) = closure::check(request_dir)?;
+        if closure.source_closure_sha256 != bound {
+            return Err(Error::refused(format!(
+                "the run's closure has the digest {}, not the {bound} its request binds",
+                closure.source_closure_sha256
+            )));
+        }
     }
     let mut request = base.clone();
     request.lean.budgets = mutant_budgets(&base.name, id, &base.lean.budgets)?;
@@ -1310,6 +1315,9 @@ pub fn write_mutant(
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io(format!("removing {}", out.display()), e)),
+    }
+    if base.source_closure_sha256.is_some() {
+        closure::copy(request_dir, &out)?;
     }
     let stages_rel = manifest_rel.parent().unwrap_or(Path::new(""));
     let stage_bytes = Envelope::new(edited.clone()).try_to_json_compact()?;
@@ -2106,6 +2114,59 @@ mod tests {
         out
     }
 
+    /// Makes the run in `dir` a run of a source closure: `closure/Entry.sol` importing
+    /// `closure/lib/Lib.sol`, beside `closure.json`, the request naming the entry as its source
+    /// and binding the closure's digest.
+    fn write_closure(dir: &Path, base: &mut CertifyRequest) -> closure::Closure {
+        let files = [
+            ("Entry.sol", "import \"./lib/Lib.sol\";\ncontract C is L {}\n"),
+            ("lib/Lib.sol", "contract L {}\n"),
+        ];
+        let sources: Vec<SourceFile> = files
+            .iter()
+            .map(|(p, b)| SourceFile { path: (*p).into(), sha256: util::sha256(b.as_bytes()) })
+            .collect();
+        let closure = closure::Closure {
+            entry: "Entry.sol".into(),
+            source_closure_sha256: solar_certify_schema::manifest::closure_sha256(&sources, &[])
+                .expect("a digest"),
+            sources,
+            remappings: vec![],
+        };
+        for (p, b) in files {
+            util::write(&dir.join("closure").join(p), b).expect("write");
+        }
+        util::write(&dir.join("closure.json"), closure.write()).expect("write");
+        base.source =
+            SourceFile { path: "closure/Entry.sol".into(), sha256: closure.sources[0].sha256 };
+        base.source_closure_sha256 = Some(closure.source_closure_sha256);
+        closure
+    }
+
+    /// A mutant of a source closure run holds the whole closure beside its request, as Lean reads
+    /// it from there, and binds the run's digest.
+    #[test]
+    fn closure_mutants_carry_the_closure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let evm = evm_stage();
+        let mut base = run_dir(dir.path(), &[("Sched.json", StageKind::Sched, None, &evm)]);
+        let closure = write_closure(dir.path(), &mut base);
+        let edited = Mutation::AddSub.apply(&evm, None).expect("a site");
+        let request =
+            write_mutant(dir.path(), &base, Mutation::AddSub, "Sched.json", &edited, &the_table())
+                .expect("written");
+        assert_eq!(request.source_closure_sha256, Some(closure.source_closure_sha256));
+        let out = dir.path().join(mutant_dir(Mutation::AddSub));
+        let (copied, _) = closure::check(&out).expect("an intact closure");
+        assert_eq!(copied, closure);
+        assert_data_eq!(
+            files_under(&out).join(" "),
+            str![
+                "closure.json closure/Entry.sol closure/lib/Lib.sol facts/C/interface.json gen/C/Sched.json gen/C/stages.json pins.json"
+            ]
+        );
+    }
+
     /// A control's module budgets are the run's, each under the control's own module root, where
     /// Lean names the control's module of each of the run's; one outside the run's root is the
     /// driver's failure.
@@ -2295,8 +2356,19 @@ mir-wrote-op: C.sol facts/C/interface.json gen/C/Evm3.json gen/C/Mir1.json gen/C
             util::write(&dir.join("gen/C/stages.json"), &manifest).expect("write");
             base.documents[0].sha256 = util::sha256(manifest.as_bytes());
         });
-        case("a source closure run", &|_, base| {
+        case("a source closure run without its closure", &|_, base| {
             base.source_closure_sha256 = Some(Sha256::default());
+        });
+        case("a source closure of another digest", &|dir, base| {
+            write_closure(dir, base);
+            base.source_closure_sha256 = Some(Sha256::default());
+        });
+        case("a changed closure file", &|dir, base| {
+            write_closure(dir, base);
+            util::write(&dir.join("closure/lib/Lib.sol"), "contract M {}\n").expect("write");
+        });
+        case("a source closure run", &|dir, base| {
+            write_closure(dir, base);
         });
         case("the run as written", &|_, _| {});
         assert_data_eq!(
@@ -2309,7 +2381,10 @@ a changed document: <run>/pins.json has SHA-256 [..], not the [..] the run names
 a missing source: reading <run>/C.sol: [..]
 a document outside the request's directory: the request names "../interface.json", not a path below its directory, which a mutant's directory cannot hold
 an edit that changes nothing: the mutant evm-add-sub leaves Sched.json as it is
-a source closure run: the mutant evm-add-sub of a source closure run is refused: its directory would need the whole closure
+a source closure run without its closure: <run> holds no closure.json
+a source closure of another digest: the run's closure has the digest d717d686a84f40239c8262aea2fe2551b5b288c9e9e3a9a947eab3b942ba9df2, not the 0000000000000000000000000000000000000000000000000000000000000000 its request binds
+a changed closure file: the source closure is refused: closure/lib/Lib.sol has SHA-256 0ee22a848c264ef7f1d07f85ff2c4799e1a535efcbfd424a985de7ee0eafc5e1, not the listed b0084dc6dc18378db5024288bbecee503af3db333e8da91ffc3695093ad9c58c
+a source closure run: written
 the run as written: written
 "#]]
         );

@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, bind, generic, guard, inputs,
+    Error, Result, bind, closure, generic, guard, inputs,
     lake::{LakeLean, LakeSettings, Log},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -326,12 +326,20 @@ pub struct DiscoverArgs {
 #[derive(Debug, clap::Args)]
 pub struct RunArgs {
     /// The source file.
-    pub file: PathBuf,
-    /// The contract; default: the one contract of FILE with runtime code.
+    #[arg(required_unless_present = "closure")]
+    pub file: Option<PathBuf>,
+    /// Compiles the frozen source closure in DIR (`closure.json` and `closure/`) instead of one
+    /// file: the closure is checked, copied whole into the run, compiled from its entry, and its
+    /// digest bound in the request.
+    #[arg(long, value_name = "DIR", conflicts_with = "file")]
+    pub closure: Option<PathBuf>,
+    /// The contract; default: the one contract of FILE (or of the closure's entry) with runtime
+    /// code.
     #[arg(long)]
     pub contract: Option<String>,
     /// The run's name, `[a-z][a-z0-9_]*_` and 8 hex digits; default: FILE's stem in lowercase
-    /// letters, digits and _, then _ and the first 8 hex digits of its SHA-256.
+    /// letters, digits and _, then _ and the first 8 hex digits of its SHA-256 (for a closure, the
+    /// entry's stem and the closure's digest).
     #[arg(long)]
     pub name: Option<String>,
     /// Claims that the run's loops make at most N iterations in all (0 removes the claim).
@@ -484,9 +492,10 @@ const RUN_LOG: &str = "lake.log";
 /// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
 /// run's `Certified/NAME/` besides those `scripts/certify` wrote there
 /// ([`provenance::is_generated_output`]): the run's copy of its source `NAME.sol`, the bytecode
-/// pin `bytecode.hex`, the facts, solc's AST, the request and its mutants, the pins, Lean's
-/// documents under `out/`, the pinned replay's `replay/`, the step log, the verdict, the
-/// receipt manifest and the admissions.
+/// pin `bytecode.hex`, a closure run's copy of its closure (`closure.json` and the files under
+/// `closure/`), the facts, solc's AST, the request and its mutants, the pins, Lean's documents
+/// under `out/`, the pinned replay's `replay/`, the step log, the verdict, the receipt manifest
+/// and the admissions.
 pub fn is_run_output(path: &str) -> bool {
     let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
         return false;
@@ -515,8 +524,9 @@ pub fn is_run_output(path: &str) -> bool {
         ]
         .iter()
         .any(|f| file == f.as_str())
-        || ["pins.json", "check_final.json", "solc_ast.json", RUN_LOG].contains(&file)
-        || [layout.facts_dir.as_str(), "admission", RUN_OUT, RUN_REPLAY]
+        || ["pins.json", "check_final.json", "solc_ast.json", closure::CLOSURE_JSON, RUN_LOG]
+            .contains(&file)
+        || [layout.facts_dir.as_str(), "admission", closure::CLOSURE_DIR, RUN_OUT, RUN_REPLAY]
             .iter()
             .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
 }
@@ -786,6 +796,13 @@ fn bind_unadmitted(env: &Env, settings: &LakeSettings) -> Option<String> {
         .map(|e| e.to_string())
 }
 
+/// What a run compiles: one source file, or a frozen closure's directory with the closure read
+/// from it and checked ([`closure::check`]).
+enum RunInput {
+    File(PathBuf),
+    Closure(PathBuf, closure::Closure),
+}
+
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
 /// record, verdict and receipt manifest. Prints the steps' lines to `out` and the verdict's line
 /// last; returns the exit status.
@@ -803,13 +820,34 @@ pub fn run_prepare(
         return Err(Error::refused(OPEN_TIER_REFUSED));
     }
     let mut caveats = check_env(env)?;
-    if !args.file.is_file() {
-        return Err(Error::refused(format!("no such file {}", args.file.display())));
-    }
-    let file = args.file.canonicalize().map_err(|e| Error::io("reading the source", e))?;
-    let name = match &args.name {
-        Some(name) => name.clone(),
-        None => run::default_name(&file)?,
+    // The run's input: one source file, or a frozen closure checked whole before anything else.
+    let input = match (&args.file, &args.closure) {
+        (_, Some(dir)) => {
+            if !dir.is_dir() {
+                return Err(Error::refused(format!("no such directory {}", dir.display())));
+            }
+            let dir = dir.canonicalize().map_err(|e| Error::io("reading the closure", e))?;
+            let (closure, _) = closure::check(&dir)?;
+            RunInput::Closure(dir, closure)
+        }
+        (Some(file), None) => {
+            if !file.is_file() {
+                return Err(Error::refused(format!("no such file {}", file.display())));
+            }
+            RunInput::File(file.canonicalize().map_err(|e| Error::io("reading the source", e))?)
+        }
+        (None, None) => return Err(Error::refused("name a source file or --closure DIR")),
+    };
+    let closure = match &input {
+        RunInput::Closure(_, c) => Some(c),
+        RunInput::File(_) => None,
+    };
+    let name = match (&args.name, &input) {
+        (Some(name), _) => name.clone(),
+        (None, RunInput::File(file)) => run::default_name(file)?,
+        (None, RunInput::Closure(_, c)) => {
+            run::default_closure_name(&c.entry, &c.source_closure_sha256)
+        }
     };
     run::check_name(&name)?;
     if let Some(c) = &args.contract {
@@ -840,13 +878,35 @@ pub fn run_prepare(
     // that was checked and none lands outside the checkout when it is moved or linked afterwards.
     let held = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
     let inputs = held.path();
-    let source_rel = format!("{run_rel}/{name}.sol");
-    let source = inputs.join(format!("{name}.sol"));
-    let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
-        && source.canonicalize().ok().as_deref() == Some(file.as_path());
-    if !in_place {
-        util::write(&source, util::read(&file)?)?;
-    }
+    // What solar compiles: the run's copy of its source, relative to the checkout, or a closure's
+    // entry, relative to the run's copy of the closure (`inputs/closure`), which replaces any
+    // closure an earlier run left there.
+    let source_rel = match &input {
+        RunInput::File(file) => {
+            let source = inputs.join(format!("{name}.sol"));
+            let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
+                && source.canonicalize().ok().as_deref() == Some(file.as_path());
+            if !in_place {
+                util::write(&source, util::read(file)?)?;
+            }
+            format!("{run_rel}/{name}.sol")
+        }
+        RunInput::Closure(from, c) => {
+            closure::remove(inputs)?;
+            let copied = closure::copy(from, inputs)?;
+            if copied != *c {
+                return Err(Error::refused(format!(
+                    "{} changed after it was checked",
+                    closure::CLOSURE_JSON
+                )));
+            }
+            c.entry.clone()
+        }
+    };
+    let shown_source = match closure {
+        Some(c) => format!("{run_rel}/{}/{}", closure::CLOSURE_DIR, c.entry),
+        None => source_rel.clone(),
+    };
     let options_file = inputs.join("options");
     let mut options = args.options.clone();
     if options.is_empty() {
@@ -905,7 +965,7 @@ pub fn run_prepare(
     caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
     let _ = writeln!(out, "solar sha256 {solar_sha}");
     let _ =
-        writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
+        writeln!(out, "== 3. compile {shown_source} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
     // NOTE: everything the run writes from here, the source it compiled, the request, the
     // documents it names and Lean's reports, goes to a fresh directory private to the driver,
@@ -930,14 +990,38 @@ pub fn run_prepare(
         args.contract.as_deref(),
         &options,
         &layout,
+        closure,
         err,
     )?;
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
-    // The bytes the stage manifest was checked against, never read again.
+    // The bytes the stage manifest was checked against, never read again. A closure run stages
+    // the whole closure beside the request, copied from the checked copy it compiled, and names
+    // its entry there as the source.
     let source_bytes = export.source.clone();
-    let source_in_run = format!("{name}.sol");
+    let source_in_run = match closure {
+        Some(c) => {
+            if closure::copy(inputs, dir)? != *c {
+                return Err(Error::refused(format!(
+                    "{} changed after it was checked",
+                    closure::CLOSURE_JSON
+                )));
+            }
+            format!("{}/{}", closure::CLOSURE_DIR, c.entry)
+        }
+        None => format!("{name}.sol"),
+    };
+    let closure_json_sha256 = match closure {
+        Some(_) => Some(util::sha256_file(&dir.join(closure::CLOSURE_JSON))?),
+        None => None,
+    };
     let source = dir.join(&source_in_run);
-    util::write(&source, &source_bytes)?;
+    if closure.is_none() {
+        util::write(&source, &source_bytes)?;
+    } else if util::read(&source)? != source_bytes {
+        return Err(Error::refused(format!(
+            "the staged {source_in_run} is not the entry the stage manifest binds"
+        )));
+    }
     // The generic route's envelope, before any build: a source outside the subset, or a runtime
     // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
     let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;
@@ -956,6 +1040,7 @@ pub fn run_prepare(
         natspec: matches!(tier_req, Tier::Functional | Tier::Certified),
         lifecycle: tier_req == Tier::Lifecycle,
         invariants: false,
+        closure: closure.is_some(),
     };
     let envelope = generic::envelope(&facts, &iface, &generic_opts);
     let mut blocked = match envelope.blocked() {
@@ -1006,6 +1091,7 @@ pub fn run_prepare(
             pins: Some(("pins.json", pins_sha)),
             heartbeats,
             max_rec_depth,
+            source_closure_sha256: closure.map(|c| c.source_closure_sha256),
         },
         &source_bytes,
         &layout,
@@ -1027,7 +1113,32 @@ pub fn run_prepare(
     let solc_bin =
         solc::find_solc(solc_path.as_deref(), Some(&lean_dir), home.as_deref(), &pins_doc.solc)?;
     let out_path = dir.join("solc_ast.json");
-    solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path, &run_store)?;
+    match closure {
+        // A closure run's solc_ast carries the listing and every unit, and binds the request's
+        // closure digest.
+        Some(c) => {
+            let (_, doc) = solc::solc_ast_closure(
+                &solc_bin,
+                &pins_doc.solc,
+                &dir.join(closure::CLOSURE_DIR),
+                c,
+                &source_in_run,
+                &out_path,
+                &run_store,
+            )?;
+            doc.check_request(&request).map_err(Error::refused)?;
+        }
+        None => {
+            solc::solc_ast(
+                &solc_bin,
+                &pins_doc.solc,
+                &source,
+                &source_in_run,
+                &out_path,
+                &run_store,
+            )?;
+        }
+    }
     request.documents.push(solar_certify_schema::request::DocumentRef {
         kind: solar_certify_schema::Kind::SolcAst,
         path: "solc_ast.json".into(),
@@ -1182,8 +1293,9 @@ pub fn run_prepare(
                 .ok_or_else(|| Error::Other("the request names no stage manifest".into()))?;
             let manifest_path = dir.join(&manifest_doc.path);
             let stages_dir = manifest_path.parent().unwrap_or(dir);
-            // NOTE: a run whose mutants cannot be written (no mutation has a site, a closure
-            // run) ran no control: it stays below CERTIFIED rather than failing.
+            // NOTE: a run whose mutants cannot be written (no mutation has a site) ran no
+            // control: it stays below CERTIFIED rather than failing. A closure run's mutants each
+            // carry the whole closure (negatives::write_mutant).
             match guard::write_mutants(dir, stages_dir, &export.manifest, &request, &table) {
                 Ok(mutants) => {
                     for line in mutants.skipped_lines() {
@@ -1235,6 +1347,13 @@ pub fn run_prepare(
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     // The request and every document it names, the pins and solc's AST among them.
     let mut receipts = run::request_receipts(&layout.request, request_sha256, &request);
+    // A closure run's listing and frozen files, which Lean read beside the request.
+    if let (Some(c), Some(json)) = (closure, closure_json_sha256) {
+        receipts.push((closure::CLOSURE_JSON.to_string(), json));
+        for s in &c.sources {
+            receipts.push((format!("{}/{}", closure::CLOSURE_DIR, s.path), s.sha256));
+        }
+    }
     if record.replay.is_some()
         && let Some(bytes) = lean.output(&replay_out)
     {
@@ -1775,6 +1894,9 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/foo/foo.sol",
             "Certified/foo/bytecode.hex",
             "Certified/foo/solc_ast.json",
+            "Certified/foo/closure.json",
+            "Certified/foo/closure/Entry.sol",
+            "Certified/foo/closure/lib/Lib.sol",
         ] {
             assert!(is_run_output(p), "{p}");
         }
@@ -1792,6 +1914,9 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/Foo/pins.json",
             "Other/foo/pins.json",
             "Certified/foo/sub/pins.json",
+            "Certified/foo/closure",
+            "Certified/foo/closure/",
+            "Certified/foo/sub/closure.json",
         ] {
             assert!(!is_run_output(p), "{p}");
         }

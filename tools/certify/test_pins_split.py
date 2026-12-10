@@ -1,7 +1,7 @@
 """The two solidity-lean pins: tools/certify/solidity-lean.shell.rev, which generic.py and
-scripts/certify run against, may lead tools/certify/solidity-lean.rev, which the Rust driver
-(solar-certify, its pins.json), the ERC20 runner (erc20_any/gen.pins) and the other tools keep.
-Moving the shell pin must leave the shared pin, pins.json and gen.pins where they are."""
+scripts/certify run against, may lead or trail tools/certify/solidity-lean.rev, which the Rust
+driver (solar-certify, its pins.json), the ERC20 runner (erc20_any/gen.pins) and the other tools
+keep. Moving the shell pin must leave the shared pin, pins.json and gen.pins where they are."""
 
 import hashlib
 import json

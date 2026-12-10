@@ -89,10 +89,10 @@ contracts, a bytecode that is not the pin, and a source that does not compile.
 
 To move the pin, update [solidity-lean.rev](solidity-lean.rev) to a solidity-lean commit and
 run the driver on Counter. generic.py and scripts/certify read their own pin,
-[solidity-lean.shell.rev](solidity-lean.shell.rev), which may lead it; the Rust driver, its
-pins.json, erc20_any's gen.pins and the other tools keep solidity-lean.rev, and
+[solidity-lean.shell.rev](solidity-lean.shell.rev), which may lead or trail it; the Rust
+driver, its pins.json, erc20_any's gen.pins and the other tools keep solidity-lean.rev, and
 [test_pins_split.py](test_pins_split.py) checks that moving the shell pin leaves them where they
-are.
+are. The shell pin moves only with a scripts/certify run on Counter at its new commit.
 
 ## Source facts
 

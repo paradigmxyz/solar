@@ -183,8 +183,8 @@ def any_caller_spec(ast, fns):
 
 
 # The solidity-lean commit this driver and scripts/certify run against: the shell driver's own pin,
-# which may lead tools/certify/solidity-lean.rev (the Rust driver's, the ERC20 runner's and the
-# other tools'); checkout.sh reads it under CERTIFY_PIN_REV.
+# which may lead or trail tools/certify/solidity-lean.rev (the Rust driver's, the ERC20 runner's
+# and the other tools'); checkout.sh reads it under CERTIFY_PIN_REV.
 PIN_FILE = "solidity-lean.shell.rev"
 
 OPTIONS = ["-Ogas", "--evm-version", "osaka"]

@@ -642,6 +642,93 @@ another: certify: error: [TMP]/other-solc is not the pinned solc 0.8.35 (exit 1)
     );
 }
 
+/// A run of a source closure (`run --closure DIR`) compiles the closure's entry with its imports
+/// and stages the whole closure beside its request: the request names `closure/<entry>` as its
+/// source and binds the closure's digest, and the solc AST names the closure's files.
+#[test]
+fn a_closure_run_stages_the_closure() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
+    let files = [
+        (
+            "Entry.sol",
+            "import \"./lib/Lib.sol\";\ncontract E is L {\n    function f() external pure returns (uint256) { return 1; }\n}\n",
+        ),
+        (
+            "lib/Lib.sol",
+            "contract L {\n    function g() external pure returns (uint256) { return 2; }\n}\n",
+        ),
+    ];
+    let sources: Vec<_> = files
+        .iter()
+        .map(|(p, t)| solar_certify_schema::manifest::SourceFile {
+            path: (*p).into(),
+            sha256: solar_certify::util::sha256(t.as_bytes()),
+        })
+        .collect();
+    let closure = solar_certify::closure::Closure {
+        entry: "Entry.sol".into(),
+        source_closure_sha256: solar_certify_schema::manifest::closure_sha256(&sources, &[])
+            .unwrap(),
+        sources,
+        remappings: vec![],
+    };
+    let input = s.tmp.path().join("frozen");
+    for (p, t) in files {
+        let path = input.join("closure").join(p);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, t).unwrap();
+    }
+    std::fs::write(input.join("closure.json"), closure.write()).unwrap();
+    let name = format!("closure_{:08x}", std::process::id());
+    let mut cmd = s.driver();
+    cmd.envs(s.allow()).args(["run", "--closure"]).arg(&input).args([
+        "--contract",
+        "E",
+        "--tier",
+        "compiled",
+        "--prepare-only",
+        "--name",
+        &name,
+    ]);
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    let dir = s.request_dir(&stdout);
+    let request =
+        CertifyRequest::read(&std::fs::read_to_string(dir.join("certify_request.json")).unwrap())
+            .unwrap();
+    assert_eq!(request.source_closure_sha256, Some(closure.source_closure_sha256));
+    assert_eq!(
+        (request.source.path.as_str(), request.source.sha256),
+        ("closure/Entry.sol", closure.sources[0].sha256)
+    );
+    let (staged, _) = solar_certify::closure::check(&dir).unwrap();
+    assert_eq!(staged, closure);
+    let ast = request.documents.iter().find(|d| d.kind == Kind::SolcAst).expect("a solc_ast");
+    let ast = solar_certify_schema::source::SolcAst::read(
+        &std::fs::read_to_string(dir.join(&ast.path)).unwrap(),
+    )
+    .unwrap();
+    let solc_closure = ast.closure.expect("the solc_ast's closure");
+    assert_eq!((solc_closure.root.as_str(), &solc_closure.listing), ("closure", &closure));
+    let manifest = request.documents.iter().find(|d| d.kind == Kind::StageManifest).unwrap();
+    let manifest =
+        StageManifest::read(&std::fs::read_to_string(dir.join(&manifest.path)).unwrap()).unwrap();
+    assert_eq!(manifest.source_closure_sha256, Some(closure.source_closure_sha256));
+    let mut read: Vec<_> = manifest.sources.iter().map(|s| s.path.as_str()).collect();
+    read.sort();
+    assert_eq!(read, ["Entry.sol", "lib/Lib.sol"]);
+}
+
 /// Writes the executable `path` through another process (`install`), so that no
 /// descriptor of this one, which a test forking at the same time would inherit, ever holds it open
 /// for writing; one that did would fail its exec with ETXTBSY.

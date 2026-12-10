@@ -23,7 +23,14 @@ pub struct Options {
     pub lifecycle: bool,
     /// An invariants file was supplied.
     pub invariants: bool,
+    /// The run compiles a frozen source closure (`run --closure`), whose files the driver checked
+    /// before the compile and the stage manifest binds: its imports are the closure's, so the
+    /// `imports` feature does not block it; every other feature, the imported code's too, does.
+    pub closure: bool,
 }
+
+/// The feature the facts exporter writes for each import directive.
+const IMPORTS: &str = "imports";
 
 /// One reason with whether only creation reaches it (`creation` in generic.py's `block`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,7 +285,8 @@ fn block(env: &mut Envelope, feature: &str, location: String, detail: String, cr
 ///
 /// Features are taken from `facts.features` with their names and details, except those the
 /// envelope derives itself: loops from `facts.loops`, recursion from `facts.recursion`,
-/// `no functions` and `constructor parameters` from the interface.
+/// `no functions` and `constructor parameters` from the interface; a closure run drops
+/// `imports` alone ([`Options::closure`]).
 pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envelope {
     let mut env = Envelope::default();
     // Facts and an interface of two contracts join nothing: every loop and constructor decision
@@ -295,6 +303,10 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
             continue;
         }
         if DERIVED.contains(&f.feature.as_str()) {
+            continue;
+        }
+        // A closure's imports are the files it froze.
+        if opts.closure && f.feature == IMPORTS {
             continue;
         }
         // A spec clause matters only to a tier whose specification is the NatSpec (generic.py
@@ -991,6 +1003,31 @@ mod tests {
             Some(b) => Outcome::Blocked(b).line(),
             None => "none".into(),
         }
+    }
+
+    /// A closure run drops the `imports` feature and nothing else: not a feature of a similar
+    /// name, not the imported code's own features.
+    #[test]
+    fn closure_runs_drop_only_imports() {
+        let mut f = with(|v| {
+            v["features"] = json!([
+                feature(IMPORTS, 4, "the source imports other files", false),
+                feature("imports ", 5, "a feature of another name", false),
+                feature("external call", 12, "I(a).h()", false),
+            ]);
+        });
+        f.loops.clear();
+        f.recursion.clear();
+        let closure = Options { closure: true, ..Options::default() };
+        assert_data_eq!(
+            [line(&f, &Options::default()), line(&f, &closure)].join("\n"),
+            str![[r#"
+BLOCKED: external call (1x, first line 12: I(a).h()); imports (1x, first line 4: the source imports other files); imports  (1x, first line 5: a feature of another name)
+BLOCKED: external call (1x, first line 12: I(a).h()); imports  (1x, first line 5: a feature of another name)
+"#]]
+        );
+        f.features.retain(|x| x.feature == IMPORTS);
+        assert_data_eq!(line(&f, &closure), str!["none"]);
     }
 
     #[test]
