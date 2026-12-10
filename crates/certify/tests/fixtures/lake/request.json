@@ -1,0 +1,76 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "certify_request",
+  "body": {
+    "any_caller": true,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Entry",
+    "documents": [
+      {
+        "kind": "stage_manifest",
+        "path": "gen/Entry/stages.json",
+        "sha256": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+      },
+      {
+        "kind": "interface",
+        "path": "interface.json",
+        "sha256": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+      },
+      {
+        "kind": "source_facts",
+        "path": "source_facts.json",
+        "sha256": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
+      },
+      {
+        "kind": "spec_export",
+        "path": "spec.json",
+        "sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+      },
+      {
+        "kind": "pins",
+        "path": "pins.json",
+        "sha256": "9191919191919191919191919191919191919191919191919191919191919191"
+      },
+      {
+        "kind": "asm_cert",
+        "path": "asm_cert.json",
+        "sha256": "acacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacac"
+      }
+    ],
+    "lean": {
+      "heartbeats": 2000000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.entry_f4f02513",
+    "name": "entry_f4f02513",
+    "negative": {
+      "expected_class": "stage mismatch",
+      "id": "stage-opcode"
+    },
+    "report": "out/lean_report.json",
+    "routes": [
+      {
+        "function": "Entry.echo",
+        "route": "generic",
+        "selector": 2404511224
+      }
+    ],
+    "source": {
+      "path": "entry_f4f02513.sol",
+      "sha256": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+    },
+    "succeeds_witness": {
+      "args": [
+        "1",
+        "0"
+      ],
+      "arity": 2,
+      "function": "Entry.echo",
+      "selector": 2404511224,
+      "value": "0"
+    },
+    "tier": "certified"
+  }
+}

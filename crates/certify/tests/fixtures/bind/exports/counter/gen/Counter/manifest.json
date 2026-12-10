@@ -1,0 +1,65 @@
+{
+  "arguments": [
+    "-Ogas",
+    "--evm-version",
+    "osaka",
+    "Counter.sol",
+    "-Zemit-lean-stages=exports/counter/gen"
+  ],
+  "bytecode": "34601d575f3560e01c806306661abd146021578063371303c014603c575b5f5ffd5b5f545f5260205ff35b6011602052634e487b715f526024601cfd5b5f546001018015602a575f55",
+  "bytecode_sha256": "e0f13940d26306a6b010bc18d3f1f1d88fb710a6a50026af4039a7839b058651",
+  "compiler": "0.8.39+commit.8756afb9.solar.0.3.1-dev",
+  "contract": "Counter",
+  "evm_version": "osaka",
+  "namespace": "SolarTV.Export.Counter",
+  "optimization": "Gas",
+  "options": "CompileOpts { input: [\"Counter.sol\"], import_remappings: [], base_path: None, include_paths: [], allow_paths: [], no_import_callback: false, language: Solidity, evm_version: Osaka, stop_after: None, optimization: Gas, optimizer_runs: None, revert_strings: Default, libraries: [], out_dir: None, emit: [], standard_json: false, color: Auto, verbose: false, pretty_json: false, pretty_json_err: false, error_format: Human, error_format_human: Unicode, diagnostic_width: None, no_warnings: false, allow: [], _unstable: [\"emit-lean-stages=exports/counter/gen\"], unstable: UnstableOpts { ui_testing: false, track_diagnostics: false, parse_yul: false, no_resolve_imports: false, recover_incomplete_input: false, dump: None, ast_stats: false, hir_stats: false, standard_json_stats: false, span_visitor: false, print_max_storage_sizes: false, print_natspec: false, mir_pipeline: None, evm_ir_pipeline: None, print_after_each: false, pass_diff: false, debugify: None, debugify_output: None, solar_tv: None, solar_tv_capture: false, emit_lean_stages: Some(\"exports/counter/gen\"), lean_stages_namespace: None, validate_ir: None, time_passes: false, codegen_all_functions: false, switch_lowering: Auto, switch_max_gas_code_growth: None, switch_max_bit_slice_gas_code_growth: None, tune: None, pack_wide_jump_tables: false, keep_asts: false, forget_gcx: true, help: (), _non_exhaustive: () }, _non_exhaustive: () }",
+  "sources": [
+    {
+      "path": "Counter.sol",
+      "sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d"
+    }
+  ],
+  "stages": [
+    {
+      "definition": "stage0",
+      "file": "Stage0.lean",
+      "index": 0,
+      "kind": "mir",
+      "pass": "lower-evm-shaped",
+      "sha256": "232c0e9cf7e6cdef664f488dc81adb6fc1c9907bf941e8db665dd44af0e6adab"
+    },
+    {
+      "definition": "sched",
+      "file": "Sched.lean",
+      "index": 0,
+      "kind": "sched",
+      "pass": "stack-schedule",
+      "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
+    },
+    {
+      "definition": "evm1",
+      "file": "Evm1.lean",
+      "index": 1,
+      "kind": "evm",
+      "pass": "cfg-simplify-early",
+      "sha256": "8070d694f1538c4f82bdaf5415a732f1c57f3eb8108f05b6799cab2ac04bbf7b"
+    },
+    {
+      "definition": "evm2",
+      "file": "Evm2.lean",
+      "index": 2,
+      "kind": "evm",
+      "pass": "terminal-layout",
+      "sha256": "8d2d337e24ba42092f7dbb9b2137832e0bb93c4c831645bed25222bb8660dbe9"
+    },
+    {
+      "definition": "bytecode",
+      "file": "Bytecode.lean",
+      "index": 0,
+      "kind": "bytecode",
+      "pass": "assemble",
+      "sha256": "0316a042386da06c42120688dd679f160bfb60239c1e655fb49516612830dc46"
+    }
+  ]
+}

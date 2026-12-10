@@ -1,0 +1,872 @@
+{
+  "body": {
+    "closure": null,
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "C",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "arg": {
+                                      "i": 0
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "mod"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "add"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "256"
+                            }
+                          },
+                          "op": "mod"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.narrow",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "selector": 247161224,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "arg": {
+                          "i": 0
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.widen",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 2752442351,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "bin": {
+                                          "a": {
+                                            "arg": {
+                                              "i": 0
+                                            }
+                                          },
+                                          "b": {
+                                            "lit": {
+                                              "v": "128"
+                                            }
+                                          },
+                                          "op": "add"
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "256"
+                                        }
+                                      },
+                                      "op": "mod"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "add"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "mod"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "128"
+                            }
+                          },
+                          "op": "sub"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.narrow_signed",
+                "params": [
+                  {
+                    "int": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "int": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "selector": 3331772496,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.widen_signed",
+                "params": [
+                  {
+                    "int": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 2443257014,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "arg": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "arg": {
+                          "i": 0
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.unsigned_to_wider_signed",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3953594209,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "arg": {
+                                          "i": 0
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "1"
+                                        }
+                                      },
+                                      "op": "sub"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "mod"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "add"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "256"
+                            }
+                          },
+                          "op": "mod"
+                        }
+                      },
+                      "b": {
+                        "ite": {
+                          "a": {
+                            "lit": {
+                              "v": "255"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "1"
+                                }
+                              },
+                              "op": "sub"
+                            }
+                          },
+                          "c": {
+                            "bin": {
+                              "a": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "op": "eq"
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.computed",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 8
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 2213948132,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "bin": {
+                                          "a": {
+                                            "bin": {
+                                              "a": {
+                                                "un": {
+                                                  "e": {
+                                                    "lit": {
+                                                      "v": "1"
+                                                    }
+                                                  },
+                                                  "op": "neg"
+                                                }
+                                              },
+                                              "b": {
+                                                "lit": {
+                                                  "v": "128"
+                                                }
+                                              },
+                                              "op": "add"
+                                            }
+                                          },
+                                          "b": {
+                                            "lit": {
+                                              "v": "256"
+                                            }
+                                          },
+                                          "op": "mod"
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "256"
+                                        }
+                                      },
+                                      "op": "add"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "mod"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "128"
+                                }
+                              },
+                              "op": "sub"
+                            }
+                          },
+                          "b": {
+                            "un": {
+                              "e": {
+                                "lit": {
+                                  "v": "1"
+                                }
+                              },
+                              "op": "neg"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "self"
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "self"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.literal_and_address",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4089963747,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "bin": {
+                                          "a": {
+                                            "load": {
+                                              "offset": {
+                                                "lit": {
+                                                  "v": "0"
+                                                }
+                                              },
+                                              "place": {
+                                                "slot": {
+                                                  "n": "1"
+                                                }
+                                              },
+                                              "size": 2,
+                                              "ty": {
+                                                "int": {
+                                                  "bits": 16
+                                                }
+                                              }
+                                            }
+                                          },
+                                          "b": {
+                                            "lit": {
+                                              "v": "128"
+                                            }
+                                          },
+                                          "op": "add"
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "256"
+                                        }
+                                      },
+                                      "op": "mod"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "add"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "mod"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "128"
+                            }
+                          },
+                          "op": "sub"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "bin": {
+                                          "a": {
+                                            "old": {
+                                              "e": {
+                                                "load": {
+                                                  "offset": {
+                                                    "lit": {
+                                                      "v": "0"
+                                                    }
+                                                  },
+                                                  "place": {
+                                                    "slot": {
+                                                      "n": "1"
+                                                    }
+                                                  },
+                                                  "size": 2,
+                                                  "ty": {
+                                                    "int": {
+                                                      "bits": 16
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          },
+                                          "b": {
+                                            "lit": {
+                                              "v": "128"
+                                            }
+                                          },
+                                          "op": "add"
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "256"
+                                        }
+                                      },
+                                      "op": "mod"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "add"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "mod"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "128"
+                            }
+                          },
+                          "op": "sub"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.state",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3248329723,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "load": {
+                                      "offset": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      },
+                                      "place": {
+                                        "slot": {
+                                          "n": "0"
+                                        }
+                                      },
+                                      "size": 32,
+                                      "ty": {
+                                        "uint": {
+                                          "bits": 256
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "256"
+                                    }
+                                  },
+                                  "op": "mod"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "add"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "256"
+                            }
+                          },
+                          "op": "mod"
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "255"
+                        }
+                      },
+                      "op": "le"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.nested",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1289934147,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "C.narrow",
+            "selector": 247161224,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.widen",
+            "selector": 2752442351,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.narrow_signed",
+            "selector": 3331772496,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.widen_signed",
+            "selector": 2443257014,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.unsigned_to_wider_signed",
+            "selector": 3953594209,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.computed",
+            "selector": 2213948132,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [
+              "self"
+            ],
+            "name": "C.literal_and_address",
+            "selector": 4089963747,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.state",
+            "selector": 3248329723,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "C.nested",
+            "selector": 1289934147,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "C"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/conversions.sol",
+      "sourceSha256": "df71a08ef79dd3e5bc016b3085b2f0439aca11786d5d3ff46a91796fbd4ebb79"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.6"
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "admission",
+  "body": {
+    "cgroup": "/system.slice/entry-ship.service",
+    "memory_max": 42949672960,
+    "memory_peak": null,
+    "pid": 20587,
+    "processes": 4,
+    "swap_max": 0,
+    "unit": "certify"
+  }
+}

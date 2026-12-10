@@ -1,0 +1,86 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "binding_inventory",
+  "body": {
+    "allowed_patches": [
+      {
+        "commit": "a436072d53c8d2e3c71d6f535911b01b3b1898cc",
+        "repository": "paradigmxyz/solar",
+        "title": "feat(certify-schema): add the versioned certification interchange schema"
+      }
+    ],
+    "bases": [
+      {
+        "commit": "8d46e55f956c50288be4252a8e7504602af2b0cc",
+        "repository": "paradigmxyz/solar"
+      }
+    ],
+    "checker": {
+      "commit": "66a595e0b2b1753700586be28c8ad7b88457986c",
+      "executable_sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "imports_sha256": "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6",
+      "repository": "lean package with the pair checker",
+      "theorems": [
+        {
+          "name": "WPGatePair.refines",
+          "statement": "∀ (o : Oracle), Refines moduleLayer moduleLayer o {before} {after} fun x => True"
+        }
+      ]
+    },
+    "compiler": {
+      "binary_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "commit": "8d46e55f956c50288be4252a8e7504602af2b0cc"
+    },
+    "jobs": [
+      {
+        "contract": "Counter",
+        "expect": "compiles",
+        "id": "counter",
+        "input": "sol",
+        "options": [
+          "-Ogas",
+          "--evm-version",
+          "osaka"
+        ],
+        "source": "Counter.sol",
+        "source_closure_sha256": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+        "source_sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+        "sources": [
+          {
+            "path": "Counter.sol",
+            "sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+          }
+        ]
+      },
+      {
+        "contract": "Unsupported",
+        "expect": "fails",
+        "id": "unsupported",
+        "input": "mir",
+        "options": [],
+        "source": "Unsupported.mir",
+        "source_closure_sha256": null,
+        "source_sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "sources": [
+          {
+            "path": "Unsupported.mir",
+            "sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          }
+        ]
+      }
+    ],
+    "pairs": [
+      {
+        "file": "Mir3.json",
+        "id": "counter-dce-1",
+        "job": "counter",
+        "module": "Bind.Counter.Dce1",
+        "pass": "dce",
+        "pass_run": 1,
+        "previous": "Mir2.json",
+        "theorem": "Bind.Counter.Dce1.binds"
+      }
+    ]
+  }
+}

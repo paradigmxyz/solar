@@ -1,0 +1,108 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "binding_report",
+  "body": {
+    "admission": [
+      {
+        "cgroup": "/system.slice/entry-ship.service",
+        "memory_max": 42949672960,
+        "memory_peak": null,
+        "pid": 20587,
+        "processes": 4,
+        "swap_max": 0,
+        "unit": "certify"
+      }
+    ],
+    "allowed_patches": [
+      {
+        "commit": "a436072d53c8d2e3c71d6f535911b01b3b1898cc",
+        "repository": "paradigmxyz/solar",
+        "title": "feat(certify-schema): add the versioned certification interchange schema"
+      }
+    ],
+    "bases": [
+      {
+        "commit": "8d46e55f956c50288be4252a8e7504602af2b0cc",
+        "repository": "paradigmxyz/solar"
+      }
+    ],
+    "checker": {
+      "executable_sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "imports_sha256": "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+    },
+    "controls": [
+      {
+        "control": "substituted-import",
+        "edit": "Mir3.json replaced by another job's Mir3.json after the inventory",
+        "refused": true,
+        "why": [
+          "counter-dce-1: imported gen/Counter/Mir3.json differs from the export"
+        ]
+      }
+    ],
+    "exit": 0,
+    "inventory_sha256": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+    "jobs": [
+      {
+        "chain": {
+          "compiler_commit": "8d46e55f956c50288be4252a8e7504602af2b0cc",
+          "compiler_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "compiler_tree_clean": true,
+          "options_sha256": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "remappings": [],
+          "runtime_sha256": "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb",
+          "source_closure_sha256": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+          "source_sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+          "sources": [
+            {
+              "path": "Counter.sol",
+              "sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+            }
+          ],
+          "stage_manifest_sha256": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "stages": [
+            {
+              "file": "Mir3.json",
+              "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+            }
+          ]
+        },
+        "exit": 0,
+        "fresh_output": true,
+        "job": "counter",
+        "leftovers": [],
+        "outcome": "pass",
+        "why": []
+      },
+      {
+        "chain": null,
+        "exit": 1,
+        "fresh_output": true,
+        "job": "unsupported",
+        "leftovers": [],
+        "outcome": "pass",
+        "why": []
+      }
+    ],
+    "ok": true,
+    "pairs": [
+      {
+        "file_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "fresh_imports": true,
+        "imports": [
+          {
+            "path": "gen/Counter/Mir3.json",
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "lean_report_sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+        "outcome": "pass",
+        "pair": "counter-dce-1",
+        "previous_sha256": "3232323232323232323232323232323232323232323232323232323232323232",
+        "why": []
+      }
+    ],
+    "why": []
+  }
+}

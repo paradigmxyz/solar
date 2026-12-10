@@ -1,0 +1,51 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "spec_application",
+  "body": {
+    "applications": [
+      {
+        "file": "src/Pair.sol",
+        "line": 120,
+        "spec": "specs/pair.spec",
+        "spec_line": 3,
+        "tags": [
+          "@custom:invariant reserve0 > 0"
+        ],
+        "target": {
+          "statement": {
+            "contract": "Pair",
+            "function": "swap",
+            "nth": 1,
+            "params": [
+              "uint256",
+              "uint256"
+            ],
+            "regex": "_update\\("
+          }
+        }
+      }
+    ],
+    "only_natspec_added": true,
+    "outputs": [
+      {
+        "path": "src/Pair.sol",
+        "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+      }
+    ],
+    "outputs_sha256": "9b8443d6c92872a41f8c91cdf44c8e2b30e4a47849456626f11cb517be0a1488",
+    "sources": [
+      {
+        "path": "src/Pair.sol",
+        "sha256": "0101010101010101010101010101010101010101010101010101010101010101"
+      }
+    ],
+    "sources_sha256": "fc0b86a93999c7c5c1a78763ac9988b1308fd45fe6b966f049bb5ba82e34244f",
+    "specs": [
+      {
+        "path": "specs/pair.spec",
+        "sha256": "0303030303030303030303030303030303030303030303030303030303030303"
+      }
+    ]
+  }
+}

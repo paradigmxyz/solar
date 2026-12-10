@@ -1,0 +1,166 @@
+== ArgCtor/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "x0",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        },
+        {
+          "abi_type": "address",
+          "name": "owner0",
+          "words": [
+            {
+              "uint": {
+                "bits": 160
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "ArgCtor",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "ArgCtor",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "x",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 206924188,
+        "signature": "x()",
+        "span": {
+          "column": 5,
+          "end": 96,
+          "file": "tools/certify/examples/lifecycle/ArgCtor.sol",
+          "line": 5,
+          "start": 80
+        }
+      },
+      {
+        "declared_in": "ArgCtor",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 294,
+          "file": "tools/certify/examples/lifecycle/ArgCtor.sol",
+          "line": 13,
+          "start": 222
+        }
+      },
+      {
+        "declared_in": "ArgCtor",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "owner",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2376452955,
+        "signature": "owner()",
+        "span": {
+          "column": 5,
+          "end": 122,
+          "file": "tools/certify/examples/lifecycle/ArgCtor.sol",
+          "line": 6,
+          "start": 102
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "ArgCtor"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "ArgCtor",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "ArgCtor",
+        "name": "owner",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_address"
+      }
+    ]
+  }
+}
+== ArgCtor/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "ArgCtor",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}

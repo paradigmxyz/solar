@@ -1,0 +1,14 @@
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/mir_input_data
+//~? ERROR: the stages of MIR input `MirInputData` cannot be completed
+// Assembly does not record where it places the program data of a MIR input, which the stages
+// copy from, so exporting them fails closed rather than publishing stages without a manifest.
+@module MirInputData
+@phase lowered
+@data
+  payload_0: hex"11223344"
+
+fn @entry() [entry] {
+  bb0:
+    datacopy payload_0, 0, 4
+    returndata 0, 32
+}

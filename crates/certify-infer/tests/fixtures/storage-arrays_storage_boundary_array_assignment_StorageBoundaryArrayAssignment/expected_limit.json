@@ -1,0 +1,23 @@
+[
+  {
+    "fuel": {
+      "err": "a cycle besides the loop's back edges (a nested or irreducible loop)"
+    },
+    "nargs": 0,
+    "sel": "0xf8a8fd6d"
+  },
+  {
+    "fuel": {
+      "err": "a cycle besides the loop's back edges (a nested or irreducible loop)"
+    },
+    "nargs": 1,
+    "sel": "0xf8a8fd6d"
+  },
+  {
+    "fuel": {
+      "err": "a cycle besides the loop's back edges (a nested or irreducible loop)"
+    },
+    "nargs": 2,
+    "sel": "0xf8a8fd6d"
+  }
+]

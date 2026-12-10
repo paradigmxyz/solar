@@ -1,0 +1,29 @@
+{
+  "body": {
+    "final_evm_ir": "Evm7.json",
+    "function": "f",
+    "outcome": {
+      "bounded": {
+        "body": "2",
+        "entry": "1",
+        "exit": "3",
+        "exit_gas": "1944806",
+        "fuel": "24",
+        "gas": "11668806",
+        "header": 5,
+        "iterations": "10",
+        "limit": {
+          "literal": "10"
+        },
+        "max_item_cost": "22",
+        "max_iterations": "18970325044948",
+        "memory": "6",
+        "per_iteration_gas": "972400"
+      }
+    },
+    "selector": null
+  },
+  "kind": "loop_fuel",
+  "schema": "solar-certify",
+  "version": "2.6"
+}

@@ -1,0 +1,150 @@
+== LoopCtorHelper/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "n",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "LoopCtorHelper",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "LoopCtorHelper",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "count",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 107354813,
+        "signature": "count()",
+        "span": {
+          "column": 5,
+          "end": 107,
+          "file": "tools/certify/examples/lifecycle/LoopCtorHelper.sol",
+          "line": 5,
+          "start": 87
+        }
+      },
+      {
+        "declared_in": "LoopCtorHelper",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 373,
+          "file": "tools/certify/examples/lifecycle/LoopCtorHelper.sol",
+          "line": 17,
+          "start": 297
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "LoopCtorHelper"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "LoopCtorHelper",
+        "name": "count",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== LoopCtorHelper/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "LoopCtorHelper",
+    "features": [],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": true,
+        "depth": 0,
+        "exits": [],
+        "function": "LoopCtorHelper.fill",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 285,
+          "file": "tools/certify/examples/lifecycle/LoopCtorHelper.sol",
+          "line": 12,
+          "start": 211
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

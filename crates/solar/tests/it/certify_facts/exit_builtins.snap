@@ -1,0 +1,291 @@
+== Paren/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Paren",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Paren",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "g",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3827312202,
+        "signature": "g(uint256)",
+        "span": {
+          "column": 5,
+          "end": 750,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 20,
+          "start": 517
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Paren"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Paren/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Paren",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "g: outside the source erasure's counted loop: require in the loop: an iteration may only fail with Panic(0x11)",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 744,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 21,
+          "start": 583
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "unsupported: a call through an internal function value, so the call graph is not known to be acyclic",
+        "feature": "recursion",
+        "span": {
+          "column": 13,
+          "end": 645,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 22,
+          "start": 629
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [
+          "require",
+          "assert",
+          "revert"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [
+          {
+            "kind": "require",
+            "span": {
+              "column": 13,
+              "end": 645,
+              "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+              "line": 22,
+              "start": 629
+            }
+          },
+          {
+            "kind": "assert",
+            "span": {
+              "column": 13,
+              "end": 672,
+              "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+              "line": 23,
+              "start": 659
+            }
+          },
+          {
+            "kind": "revert",
+            "span": {
+              "column": 25,
+              "end": 713,
+              "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+              "line": 24,
+              "start": 698
+            }
+          }
+        ],
+        "function": "Paren.g",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 744,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 21,
+          "start": 583
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}
+== Shadow/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Shadow",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Shadow",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "f",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3017696395,
+        "signature": "f(uint256)",
+        "span": {
+          "column": 5,
+          "end": 492,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 11,
+          "start": 327
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Shadow"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Shadow/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Shadow",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "f: outside the source erasure's counted loop: require in the loop: an iteration may only fail with Panic(0x11)",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 486,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 12,
+          "start": 393
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [
+          "require"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "Shadow.f",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 486,
+          "file": "crates/solar/tests/it/certify_facts/exit_builtins.sol",
+          "line": 12,
+          "start": 393
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

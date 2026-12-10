@@ -3,6 +3,9 @@
 mod lint;
 
 #[cfg(feature = "cli")]
+mod certify_facts;
+
+#[cfg(feature = "cli")]
 mod debug_outputs;
 
 #[cfg(feature = "cli")]
@@ -34,3 +37,6 @@ mod debugify;
 
 #[cfg(all(feature = "cli", feature = "codegen"))]
 mod solar_tv;
+
+#[cfg(feature = "cli")]
+mod lean_stages;

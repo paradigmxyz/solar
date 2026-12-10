@@ -1,0 +1,86 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x183ecf01 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x183ecf01"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x183ecf01 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x183ecf01"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x183ecf01 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x183ecf01"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x936fc730 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x936fc730"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 4)"
+    },
+    "nargs": 1,
+    "sel": "0x936fc730"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 4)"
+    },
+    "nargs": 2,
+    "sel": "0x936fc730"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xc22ee0b0 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xc22ee0b0"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 10)"
+    },
+    "nargs": 1,
+    "sel": "0xc22ee0b0"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 10)"
+    },
+    "nargs": 2,
+    "sel": "0xc22ee0b0"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xf67e1bfb reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xf67e1bfb"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 7)"
+    },
+    "nargs": 1,
+    "sel": "0xf67e1bfb"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 7)"
+    },
+    "nargs": 2,
+    "sel": "0xf67e1bfb"
+  }
+]

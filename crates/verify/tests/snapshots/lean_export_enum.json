@@ -1,0 +1,223 @@
+{
+  "body": {
+    "closure": null,
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "E",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 1,
+                          "ty": {
+                            "enum": {
+                              "count": 3
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "2"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "E.setBlue",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1963290241,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "1"
+                                }
+                              },
+                              "size": 1,
+                              "ty": {
+                                "enum": {
+                                  "count": 3
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "E.set",
+                "params": [
+                  {
+                    "enum": {
+                      "count": 3
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [
+                  {
+                    "bin": {
+                      "a": {
+                        "arg": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "op": "ne"
+                    }
+                  }
+                ],
+                "rets": [],
+                "selector": 616086111,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "E.setBlue",
+            "selector": 1963290241,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          },
+          {
+            "env": [],
+            "name": "E.set",
+            "selector": 616086111,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "E"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_export_enum.sol",
+      "sourceSha256": "06e61b1a66b9d0f0136cc47393d7b29b42a549ad73785136bcba1f85c79f875a"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.6"
+}

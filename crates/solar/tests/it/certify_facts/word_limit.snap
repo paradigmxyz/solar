@@ -1,0 +1,147 @@
+== SumTo/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "SumTo",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "SumTo",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 418,
+          "file": "tools/certify/examples/fixed_fuel/word_limit.sol",
+          "line": 16,
+          "start": 342
+        }
+      },
+      {
+        "declared_in": "SumTo",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "run",
+        "natspec": [],
+        "outputs": [],
+        "selector": 2755982825,
+        "signature": "run(uint256)",
+        "span": {
+          "column": 5,
+          "end": 336,
+          "file": "tools/certify/examples/fixed_fuel/word_limit.sol",
+          "line": 8,
+          "start": 178
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "SumTo"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "SumTo",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== SumTo/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "SumTo",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "run: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 311,
+          "file": "tools/certify/examples/fixed_fuel/word_limit.sol",
+          "line": 10,
+          "start": 248
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "SumTo.run",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 311,
+          "file": "tools/certify/examples/fixed_fuel/word_limit.sol",
+          "line": 10,
+          "start": 248
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

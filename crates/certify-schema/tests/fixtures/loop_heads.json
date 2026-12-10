@@ -1,0 +1,79 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "loop_heads",
+  "body": {
+    "closure": {
+      "remappings": [
+        {
+          "context": "",
+          "path": "lib/",
+          "prefix": "counter/"
+        }
+      ],
+      "source_closure_sha256": "5d26624872217f11a0df0989efe7ae7deaf0776ae5d15affd8df41a2a999ba8a",
+      "sources": [
+        {
+          "path": "Bump.sol",
+          "sha256": "4242424242424242424242424242424242424242424242424242424242424242"
+        },
+        {
+          "path": "lib/Counter.sol",
+          "sha256": "4343434343434343434343434343434343434343434343434343434343434343"
+        }
+      ]
+    },
+    "compiler": "0.8.35",
+    "exporter_sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+    "functions": [
+      {
+        "failures": [],
+        "function": "Bump.bump",
+        "loops": [
+          {
+            "occurrence": 0,
+            "span": {
+              "column": 9,
+              "end": 180,
+              "file": "Bump.sol",
+              "line": 7,
+              "start": 120
+            },
+            "vars": [
+              {
+                "entry": {
+                  "term": "0"
+                },
+                "entry_length": null,
+                "havocked": true,
+                "head": {
+                  "ssa": "i@3"
+                },
+                "head_length": null,
+                "kind": "local",
+                "name": "i",
+                "offset": null,
+                "slot": null,
+                "sort": "Int",
+                "type": null
+              }
+            ]
+          }
+        ],
+        "status": "verified"
+      }
+    ],
+    "options": {
+      "dry_run": true,
+      "infer": true,
+      "infer_absint": true,
+      "infer_bound_measures": false,
+      "only": null,
+      "strict": false
+    },
+    "source": {
+      "path": "Bump.sol",
+      "sha256": "4242424242424242424242424242424242424242424242424242424242424242"
+    }
+  }
+}

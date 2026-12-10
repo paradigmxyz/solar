@@ -1,0 +1,65 @@
+{
+  "contract": "NoArgCtor",
+  "source": "/home/ubuntu/cs/tools/certify/examples/lifecycle/NoArgCtor.sol",
+  "source_sha256": "f183e92d3c6e7e441f77d5bd25fb2e1b8e1a1e3671feb278f2094354947652e8",
+  "solidcore_source": "/home/ubuntu/srcs/NoArgCtor_lean8.sol",
+  "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+  "solc_pipeline": "legacy",
+  "solar_runtime_sha256": "0d5f4f05ad1046d81122e1c65bbfd3b4b21971eefb109cbceefaef9fdd173233",
+  "solar_runtime_overridden": false,
+  "solar_deployed_runtime_matches": true,
+  "seed": 1,
+  "fuel": 100000,
+  "calls": 34,
+  "compared": 34,
+  "skipped_resource_limit": 0,
+  "skipped_solc_resource_limit": 0,
+  "solc_resource_limited": 0,
+  "functions": [
+    {
+      "signature": "get()",
+      "calls": 15,
+      "compared": 15,
+      "uncovered": null
+    },
+    {
+      "signature": "x()",
+      "calls": 19,
+      "compared": 19,
+      "uncovered": null
+    }
+  ],
+  "incomplete_functions": [],
+  "deployment": {
+    "solidcore": [
+      "0:8"
+    ],
+    "solidcore_status": "returned",
+    "runs": [
+      {
+        "args": "0x",
+        "solc": [
+          "0:7"
+        ],
+        "solar": [
+          "0:7"
+        ],
+        "divergences": [
+          "solc-vs-solidcore"
+        ]
+      }
+    ],
+    "divergences": [
+      "solc-vs-solidcore"
+    ]
+  },
+  "divergences": [],
+  "lean": {
+    "secs": 3.400960574,
+    "peak_rss_kb": 2635936,
+    "memory_cap_mb": 16384,
+    "timeout_secs": 1800,
+    "log": "DEPLOY returned st=0:8\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/noarg_deploy_diverge/run-23033-0/NoArgCtor/Diff.lean\"\n\tUser time (seconds): 2.27\n\tSystem time (seconds): 1.25\n\tPercent of CPU this job got: 107%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:03.29\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0\n\tAverage stack size (kbytes): 0\n\tAverage total size (kbytes): 0\n\tAverage resident set size (kbytes): 0"
+  },
+  "verdict": "diverge"
+}

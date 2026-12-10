@@ -1,0 +1,60 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_differential",
+  "body": {
+    "calls": 70,
+    "compared": 70,
+    "contract": "Counter",
+    "deployment": {
+      "divergences": [],
+      "runs": [
+        {
+          "args": "0x",
+          "divergences": [],
+          "solar": [],
+          "solc": []
+        }
+      ],
+      "solidcore": [],
+      "solidcore_status": "returned"
+    },
+    "divergences": [],
+    "fuel": 100000,
+    "functions": [
+      {
+        "calls": 17,
+        "compared": 17,
+        "signature": "get()",
+        "uncovered": null
+      },
+      {
+        "calls": 53,
+        "compared": 53,
+        "signature": "inc(uint256)",
+        "uncovered": null
+      }
+    ],
+    "incomplete_functions": [],
+    "lean": {
+      "log": "DEPLOY returned st=\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/agree/run-22049-0/Counter/Diff.lean\"\n\tUser time (seconds): 3.59\n\tSystem time (seconds): 1.27\n\tPercent of CPU this job got: 105%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.62\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0\n\tAverage stack size (kbytes): 0\n\tAverage total size (kbytes): 0\n\tAverage resident set size (kbytes): 0",
+      "memory_cap_mb": 16384,
+      "peak_rss_kb": 2637800,
+      "secs": 4.801214095,
+      "timeout_secs": 1800
+    },
+    "seed": 1,
+    "skipped_resource_limit": 0,
+    "skipped_solc_resource_limit": 0,
+    "solar_deployed_runtime_matches": true,
+    "solar_runtime_overridden": false,
+    "solar_runtime_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
+    "solc_pipeline": "legacy",
+    "solc_resource_limited": 0,
+    "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+    "solidcore_source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+    "source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+    "source_sha256": "28af3c6bf35e4bde0636e2861c1f3eb6a5791d6f944a96af70b00fa46df54ad5",
+    "verdict": "agree"
+  }
+}

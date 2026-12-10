@@ -12,6 +12,7 @@ use std::process::ExitCode;
 pub use solar_config::{self as config, CompileOpts, LspArgs, UnstableOpts, version};
 
 mod bytecode;
+mod certify_facts;
 mod emit;
 mod ethdebug;
 mod source_map;

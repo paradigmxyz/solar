@@ -1,0 +1,225 @@
+{
+  "body": {
+    "closure": null,
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 2,
+          "spec": {
+            "ctor": null,
+            "fns": [
+              {
+                "body": {
+                  "var": {
+                    "name": "x"
+                  }
+                },
+                "isOpaque": false,
+                "name": "id",
+                "params": [
+                  [
+                    "x",
+                    {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  ]
+                ],
+                "ret": {
+                  "uint": {
+                    "bits": 256
+                  }
+                }
+              },
+              {
+                "body": {
+                  "bin": {
+                    "a": {
+                      "var": {
+                        "name": "x"
+                      }
+                    },
+                    "b": {
+                      "var": {
+                        "name": "x"
+                      }
+                    },
+                    "op": "add"
+                  }
+                },
+                "isOpaque": false,
+                "name": "twice",
+                "params": [
+                  [
+                    "x",
+                    {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  ]
+                ],
+                "ret": {
+                  "uint": {
+                    "bits": 256
+                  }
+                }
+              },
+              {
+                "body": {
+                  "bin": {
+                    "a": {
+                      "bin": {
+                        "a": {
+                          "bin": {
+                            "a": {
+                              "call": {
+                                "args": [
+                                  {
+                                    "var": {
+                                      "name": "a"
+                                    }
+                                  }
+                                ],
+                                "fn": "id"
+                              }
+                            },
+                            "b": {
+                              "call": {
+                                "args": [
+                                  {
+                                    "var": {
+                                      "name": "a"
+                                    }
+                                  }
+                                ],
+                                "fn": "twice"
+                              }
+                            },
+                            "op": "add"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "7"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    },
+                    "b": {
+                      "lit": {
+                        "v": "3"
+                      }
+                    },
+                    "op": "add"
+                  }
+                },
+                "isOpaque": false,
+                "name": "outer",
+                "params": [
+                  [
+                    "a",
+                    {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  ]
+                ],
+                "ret": {
+                  "uint": {
+                    "bits": 256
+                  }
+                }
+              }
+            ],
+            "ghosts": [],
+            "invariants": [],
+            "name": "C",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "call": {
+                          "args": [
+                            {
+                              "arg": {
+                                "i": 0
+                              }
+                            }
+                          ],
+                          "fn": "outer"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.f",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 3017696395,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "C.f",
+            "selector": 3017696395,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "C"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_straight_line_scope.sol",
+      "sourceSha256": "458254258f3646ff1aa6c6fbbdfa64b71dc0f97838df894a6cfc60d3aa421f4f"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "2.6"
+}

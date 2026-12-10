@@ -1,0 +1,151 @@
+{
+  "schema": "solar-certify",
+  "version": "2.3",
+  "kind": "spec_export",
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 64,
+          "spec": {
+            "ctor": {
+              "ensures": [],
+              "params": [],
+              "requires": []
+            },
+            "fns": [],
+            "ghosts": [
+              "calls",
+              "total"
+            ],
+            "invariants": [],
+            "name": "Vault",
+            "specs": [
+              {
+                "ensures": [],
+                "ghostSets": [],
+                "name": "Vault.deposit",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3065306917,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [
+          [
+            "deployed",
+            [
+              [],
+              {
+                "lit": {
+                  "v": "1"
+                }
+              }
+            ]
+          ],
+          [
+            "owner",
+            [
+              [],
+              {
+                "env": {
+                  "v": "sender"
+                }
+              }
+            ]
+          ]
+        ],
+        "ctor_ghost_sets_declared": true,
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [],
+        "ghost_sets": [
+          [
+            "Vault.deposit",
+            [
+              3065306917,
+              [
+                [
+                  "calls",
+                  [
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "calls"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
+        "name": "Vault"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "0.8.39",
+      "options": [],
+      "source": "Vault.sol",
+      "sourceSha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "trusted": []
+  }
+}
