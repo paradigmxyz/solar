@@ -2985,8 +2985,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.guard = exit;
         }
         for en in &f.ensures {
+            let saved_guard = self.guard.clone();
             let v = self.eval_spec(en.expr)?;
             self.check(&v.t, "postcondition not satisfied", en.span, Some(en));
+            self.guard = saved_guard;
         }
         if !f.modifies.is_empty() {
             self.check_modifies(f)?;
@@ -3004,6 +3006,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check_invs(items, kind, f.item.header.span);
             if !ctor && !c.call_stable.is_empty() {
                 for rel in &c.call_stable {
+                    let saved_guard = self.guard.clone();
                     let v = self.eval_spec(rel.expr)?;
                     self.check(
                         &v.t,
@@ -3011,6 +3014,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         f.item.header.span,
                         Some(rel),
                     );
+                    self.guard = saved_guard;
                 }
                 self.check_call_stable_preorder(f.item.header.span)?;
             }
@@ -3642,10 +3646,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             && let Some(specs) = self.prog.block_tail.get(&b.span)
         {
             for (tag, sp) in specs {
-                let v = self.eval_spec(sp.expr)?;
                 if tag == "assert" {
-                    self.prove(&v.t, "assertion failed", sp.span, Some(sp));
+                    let saved_guard = self.guard.clone();
+                    let v = self.eval_spec(sp.expr)?;
+                    self.check(&v.t, "assertion failed", sp.span, Some(sp));
+                    self.guard = saved_guard;
+                    self.assume(&v.t);
                 } else {
+                    let v = self.eval_spec(sp.expr)?;
                     self.assume(&v.t);
                 }
             }
@@ -3667,8 +3675,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             for (tag, sp) in specs {
                 match tag.as_str() {
                     "assert" => {
+                        let saved_guard = self.guard.clone();
                         let v = self.eval_spec(sp.expr)?;
-                        self.prove(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.check(&v.t, "assertion failed", sp.span, Some(sp));
+                        self.guard = saved_guard;
+                        self.assume(&v.t);
                     }
                     "assume" => {
                         let v = self.eval_spec(sp.expr)?;
@@ -6675,6 +6686,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             self.eval(a)?;
                         }
+                        if self.spec {
+                            return Ok(vec![
+                                self.fresh_var("call_ok", &Ty::Bool),
+                                self.fresh_var("ext_ret", &Ty::Opaque),
+                            ]);
+                        }
                         // A low-level call may fail (returning false, moving nothing); on success
                         // its value leaves this contract before the callee runs.
                         let ok = self.decl("call_ok", &Ty::Bool);
@@ -6710,6 +6727,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             None => (vec![Ty::Opaque], false),
                         };
+                        if self.spec {
+                            // A spec-side call names the callee's return value in this state; the
+                            // body did not execute it, so it must not record runtime effects,
+                            // check/assume interface contracts, or assume `target != address(0)`.
+                            let mut out: Vec<Val> =
+                                rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect();
+                            if st && target.is_some() {
+                                let tv = Var { ty: bv.ty.clone(), t: bv.t.clone(), len: None };
+                                self.deterministic_view(cn, m, &tv, &avals, &mut out);
+                            }
+                            return Ok(out);
+                        }
                         // a high-level call with value reverts unless the value is sent
                         let value_t = value.clone();
                         // An interface's exported contract (its functions' requires/ensures, over
@@ -6805,7 +6834,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
-                        let mut out = self.external_call(rets, st || quiet, e.span)?;
+                        let mut out = if quiet {
+                            self.call_value = None;
+                            rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect()
+                        } else {
+                            self.external_call(rets, st, e.span)?
+                        };
                         // A high-level call to an address without code reverts (the callee is
                         // checked for code, or its return data comes back short), and the zero
                         // address holds none: on return the target is not 0.
@@ -8241,6 +8275,19 @@ impl<'p, 'a> Vc<'p, 'a> {
             // outside code may run: it may change what code the created addresses hold
             self.known_code.clear();
         }
+        let in_ctor = self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor");
+        if !self.spec && is_static && !in_ctor && !self.c.invariants.is_empty() {
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before a static external call (read-only reentrancy)",
+                span,
+            );
+        }
         let locked = !self.spec && !is_static && self.lock_held();
         // Entry points the callee can still reach under the lock: the invariants must hold before
         // the call, and afterwards everything those entry points may write is unknown (each of
@@ -8261,6 +8308,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                 items.push((self.eval_spec(inv.expr)?.t, inv));
             }
             self.check_invs(items, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span);
+        } else if locked && !in_ctor && !self.c.invariants.is_empty() {
+            // Even when every mutating entry point is behind the lock, the callee can still
+            // reenter view entry points, which assume the contract invariants.
+            let c = self.c;
+            let mut items = vec![];
+            for inv in &c.invariants {
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (read-only reentrancy)",
+                span,
+            );
         }
         if locked {
             // Under a reentrancy lock the callee cannot run our code, but it can still force ETH
@@ -8904,6 +8964,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // its runtime checks: the call reverts unless they hold, and then they are facts
                 for ck in &f.checks {
                     self.runtime_check(ck)?;
+                }
+                if library
+                    && !f.trusted
+                    && self.calls_out(c, f.item, &mut FxHashSet::default())
+                    && !self.cur_fn.as_ref().is_some_and(|(_, n)| n == "constructor")
+                    && !self.host.invariants.is_empty()
+                {
+                    let kind = if f.is_static() {
+                        "contract invariant must hold before a static external call (read-only reentrancy)"
+                    } else {
+                        "contract invariant must hold before an external call (reentrancy)"
+                    };
+                    self.with_host(|s| -> R<()> {
+                        let hc = s.c;
+                        let mut items = vec![];
+                        for inv in &hc.invariants {
+                            items.push((s.eval_spec(inv.expr)?.t, inv));
+                        }
+                        s.check_invs(items, kind, span);
+                        Ok(())
+                    })?;
                 }
                 self.old = Some(self.env.clone());
                 let has_modifies = !f.modifies.is_empty();

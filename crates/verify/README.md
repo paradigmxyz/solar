@@ -234,8 +234,9 @@ the addresses it deployed with a contract of the program whose code can never re
 where there is no code, and adds it when its code is permanent; `new` never returns 0. Specs read
 it, so an invariant such as `getPair[a][b] != address(0) ==> __created[getPair[a][b]]` makes a
 new pair differ from every pair stored. Under a `@custom:reentrancy-guard` lock, only what the entry
-points that stay callable under the lock can write is havocked. View and pure calls and
-`.transfer` havoc nothing.
+points that stay callable under the lock can write is havocked. View and pure calls havoc nothing,
+but still require the contract invariants to hold before the call (a callee can reenter view entry
+points, which assume them). `.transfer` neither reenters nor havocs.
 
 A pure function with a `@custom:succeeds-if` and ensures carries its contract into specs: where its
 requires and succeeds-if hold, its application (the value a call returns, see pure-call linking)

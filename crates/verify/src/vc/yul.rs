@@ -2448,9 +2448,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if self.spec {
                     return unsupported(span, "assembly `staticcall` inside a spec evaluation");
                 }
-                // the output buffer becomes unknown; the result is an arbitrary success flag
+                // the output buffer becomes unknown; the result is an arbitrary success flag;
+                // the callee cannot mutate state, but can still reenter view entry points
                 self.y_clobber(cx, span, &a[4], &a[5])?;
                 self.count_call("__staticcalls", &a[1], None);
+                self.external_call(vec![], true, span)?;
                 let ok = self.decl("staticcall", &Ty::Bool);
                 one(Self::y_flagt(&ok))
             }

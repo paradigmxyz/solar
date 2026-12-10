@@ -1397,6 +1397,16 @@ fn public_internal_call() {
     check("tests/cases/public_internal_call.sol")
 }
 
+#[test]
+fn spec_call_isolation() {
+    check("tests/cases/spec_call_isolation.sol")
+}
+
+#[test]
+fn readonly_reentrancy() {
+    check("tests/cases/readonly_reentrancy.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]
