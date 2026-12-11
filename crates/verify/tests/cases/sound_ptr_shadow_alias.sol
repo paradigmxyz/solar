@@ -28,10 +28,10 @@ contract PtrShadowAlias {
         result = b[0] + x - x;
     }
 
-    // Refused: the pointer may hold a function that keeps a reference to its argument.
+    // The pointer may hold a function that hands its argument back, but `b` shares `a`'s memory
+    // only once the call returns, and nothing writes either after it.
     /// @custom:ensures result == 0
-    // expect: memory argument `a` of `id` may share its memory with another reference
-    function bad_shadow_no_write(uint256 x) public pure returns (uint256 result) {
+    function ok_shadow_no_write(uint256 x) public pure returns (uint256 result) {
         function(uint256[] memory) internal pure returns (uint256[] memory) sha256 = id;
         uint256[] memory a = new uint256[](1);
         uint256[] memory b = sha256(a);
