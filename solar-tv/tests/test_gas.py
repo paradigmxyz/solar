@@ -201,7 +201,9 @@ class GasTests(unittest.TestCase):
             ROOT.parent
             / "tests/ui/codegen/evm-ir/block-layout/indexed_jump_estimate.evmir"
         ).read_text()
-        text = "\n".join(line for line in text.splitlines() if not line.startswith("//"))
+        text = "\n".join(
+            line for line in text.splitlines() if not line.startswith("//")
+        )
         text += "\n\nbb4:\n  push 1\n  push bb1\n  jumpi\n  stop\n"
         result = subprocess.run(
             [native.default(SOLAR), "--evm-layout"],
