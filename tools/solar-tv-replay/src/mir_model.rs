@@ -39,12 +39,12 @@ pub(super) fn export_module_model() -> Result<Json, String> {
 
 fn export_request(whole_module: bool) -> Result<Json, String> {
     let mut bytes = Vec::new();
-    io::stdin().lock().take(2_097_153).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > 2_097_152 {
+    io::stdin().lock().take(8_388_609).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > 8_388_608 {
         return Err("MIR model request exceeds 2 MiB".into());
     }
     let input: Input = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if input.version != 1 || input.text.len() > 1_048_576 {
+    if input.version != 1 || input.text.len() > 8_388_608 {
         return Err("unsupported MIR model request".into());
     }
     if whole_module && input.function.is_some() {
