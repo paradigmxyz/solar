@@ -153,7 +153,17 @@ class RegionTests(unittest.TestCase):
         before = self.compile("windows.sol", ["--emit=bin,bin-runtime"])
         after = self.compile("windows.sol", ["--emit=bin,bin-runtime"], audit=True)
         self.assertEqual(json.loads(before.stdout), json.loads(after.stdout))
-        self.assertIn("window boundaries changed", after.stderr)
+        terminal_regions = [
+            record
+            for record in self.records()
+            if record["layer"] == "evmir"
+            and "pass `terminal-dedup`" in record["context"]
+            and record.get("region", {}).get("kind") == "region"
+        ]
+        self.assertTrue(terminal_regions, after.stderr)
+        self.assertEqual(
+            {record["status"] for record in terminal_regions}, {"unsupported"}
+        )
         self.assertNotIn(": counterexample", after.stderr)
 
     def test_join_with_multiple_heights_is_unsupported(self):

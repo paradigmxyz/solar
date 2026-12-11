@@ -100,7 +100,7 @@ class OutcomeTests(unittest.TestCase):
             params="arg0: i1",
         )
         self.pair(
-            "icall require<empty_string>, arg0\nret 7",
+            "icall revert_if_zero<empty>, arg0\nret 7",
             "jumpi arg0, bb1, bb2\nbb1:\nret 7\nbb2:\nrevert 0, 0",
             params="arg0: i1",
         )
