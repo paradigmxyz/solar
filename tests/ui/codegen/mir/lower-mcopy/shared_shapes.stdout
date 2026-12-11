@@ -51,16 +51,59 @@
 +   bb6:                                            ; preds = bb5
 +     v9 = and arg2, 31
 +     v10 = sub 32, v9
-+     v11 = shl v10, 3
-+     v12 = add v1, arg1
-+     v13 = mload v12
-+     v14 = add v1, arg0
-+     v15 = mload v14
-+     v16 = xor v13, v15
-+     v17 = shr v16, v11
-+     v18 = shl v17, v11
-+     v19 = xor v15, v18
-+     mstore v14, v19
++     v11 = add v1, arg1
++     v12 = lt v11, v10
++     v13 = sub v11, v10
++     v14 = select v12, 0, v13
++     v15 = sub v11, v14
++     v16 = sub v10, v15
++     v17 = shl v16, 3
++     v18 = mload v14
++     v19 = shr v18, v17
++     v20 = add v1, arg0
++     v21 = and v20, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
++     v22 = and v20, 31
++     v23 = mload v21
++     v24 = lt v10, v22
++     v25 = sub v10, v22
++     v26 = sub v22, v10
++     v27 = shl v25, 3
++     v28 = shl v26, 3
++     v29 = shl v19, v27
++     v30 = shr v19, v28
++     v31 = select v24, v30, v29
++     v32 = add v22, v9
++     v33 = gt v32, 32
++     v34 = sub 32, v22
++     v35 = select v33, v34, v9
++     v36 = shl v35, 3
++     v37 = sub v34, v35
++     v38 = shl v37, 3
++     v39 = shl 1, v36
++     v40 = sub v39, 1
++     v41 = shl v40, v38
++     v42 = xor v23, v31
++     v43 = and v42, v41
++     v44 = xor v23, v43
++     mstore v21, v44
++     jumpi v33, bb8, bb7
++   bb8:                                            ; preds = bb6
++     v45 = sub v32, 32
++     v46 = add v21, 32
++     v47 = mload v46
++     v48 = sub 32, v45
++     v49 = shl v48, 3
++     v50 = shl v19, v49
++     v51 = shl v45, 3
++     v52 = shl 1, v51
++     v53 = sub v52, 1
++     v54 = shl v53, v49
++     v55 = xor v47, v50
++     v56 = and v55, v54
++     v57 = xor v47, v56
++     mstore v46, v57
++     jump bb7
++   bb7:                                            ; preds = bb6, bb8
 +     jump bb1
 +   bb4:                                            ; preds = bb3
 +     v4 = add arg1, v2
@@ -69,7 +112,7 @@
 +     mstore v6, v5
 +     v7 = add v2, 32
 +     jump bb3
-+   bb1:                                            ; preds = bb0, bb5, bb6
++   bb1:                                            ; preds = bb0, bb5, bb7
       ret
   }
   

@@ -41,7 +41,11 @@
 //! the data, which only jumps tell apart. The other starts the blocks past 1 MiB, yet short enough
 //! for a copy of the code size to fit in memory. This check detects differences between those
 //! layouts; agreement does not prove an arbitrary address-dependent expression independent of
-//! layout.
+//! layout. Pushed block and data addresses are therefore not ordinary words: the run tracks them
+//! through stack operations. A block address may feed a jump target or an order comparison against
+//! another block address, whose order every layout keeps. A data address may only be `CODECOPY`'s
+//! source. Every other consumer is unsupported, and an outgoing window edge may not carry one of
+//! these words: the run rejects it instead of exposing a synthetic address.
 //!
 //! `CODESIZE` stays unknown: equality with the assembled size could be false on both layouts.
 //! The run tracks its unmodified value through stack operations. It may be discarded, or used
@@ -70,6 +74,7 @@ use solar_data_structures::{
     map::FxHashMap,
 };
 use solar_evmir::{
+    gas::{GasTier, memory_cost},
     ir::{BlockId, Instruction, Module, Terminator, TerminatorKind},
     link::{DataBytes, DataId},
     op::{self, MAX_STACK_DEPTH, StackOp, WORD_BYTES, eval_opcode},
@@ -148,6 +153,8 @@ pub struct Log {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Halt {
+    /// The next instruction could not pay its gas charge.
+    OutOfGas,
     /// It reached `invalid`.
     Invalid,
     /// It reached an opcode the target does not define, such as `revert` before Byzantium.
@@ -163,6 +170,7 @@ pub enum Halt {
 impl fmt::Display for Halt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::OutOfGas => f.write_str("out of gas"),
             Self::Invalid => f.write_str("`invalid`"),
             Self::UndefinedOpcode(opcode) => match op::mnemonic(opcode) {
                 Some(mnemonic) => write!(f, "`{mnemonic}`, which the target does not define"),
@@ -256,18 +264,29 @@ pub(crate) struct Machine<'m> {
     /// The blocks whose addresses the program pushes, which are the only ones a dynamic jump can
     /// reach.
     pushed: DenseBitSet<BlockId>,
+    /// The blocks that assembly gives a label and therefore a `JUMPDEST`.
+    labeled: DenseBitSet<BlockId>,
 }
 
 impl<'m> Machine<'m> {
     /// Creates a machine for `module` targeting `evm_version`.
     pub(crate) fn new(module: &'m Module, evm_version: EvmVersion) -> Self {
         let mut pushed = DenseBitSet::new_empty(module.blocks.len());
-        for inst in module.blocks.iter().flat_map(|block| &block.instructions) {
-            if let Some(block) = inst.pushed_block() {
-                pushed.insert(block);
+        let mut labeled = DenseBitSet::new_empty(module.blocks.len());
+        for (block_id, block) in module.blocks.iter_enumerated() {
+            for inst in &block.instructions {
+                if let Some(target) = inst.pushed_block() {
+                    pushed.insert(target);
+                    labeled.insert(target);
+                }
+            }
+            if let Some(terminator) = &block.terminator {
+                terminator.kind.visit_label_targets(module.next_block(block_id), |target| {
+                    labeled.insert(target);
+                });
             }
         }
-        Self { module, evm_version, pushed }
+        Self { module, evm_version, pushed, labeled }
     }
 
     /// Runs a transaction with `calldata` on `layout`, asking `host` for its context, within
@@ -286,9 +305,13 @@ impl<'m> Machine<'m> {
             calldata,
             stack: Vec::new(),
             code_sizes: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            block_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            data_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
             memory: Memory::default(),
             effects: Effects::default(),
             fuel,
+            window: None,
+            gas: None,
         };
         let outcome = run.execute();
         let effects = match outcome {
@@ -296,6 +319,141 @@ impl<'m> Machine<'m> {
             _ => Effects::default(),
         };
         Execution { outcome, effects }
+    }
+
+    pub(crate) fn replay(
+        &self,
+        input: crate::replay::Input,
+        fuel: u64,
+        selected: Option<BlockId>,
+        region: bool,
+    ) -> Result<crate::replay::Execution, String> {
+        let compact = self.replay_on(&input, fuel, Layout::COMPACT, selected, region)?;
+        let moved = self.replay_on(&input, fuel, Layout::MOVED, selected, region)?;
+        // Both layouts rejecting the same observation need no comparison: the reason names the
+        // forbidden operation, and the partial stack may legitimately depend on the layout.
+        if let (
+            crate::replay::Outcome::Unsupported(compact_reason),
+            crate::replay::Outcome::Unsupported(moved_reason),
+        ) = (&compact.outcome, &moved.outcome)
+            && compact_reason == moved_reason
+        {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(compact_reason.clone()),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
+        if compact != moved {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(
+                    "a result that depends on the code layout".into(),
+                ),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
+        Ok(compact)
+    }
+
+    fn replay_on(
+        &self,
+        input: &crate::replay::Input,
+        fuel: u64,
+        layout: Layout,
+        selected: Option<BlockId>,
+        region: bool,
+    ) -> Result<crate::replay::Execution, String> {
+        let entry = selected.unwrap_or(BlockId::ENTRY);
+        let Some(body) = self.module.blocks.get(entry) else {
+            return Err("empty EVM window".into());
+        };
+        let mut memory = vec![0; input.memory_size];
+        memory[..input.memory.len()].copy_from_slice(&input.memory);
+        let mut host = crate::replay::Unknown;
+        let mut run = Run {
+            machine: self,
+            image: CodeImage::new(self.module, layout),
+            host: &mut host,
+            calldata: &[],
+            stack: input.stack.iter().copied().rev().collect(),
+            code_sizes: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            block_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            data_addresses: DenseBitSet::new_empty(MAX_STACK_DEPTH),
+            memory: Memory(memory),
+            effects: Effects::default(),
+            fuel,
+            window: Some((input.calldata_size, input.returndata_size)),
+            gas: input.gas,
+        };
+        let execute = |run: &mut Run<'_, 'm>| -> Result<Option<usize>, Outcome> {
+            if region {
+                let mut block = entry;
+                loop {
+                    block = run.block(block)?;
+                    // The input starts after the entry JUMPDEST. Later blocks pay one only when
+                    // assembly gives them a label instead of falling into them.
+                    if self.labeled.contains(block) {
+                        run.charge(U256::ONE)?;
+                    }
+                }
+            }
+            for inst in &body.instructions {
+                let target = run.instruction(inst)?;
+                if target.is_some() || (inst.opcode == op::JUMPI && selected.is_none()) {
+                    return Ok(target.map(|id| {
+                        if selected.is_some() {
+                            self.module.blocks[id].label as usize
+                        } else {
+                            id.index()
+                        }
+                    }));
+                }
+            }
+            match &body.terminator {
+                Some(term) => run.terminator(entry, term).map(|id| {
+                    Some(if selected.is_some() {
+                        self.module.blocks[id].label as usize
+                    } else {
+                        id.index()
+                    })
+                }),
+                None => Ok(None),
+            }
+        };
+        let result = execute(&mut run);
+        // An outgoing edge exposes its stack. A word whose value only assembly fixes cannot be
+        // compared across layouts, even when both synthetic images happen to agree.
+        if result.is_ok()
+            && (run.code_sizes.contains_any(0..run.stack.len())
+                || run.block_addresses.contains_any(0..run.stack.len())
+                || run.data_addresses.contains_any(0..run.stack.len()))
+        {
+            return Ok(crate::replay::Execution {
+                outcome: crate::replay::Outcome::Unsupported(
+                    "a layout-dependent word reaches an outgoing stack".into(),
+                ),
+                stack: Vec::new(),
+                memory: Vec::new(),
+                memory_size: 0,
+                gas: None,
+            });
+        }
+        let exceptional = matches!(result, Err(Outcome::Halt(_)));
+        let outcome = crate::replay::outcome(result);
+        let memory_size = run.memory.0.len();
+        let memory = (0..256).map(|i| run.memory.0.get(i).copied().unwrap_or(0)).collect();
+        Ok(crate::replay::Execution {
+            outcome,
+            stack: run.stack.into_iter().rev().collect(),
+            memory,
+            memory_size,
+            gas: run.gas.map(|gas| if exceptional { U256::ZERO } else { gas }),
+        })
     }
 }
 
@@ -452,6 +610,15 @@ enum Effect {
     Jump(BlockId),
 }
 
+/// A pushed address that only assembly's final layout fixes.
+#[derive(Clone, Copy)]
+enum LayoutAddress {
+    /// A pushed block label, which a jump may consume.
+    Block,
+    /// A pushed data entry, which `CODECOPY` may read.
+    Data,
+}
+
 /// One transaction in progress.
 struct Run<'r, 'm> {
     machine: &'r Machine<'m>,
@@ -462,9 +629,17 @@ struct Run<'r, 'm> {
     stack: Vec<U256>,
     /// Stack slots holding an unmodified `CODESIZE`, which is unknown before assembly.
     code_sizes: DenseBitSet<usize>,
+    /// Stack slots holding a pushed block label, whose address only assembly fixes.
+    block_addresses: DenseBitSet<usize>,
+    /// Stack slots holding a pushed data address, whose address only assembly fixes.
+    data_addresses: DenseBitSet<usize>,
     memory: Memory,
     effects: Effects,
     fuel: u64,
+    /// Context sizes supplied to direct window replay.
+    window: Option<(U256, U256)>,
+    /// Gas charging is opt-in for windows, never confused with work fuel.
+    gas: Option<U256>,
 }
 
 impl<'m> Run<'_, 'm> {
@@ -506,32 +681,57 @@ impl<'m> Run<'_, 'm> {
     fn instruction(&mut self, inst: &Instruction) -> Result<Option<BlockId>, Outcome> {
         self.burn(1)?;
         if let Some(stack_op) = inst.as_stack_op() {
+            if self.gas.is_some() {
+                let lowering = stack_op
+                    .metrics(self.machine.evm_version)
+                    .ok_or_else(|| unsupported("unavailable stack operation"))?;
+                self.charge(U256::from(lowering.static_gas))?;
+            }
             self.stack_op(stack_op)?;
             return Ok(None);
         }
         if inst.is_encoded_push() {
-            let value = self.pushed(inst);
-            self.push(value?)?;
+            let (value, layout) = self.pushed(inst)?;
+            if self.gas.is_some() {
+                let opcode = if value.is_zero() && self.machine.evm_version.has_push0() {
+                    op::PUSH0
+                } else {
+                    op::PUSH1
+                };
+                self.charge(U256::from(
+                    op::definition(opcode).unwrap().gas.gas(self.machine.evm_version),
+                ))?;
+            }
+            self.push(value)?;
+            match layout {
+                Some(LayoutAddress::Block) => {
+                    self.block_addresses.insert(self.stack.len() - 1);
+                }
+                Some(LayoutAddress::Data) => {
+                    self.data_addresses.insert(self.stack.len() - 1);
+                }
+                None => {}
+            }
             return Ok(None);
         }
         self.opcode(inst.opcode)
     }
 
-    /// Returns the word a push instruction pushes.
-    fn pushed(&self, inst: &Instruction) -> Result<U256, Outcome> {
+    /// Returns the word a push instruction pushes, and whether the layout fixes it.
+    fn pushed(&self, inst: &Instruction) -> Result<(U256, Option<LayoutAddress>), Outcome> {
         if inst.immutable_push().is_some() {
             return Err(unsupported("reads an immutable, which deployment sets"));
         }
         if let Some(value) = inst.concrete_immediate() {
-            return Ok(value);
+            return Ok((value, None));
         }
         if let Some(block) = inst.pushed_block() {
-            return Ok(self.image.block_address(block));
+            return Ok((self.image.block_address(block), Some(LayoutAddress::Block)));
         }
         if let Some(data) = inst.pushed_data() {
             let address =
                 self.image.data.get(data.id).ok_or_else(|| unsupported("unknown data"))?;
-            return Ok(U256::from(*address) + U256::from(data.offset));
+            return Ok((U256::from(*address) + U256::from(data.offset), Some(LayoutAddress::Data)));
         }
         if let Some(size) = inst.pushed_data_size() {
             let Some(DataBytes::Known(bytes)) =
@@ -539,7 +739,7 @@ impl<'m> Run<'_, 'm> {
             else {
                 return Err(unsupported("pushes the size of another contract's code"));
             };
-            return Ok(size.value(bytes.len()));
+            return Ok((size.value(bytes.len()), None));
         }
         if inst.pushed_library().is_some() {
             return Err(unsupported("pushes a library address, which linking sets"));
@@ -566,9 +766,17 @@ impl<'m> Run<'_, 'm> {
                 let source = depth - usize::from(n);
                 let value = self.stack[source];
                 let code_size = self.code_sizes.contains(source);
+                let block = self.block_addresses.contains(source);
+                let data = self.data_addresses.contains(source);
                 self.push(value)?;
                 if code_size {
                     self.code_sizes.insert(depth);
+                }
+                if block {
+                    self.block_addresses.insert(depth);
+                }
+                if data {
+                    self.data_addresses.insert(depth);
                 }
             }
             StackOp::Swap(n) => {
@@ -581,7 +789,7 @@ impl<'m> Run<'_, 'm> {
             }
             StackOp::Pop => {
                 self.stack.pop();
-                self.code_sizes.remove(top);
+                self.clear_taint(top);
             }
         }
         Ok(())
@@ -589,6 +797,9 @@ impl<'m> Run<'_, 'm> {
 
     /// Runs the terminator of `block`, returning the block control reaches next.
     fn terminator(&mut self, block: BlockId, terminator: &Terminator) -> Result<BlockId, Outcome> {
+        if self.gas.is_some() && !matches!(terminator.kind, TerminatorKind::Op(_)) {
+            return Err(unsupported("gas replay requires explicit opcode transfers"));
+        }
         self.burn(1)?;
         // Lowering pushes a branch's target, or a table's words, above the stack before it jumps.
         let growth = terminator.kind.lowering_stack_growth(self.machine.module, block);
@@ -638,6 +849,36 @@ impl<'m> Run<'_, 'm> {
             return Err(Outcome::Halt(Halt::StackUnderflow));
         }
         let start = self.stack.len() - inputs;
+        let end = self.stack.len();
+        // Reject layout-dependent operands before dynamic gas pricing can read them. EXP's
+        // exponent, KECCAK/copy lengths and memory offsets otherwise price a synthetic address
+        // before the layout guard sees it.
+        if self.block_addresses.contains_any(start..end) {
+            let both_labels = inputs == 2
+                && self.block_addresses.contains(start)
+                && self.block_addresses.contains(start + 1);
+            let allowed = match opcode {
+                op::JUMP => self.block_addresses.contains(start),
+                op::JUMPI => {
+                    self.block_addresses.contains(start + 1)
+                        && !self.block_addresses.contains(start)
+                }
+                op::EQ | op::LT | op::GT | op::SLT | op::SGT => both_labels,
+                _ => false,
+            };
+            if !allowed {
+                return Err(unsupported("observes a code label, which only assembly places"));
+            }
+        }
+        if self.data_addresses.contains_any(start..end) {
+            let allowed = opcode == op::CODECOPY
+                && self.data_addresses.contains(start + 1)
+                && !self.data_addresses.contains(start)
+                && !self.data_addresses.contains(start + 2);
+            if !allowed {
+                return Err(unsupported("observes a data address, which only assembly places"));
+            }
+        }
         if self.code_sizes.contains_any(start..self.stack.len()) {
             // NOTE: Agreement between two layouts cannot prove a size comparison or arithmetic
             // independent of assembly. Only using an unmodified size as CODECOPY's source is
@@ -650,6 +891,71 @@ impl<'m> Run<'_, 'm> {
                 return Err(unsupported("observes the code size, which only assembly decides"));
             }
             self.code_sizes.remove(start + 1);
+        }
+        if self.gas.is_some() {
+            if !matches!(
+                definition.gas,
+                GasTier::Zero
+                    | GasTier::Base
+                    | GasTier::VeryLow
+                    | GasTier::Low
+                    | GasTier::Mid
+                    | GasTier::High
+                    | GasTier::Jumpdest
+                    | GasTier::Exp
+                    | GasTier::Keccak
+                    | GasTier::Copy
+            ) {
+                return Err(unsupported("dynamic gas schedule outside replay fragment"));
+            }
+            let offset = self.stack.last().copied().unwrap_or_default();
+            let len = match opcode {
+                op::MLOAD | op::MSTORE => U256::from(32),
+                op::MSTORE8 => U256::ONE,
+                op::RETURN | op::REVERT | op::KECCAK256 => {
+                    self.stack.get(self.stack.len().saturating_sub(2)).copied().unwrap_or_default()
+                }
+                op::MCOPY | op::CODECOPY | op::CALLDATACOPY | op::RETURNDATACOPY => {
+                    self.stack.get(self.stack.len().saturating_sub(3)).copied().unwrap_or_default()
+                }
+                _ => U256::ZERO,
+            };
+            let before = self.memory.0.len() as u64 / 32;
+            let mut end = if len.is_zero() {
+                U256::ZERO
+            } else {
+                offset.checked_add(len).ok_or(Outcome::Limit(Limit::Memory))?
+            };
+            if opcode == op::MCOPY && !len.is_zero() {
+                let source =
+                    self.stack.get(self.stack.len().saturating_sub(2)).copied().unwrap_or_default();
+                end = end.max(source.checked_add(len).ok_or(Outcome::Limit(Limit::Memory))?);
+            }
+            if end > U256::from(MEMORY_LIMIT) {
+                return Err(Outcome::Limit(Limit::Memory));
+            }
+            let after = before.max(end.to::<u64>().div_ceil(32));
+            let charge = u128::from(definition.gas.gas(self.machine.evm_version))
+                + memory_cost(after)
+                - memory_cost(before)
+                + if definition.gas == GasTier::Exp {
+                    let exponent = self
+                        .stack
+                        .get(self.stack.len().saturating_sub(2))
+                        .copied()
+                        .unwrap_or_default();
+                    u128::from(definition.gas.dynamic_gas(self.machine.evm_version))
+                        * exponent.bit_len().div_ceil(8) as u128
+                } else if matches!(definition.gas, GasTier::Keccak | GasTier::Copy) {
+                    u128::from(definition.gas.dynamic_gas(self.machine.evm_version))
+                        * len.to::<u64>().div_ceil(32) as u128
+                } else {
+                    0
+                };
+            self.charge(U256::from(charge))?;
+        }
+        for slot in start..end {
+            self.clear_taint(slot);
         }
         // Operands in pop order: the top of the stack first.
         let operands =
@@ -677,6 +983,21 @@ impl<'m> Run<'_, 'm> {
 
     /// Runs an opcode that is not pure on its operands, in pop order.
     fn effect(&mut self, opcode: u8, operands: &[U256]) -> Result<Effect, Outcome> {
+        if self.window.is_some()
+            && matches!(
+                opcode,
+                op::CALLDATALOAD
+                    | op::CALLDATACOPY
+                    | op::RETURNDATACOPY
+                    | op::SLOAD
+                    | op::SSTORE
+                    | op::TLOAD
+                    | op::TSTORE
+                    | op::LOG0..=op::LOG4
+            )
+        {
+            return Err(unsupported("window lacks calldata bytes or world state"));
+        }
         Ok(match (opcode, operands) {
             (op::KECCAK256, &[offset, len]) => {
                 let range = self.memory_range(offset, len)?;
@@ -687,7 +1008,9 @@ impl<'m> Run<'_, 'm> {
                 copy_padded(self.calldata, offset, &mut word);
                 Effect::Push(U256::from_be_bytes(word))
             }
-            (op::CALLDATASIZE, &[]) => Effect::Push(U256::from(self.calldata.len())),
+            (op::CALLDATASIZE, &[]) => {
+                Effect::Push(self.window.map_or(U256::from(self.calldata.len()), |ctx| ctx.0))
+            }
             (op::CALLDATACOPY, &[dest, offset, len]) => {
                 let range = self.memory_range(dest, len)?;
                 copy_padded(self.calldata, offset, &mut self.memory.0[range]);
@@ -699,7 +1022,10 @@ impl<'m> Run<'_, 'm> {
                 self.image.copy(offset, &mut self.memory.0[range])?;
                 Effect::Next
             }
-            (op::RETURNDATASIZE, &[]) => Effect::Push(U256::ZERO),
+            (op::RETURNDATASIZE, &[]) => Effect::Push(self.window.map_or(U256::ZERO, |ctx| ctx.1)),
+            (op::GAS, &[]) if self.window.is_some() && self.gas.is_some() => {
+                Effect::Push(self.gas.unwrap())
+            }
             (op::RETURNDATACOPY, &[_, offset, len]) => {
                 // The run makes no calls, so its return data is empty and any copy from it reads
                 // out of bounds, even an empty one at a nonzero offset.
@@ -783,6 +1109,18 @@ impl<'m> Run<'_, 'm> {
         Ok(range)
     }
 
+    fn charge(&mut self, amount: U256) -> Result<(), Outcome> {
+        let Some(gas) = &mut self.gas else {
+            return Ok(());
+        };
+        if *gas < amount {
+            *gas = U256::ZERO;
+            return Err(Outcome::Halt(Halt::OutOfGas));
+        }
+        *gas -= amount;
+        Ok(())
+    }
+
     /// Returns the block a jump to `target` reaches.
     fn jump_target(&self, target: U256) -> Result<BlockId, Outcome> {
         self.image
@@ -791,11 +1129,18 @@ impl<'m> Run<'_, 'm> {
             .ok_or_else(|| unsupported("jumps to an address that no pushed block has"))
     }
 
-    /// Pops the top of the stack, which must not hold the code size.
+    /// Pops the top of the stack, which must not hold a layout-dependent word.
     fn pop(&mut self) -> Result<U256, Outcome> {
         let value = self.stack.pop().ok_or(Outcome::Halt(Halt::StackUnderflow))?;
-        if self.code_sizes.remove(self.stack.len()) {
+        let slot = self.stack.len();
+        if self.code_sizes.remove(slot) {
             return Err(unsupported("observes the code size, which only assembly decides"));
+        }
+        if self.block_addresses.remove(slot) {
+            return Err(unsupported("observes a code label, which only assembly places"));
+        }
+        if self.data_addresses.remove(slot) {
+            return Err(unsupported("observes a data address, which only assembly places"));
         }
         Ok(value)
     }
@@ -805,9 +1150,16 @@ impl<'m> Run<'_, 'm> {
         if self.stack.len() == MAX_STACK_DEPTH {
             return Err(Outcome::Halt(Halt::StackOverflow));
         }
-        self.code_sizes.remove(self.stack.len());
+        self.clear_taint(self.stack.len());
         self.stack.push(value);
         Ok(())
+    }
+
+    /// Clears the layout-dependent state of a stack slot.
+    fn clear_taint(&mut self, slot: usize) {
+        self.code_sizes.remove(slot);
+        self.block_addresses.remove(slot);
+        self.data_addresses.remove(slot);
     }
 
     /// Spends `units` of fuel.
@@ -816,17 +1168,24 @@ impl<'m> Run<'_, 'm> {
         Ok(())
     }
 
-    /// Exchanges two stack slots, retaining whether they hold the code size.
+    /// Exchanges two stack slots, retaining their layout-dependent state.
     fn swap(&mut self, first: usize, second: usize) {
         self.stack.swap(first, second);
-        let first_size = self.code_sizes.remove(first);
-        let second_size = self.code_sizes.remove(second);
-        if first_size {
-            self.code_sizes.insert(second);
-        }
-        if second_size {
-            self.code_sizes.insert(first);
-        }
+        swap_taint(&mut self.code_sizes, first, second);
+        swap_taint(&mut self.block_addresses, first, second);
+        swap_taint(&mut self.data_addresses, first, second);
+    }
+}
+
+/// Exchanges two bits of a stack-slot set.
+fn swap_taint(set: &mut DenseBitSet<usize>, first: usize, second: usize) {
+    let first_set = set.remove(first);
+    let second_set = set.remove(second);
+    if first_set {
+        set.insert(second);
+    }
+    if second_set {
+        set.insert(first);
     }
 }
 
