@@ -9,15 +9,19 @@ from pathlib import Path
 
 from .common import Inconclusive, Program, ReplayTimeout, Unsupported
 
+REQUEST_LIMIT = 8 * 1024 * 1024
 
-def replay(
-    a: Program, b: Program, values: list[int], *, executable: str, timeout: int
-) -> dict:
-    binary = shutil.which(executable)
-    if binary is None:
+
+def encode_request(request: dict) -> bytes:
+    encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(encoded) > REQUEST_LIMIT:
         raise Unsupported(
-            "build the Rust replay helper with `cargo build -p solar-tv-replay`"
+            "canonical IR and replay inputs exceed the 8 MiB replay limit"
         )
+    return encoded
+
+
+def replay_request(a: Program, b: Program, values: list[int]) -> bytes:
     request = {
         "version": 1,
         "kind": a.interface[1]
@@ -39,11 +43,63 @@ def replay(
         from .world import replay_input
 
         request["world"] = replay_input(a.world)
+    if a.gas is not None or b.gas is not None:
+        request["resolve_label_offsets"] = [side.gas is not None for side in (a, b)]
+    if a.selector is None and any(
+        len(request[side].encode()) > 128 * 1024 for side in ("before", "after")
+    ):
+        raise Unsupported("canonical unscoped IR exceeds the 128 KiB replay limit")
+    return encode_request(request)
+
+
+def validate_replay_size(a: Program, b: Program) -> None:
+    widths = a.input_widths or (256,) * len(a.inputs)
+    replay_request(a, b, [2**width - 1 for width in widths])
+
+
+def label_offset(
+    text: str, version: str, executable: str, timeout: int, label: str
+) -> tuple[int, int | None]:
+    binary = shutil.which(executable)
+    if binary is None:
+        raise Unsupported("Rust replay helper cannot resolve assembled label offsets")
+    result = subprocess.run(
+        [binary, "--evm-layout"],
+        input=encode_request({"version": 1, "text": text, "evm_version": version}),
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    reason = f"unknown assembled label offset for {label}"
+    try:
+        data = json.loads(result.stdout)
+        offset, width = data["offsets"][label[2:]]
+        if (
+            not result.returncode
+            and data["status"] == "ok"
+            and data["version"] == 1
+            and type(offset) is int
+            and offset >= 0
+            and (width is None or (type(width) is int and width >= 0))
+        ):
+            return offset, width
+    except (ValueError, TypeError, KeyError) as error:
+        raise Unsupported(reason) from error
+    raise Unsupported(reason)
+
+
+def replay(
+    a: Program, b: Program, values: list[int], *, executable: str, timeout: int
+) -> dict:
+    binary = shutil.which(executable)
+    if binary is None:
+        raise Unsupported(
+            "build the Rust replay helper with `cargo build -p solar-tv-replay`"
+        )
     try:
         result = subprocess.run(
             [binary],
-            input=json.dumps(request),
-            text=True,
+            input=replay_request(a, b, values),
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -53,7 +109,9 @@ def replay(
             error.cmd, error.timeout, error.output, error.stderr
         ) from error
     if result.returncode:
-        raise Inconclusive("Rust replay failed\n" + result.stderr)
+        raise Inconclusive(
+            "Rust replay failed\n" + result.stderr.decode(errors="replace")
+        )
     try:
         data = json.loads(result.stdout)
     except ValueError as error:

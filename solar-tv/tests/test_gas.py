@@ -1,5 +1,6 @@
 """Gas-aware proofs and replayed out-of-gas / GAS-observer counterexamples."""
 
+import json
 import os
 import shlex
 import subprocess
@@ -94,6 +95,105 @@ class GasTests(unittest.TestCase):
             "push 0\ndup 1\nadd\npop\nstop", "push 0\ndup 1\nmul\npop\nstop"
         )
         self.assertIn("gas = 10\n", result.stdout)
+
+    def test_scoped_label_relocation_prices_each_assembled_transfer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            before = directory / "before.evmir"
+            after = directory / "after.evmir"
+            unresolved = directory / "unresolved.evmir"
+            report = directory / "result.json"
+            text = (
+                "@module Transfer\nbb0:\n  jump bb1\n"
+                "bb1:\n  jump bb2\nbb2:\n  push 1\n  push bb1\n  jumpi\n  stop\n"
+            )
+            before.write_text(text)
+            after.write_text(text.replace("bb0:\n", "bb0:\n  push 0\n  pop\n"))
+            for path, push in ((before, "PUSH0"), (after, "PUSH1 0x02")):
+                disasm = subprocess.check_output(
+                    [
+                        SOLAR,
+                        path,
+                        "--evm-version=cancun",
+                        "-Zevm-ir-pipeline=none",
+                        "-Zdump=disasm-runtime",
+                    ],
+                    text=True,
+                    timeout=120,
+                )
+                self.assertRegex(disasm, rf"(?m)^{push}[^\n]*\nJUMPI$")
+            unresolved.write_text(
+                text.replace(
+                    "bb0:\n",
+                    '@data\n  child_0: creation_code "child.sol:Child"\n\nbb0:\n',
+                )
+            )
+            command = [
+                CLI,
+                "evmir",
+                before,
+                after,
+                "--solar",
+                SOLAR,
+                "--window",
+                "bb2",
+                "--stack-height",
+                "0",
+                "--gas",
+                "exact",
+                "--report",
+                report,
+            ]
+
+            def run():
+                return subprocess.run(
+                    command, text=True, capture_output=True, check=False, timeout=120
+                )
+
+            result = run()
+            self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+            self.assertIn("gas = 15\n", result.stdout)
+            self.assertIn("before = bb1, stack=[]", result.stdout)
+            self.assertIn("after  = out-of-gas, gas=0", result.stdout)
+            self.assertIn("Lean kernel: confirmed", result.stdout)
+            self.assertIn("Rust interpreter: matched", result.stdout)
+            record = json.loads(report.read_text())
+            self.assertEqual(
+                [side["assembled_label_offset"] for side in record["inputs"]], [0, 2]
+            )
+            self.assertEqual(
+                [side["assembled_label_width"] for side in record["inputs"]], [0, 1]
+            )
+
+            command[3] = before
+            same = run()
+            self.assertEqual(same.returncode, 0, same.stderr)
+            command[3] = unresolved
+            missing = run()
+            self.assertEqual(missing.returncode, 2, missing.stderr)
+            self.assertIn("unknown assembled label offset for bb1", missing.stderr)
+            self.assertIsNone(json.loads(report.read_text())["evidence"])
+
+            command[3] = after
+            paris = subprocess.check_output(
+                [
+                    SOLAR,
+                    before,
+                    "--evm-version=paris",
+                    "-Zevm-ir-pipeline=none",
+                    "-Zdump=disasm-runtime",
+                ],
+                text=True,
+                timeout=120,
+            )
+            self.assertRegex(paris, r"(?m)^PUSH1 0x00[^\n]*\nJUMPI$")
+            command.extend(["--evm-version", "paris"])
+            pre_shanghai = run()
+            self.assertEqual(pre_shanghai.returncode, 0, pre_shanghai.stderr)
+            record = json.loads(report.read_text())
+            self.assertEqual(
+                [side["assembled_label_width"] for side in record["inputs"]], [1, 1]
+            )
 
     def test_exact_identity_includes_oog_revert_and_exception(self):
         for code in (

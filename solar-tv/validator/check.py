@@ -8,15 +8,19 @@ import signal
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
-from . import audit, evmir, gas, memory, mir, native, operations, regions, report, world
-from .common import Inconclusive, Program, Unsupported
+from . import audit
 
 ROOT = Path(__file__).resolve().parents[1]
-# Freeze the model identity before argument parsing and replay-command building. The importer
-# modules are loaded, so a later file replacement cannot be credited as the code that ran.
-INITIAL_MODEL = audit.semantics()
+# The package imports from a source snapshot. Bind the initial identity to those exact
+# bytes before loading the MIR and EVM IR importers, whose snapshot this fingerprints.
+INITIAL_MODEL = audit.semantics(loaded=True)
+
+from . import evmir, gas, memory, mir, native, operations, regions, report, world
+from .common import Inconclusive, Program, Unsupported
+
 PRELUDE = "import SolarTV\nopen SolarTV EvmRules\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxRecDepth 4096\nset_option exponentiation.threshold 1024\n"
 UNFOLD = (
     "before, after, MIR.eval, MIR.choose, MIR.phi, MIR.cast, MIR.compare, MIR.branch, MIR.guard, "
@@ -153,7 +157,8 @@ def load(
     if len(projection.encode()) > 128 * 1024:
         raise Unsupported("selected region exceeds 128 KiB")
     # The direct model and independent replay must use the same helper and fork.
-    catalog = native.catalog(replay_executable or native.default(solar), timeout)
+    executable = replay_executable or native.default(solar)
+    catalog = native.catalog(executable, timeout)
     definitions = {op["name"]: op for op in catalog["evmir"]}
     if kind == "mir":
         for name in re.findall(r"\bv\d+ = ([a-z_]+)\b", projection):
@@ -175,6 +180,13 @@ def load(
             entry=window or "bb0",
             following=following,
             scoped=window is not None,
+            resolve_label_offset=partial(
+                native.label_offset,
+                parsed.stdout,
+                evm_version or "cancun",
+                executable,
+                timeout,
+            ),
         )
     )
     program.canonical_ir = projection
@@ -227,6 +239,7 @@ def check(
     replay_executable: str,
     verbose: bool = False,
 ) -> audit.Result:
+    native.validate_replay_size(a, b)
     if a.world is not None or b.world is not None:
         from .world_check import check as check_world
 
@@ -426,13 +439,6 @@ def check(
             assignments.extend(memory.witnesses(a.inputs))
         if a.gas is not None:
             assignments.extend(gas.witnesses(a.inputs, a.gas_cost, b.gas_cost))
-        if "labelOffset" in a.inputs:
-            # Rust's compact window places the outgoing label at a nonzero address. The
-            # universal proof covers zero too; witnesses use the nonzero PUSH1 class so the
-            # independent replay sees the same price.
-            offset = a.inputs.index("labelOffset")
-            for assignment in assignments:
-                assignment[offset] = 1
         for vals in assignments:
             inputs = " ".join(
                 f"{value}#{width}" for value, width in zip(vals, widths, strict=True)

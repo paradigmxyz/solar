@@ -4927,6 +4927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snapbox",
+ "solar-codegen",
  "solar-config",
  "solar-data-structures",
  "solar-evmir",
@@ -4934,6 +4935,7 @@ dependencies = [
  "solar-interface",
  "solar-mir",
  "solar-mir-interpreter",
+ "solar-sema",
  "strum",
  "tempfile",
 ]

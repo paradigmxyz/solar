@@ -33,6 +33,8 @@ strum.workspace = true
 evm2.workspace = true
 alloy-consensus.workspace = true
 tempfile.workspace = true
+solar-codegen.workspace = true
+solar-sema.workspace = true
 
 [dev-dependencies]
 snapbox.workspace = true

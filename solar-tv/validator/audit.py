@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import SOURCES
 from .common import Program
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,20 +43,27 @@ class Result:
         )
 
 
-def semantics() -> dict:
+def semantics(*, loaded: bool = False) -> dict:
     digest = hashlib.sha256()
     paths = [
         *ROOT.glob("SolarTV/**/*.lean"),
         ROOT / "SolarTV.lean",
-        *ROOT.glob("validator/*.py"),
+        ROOT / "validator/__init__.py",
+        *(
+            SOURCES
+            if loaded
+            else (
+                path
+                for path in ROOT.glob("validator/*.py")
+                if path.name != "__init__.py"
+            )
+        ),
         ROOT / "lean-toolchain",
     ]
     for path in sorted(paths):
+        contents = SOURCES[path] if loaded and path in SOURCES else path.read_bytes()
         digest.update(
-            path.relative_to(ROOT).as_posix().encode()
-            + b"\0"
-            + path.read_bytes()
-            + b"\0"
+            path.relative_to(ROOT).as_posix().encode() + b"\0" + contents + b"\0"
         )
     dependency = ROOT.parent / "scripts/evm-rules/lean"
     for path in sorted(dependency.glob("EvmRules/**/*.lean")):
@@ -160,6 +168,10 @@ def record(
             if policy == "exact"
             else "resource refinement; original OOG unconstrained; gas-insensitive continuation"
         )
+        if result.pair and any(side.label_offset is not None for side in result.pair):
+            assumptions.append(
+                "terminal label offsets and PUSH classes from separate compiler assembly of each module"
+            )
     sources = []
     for i, path in enumerate((before, after)):
         sources.append(
@@ -175,13 +187,23 @@ def record(
                 ).hexdigest()
                 if result.pair
                 else None,
+                **(
+                    {"assembled_label_offset": result.pair[i].label_offset}
+                    if result.pair and result.pair[i].label_offset is not None
+                    else {}
+                ),
+                **(
+                    {"assembled_label_width": result.pair[i].label_width}
+                    if result.pair and result.pair[i].label_width is not None
+                    else {}
+                ),
             }
         )
     return {
         "version": 1,
         "status": result.status,
         "layer": layer,
-        "semantics": model or semantics(),
+        "semantics": model or semantics(loaded=True),
         "target": target,
         "gas_policy": policy
         or (
@@ -195,7 +217,12 @@ def record(
         "inputs": sources,
         "evidence": "kernel-proof"
         if result.status == "verified"
-        or (program and program.world and result.native_samples == 0)
+        or (
+            result.status == "counterexample"
+            and program
+            and program.world
+            and result.native_samples == 0
+        )
         else "kernel-and-rust-replay"
         if result.status == "counterexample"
         else None,

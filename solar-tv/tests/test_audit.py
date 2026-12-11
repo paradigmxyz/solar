@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,51 @@ class AuditTests(unittest.TestCase):
                         "Rust interpreter replay timed out", stderr.getvalue()
                     )
 
+    def test_world_nonverdicts_have_no_proof_evidence(self):
+        program = Program(
+            ("world",),
+            [],
+            "Outcome",
+            "",
+            world={
+                "fixture_sha256": "fixture",
+                "configuration": "",
+                "fuel": 1,
+                "gas": 100,
+                "origin": 0,
+                "gas_price": 0,
+            },
+        )
+        for status in ("unsupported", "inconclusive", "timeout", "error"):
+            with self.subTest(status=status):
+                data = audit.record(
+                    audit.Result(status, program=program, pair=(program, program)),
+                    layer="evmir",
+                    target="cancun",
+                    policy=None,
+                    before=self.before,
+                    after=self.before,
+                )
+                self.assertIsNone(data["evidence"])
+
+    def test_large_replay_request_is_refused_before_proof_search(self):
+        program = Program(
+            ("f",), ["arg0"], "Outcome", "", selector="f", replay_ir="a" * 120
+        )
+        with (
+            patch.object(native, "REQUEST_LIMIT", 256),
+            patch.object(checker, "build_model") as build,
+            self.assertRaisesRegex(Unsupported, "exceed the 8 MiB replay limit"),
+        ):
+            checker.check(
+                program,
+                program,
+                1,
+                replay_command="solar-tv",
+                replay_executable="helper",
+            )
+        build.assert_not_called()
+
     def test_report_write_failure_cannot_print_verified(self):
         self.path.mkdir()
         result = subprocess.run(
@@ -215,3 +261,36 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(json.loads(self.path.read_text())["status"], "inconclusive")
         self.assertIn("semantics changed during this check", stderr.getvalue())
+
+    def test_importer_loaded_from_fingerprinted_source(self):
+        folder = Path(self.tmp.name)
+        shutil.copytree(
+            ROOT / "validator",
+            folder / "validator",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        (folder / "SolarTV.lean").write_text("")
+        (folder / "lean-toolchain").write_text("test-toolchain\n")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from pathlib import Path
+from validator import audit
+
+initial = audit.semantics()
+Path("validator/mir.py").write_text("raise RuntimeError('replacement importer ran')\\n")
+from validator import mir
+assert callable(mir.translate)
+assert audit.semantics(loaded=True) == initial
+assert audit.semantics() != initial
+""",
+            ],
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

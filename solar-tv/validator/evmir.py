@@ -6,6 +6,7 @@ blocks are unchanged stop sentinels, never interpreted as arbitrary code.
 """
 
 import re
+from collections.abc import Callable
 
 from . import gas as pricing
 from . import memory as mem
@@ -22,6 +23,7 @@ def translate(
     entry: str = "bb0",
     following: str | None = None,
     scoped: bool = False,
+    resolve_label_offset: Callable[[str], tuple[int, int | None]] | None = None,
 ) -> Program:
     memory |= gas is not None
     blocks: dict[str, list[str]] = {}
@@ -55,6 +57,7 @@ def translate(
     body = list(blocks[entry])
     boundaries = set(re.findall(r"\bbb\d+\b", " ".join(body))) if scoped else set()
     terminal = body.pop()
+    transfer_label = None
     estimate = 0
     words = 0
     memory |= any(
@@ -85,6 +88,7 @@ def translate(
         # An untaken JUMPI continues to the following STOP, in both scoped and
         # standalone windows; it does not invent an edge to a label.
         terminal = f"(.branchStop {jump[1][2:]})"
+        transfer_label = jump[1]
         estimate += 13
     elif terminal == "jump":
         target = body.pop() if body else ""
@@ -92,6 +96,7 @@ def translate(
         if not jump or jump[1] == entry or jump[1] not in blocks:
             raise Unsupported("expected a valid static JUMP destination")
         terminal = f"(.jump {jump[1][2:]})"
+        transfer_label = jump[1]
         estimate += 11
     elif terminal in {"return", "revert"}:
         # The top word is offset, the second is size. These exact forms prove
@@ -216,11 +221,28 @@ def translate(
     inputs = ["calldatasize", "returndatasize", *stack]
     if memory:
         inputs.extend(mem.INPUTS)
+    label_offset = None
+    label_width = None
     if gas is not None:
         inputs.append("gas")
-        # All nonzero assembled label offsets emit a one-byte PUSH and cost the same. The
-        # two possible classes are offset zero, which Shanghai encodes as PUSH0, and nonzero.
-        inputs.append("labelOffset")
+        if transfer_label is not None:
+            if resolve_label_offset is None:
+                raise Unsupported(
+                    f"unknown assembled label offset for {transfer_label}"
+                )
+            label_offset, label_width = resolve_label_offset(transfer_label)
+            if label_width is None:
+                # The assembler omits this transfer's push and jump only for an
+                # unconditional layout fallthrough; a branch must push its target.
+                if terminal.startswith("(.branch"):
+                    raise Unsupported(
+                        f"unknown assembled label offset class for {transfer_label}"
+                    )
+                estimate -= 11
+            elif label_width == 0:
+                # The assembled class is PUSH0; the budget above paid PUSH1.
+                estimate -= 1
+    label = "none" if label_width is None else f"(some {label_width})"
     function = (
         "EVM.Gas.execute"
         if gas is not None
@@ -252,16 +274,14 @@ def translate(
         + ", ".join(stack)
         + "]"
         + (f" ({mem.INITIAL})" if memory else "")
-        + (
-            f" gas.toNat (some labelOffset.toNat) .{evm_version}"
-            if gas is not None
-            else ""
-        ),
-        (*((256,) * (2 + height)), *mem.WIDTHS, *((256, 1) if gas is not None else ()))
+        + (f" gas.toNat {label} .{evm_version}" if gas is not None else ""),
+        (*((256,) * (2 + height)), *mem.WIDTHS, *((256,) if gas is not None else ()))
         if memory
         else (),
         memory=memory,
         gas=gas,
         gas_cost=estimate + 3 * words + words * words // 512,
+        label_offset=label_offset,
+        label_width=label_width,
         evm_version=evm_version if gas is not None else None,
     )

@@ -34,6 +34,8 @@ class Program:
     scope: str | None = None
     following: str | None = None
     world: dict | None = None
+    label_offset: int | None = None
+    label_width: int | None = None
 
 
 def lines(text: str) -> list[str]:

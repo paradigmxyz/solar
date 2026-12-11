@@ -7,8 +7,10 @@
 use alloy_primitives::U256;
 use serde::Deserialize;
 use serde_json::json;
-use solar_config::EvmVersion;
+use solar_config::{CompileOpts, EvmVersion};
+use solar_evmir::ir::Module;
 use solar_evmir_interpreter::{Halt, Options as EvmOptions, replay as evm};
+use solar_interface::{ColorChoice, Session, source_map::FileName};
 use solar_mir_interpreter::replay as mir;
 use std::{
     collections::BTreeMap,
@@ -38,9 +40,35 @@ struct Request {
     region: bool,
     #[serde(default)]
     world: Option<world::Input>,
+    #[serde(default)]
+    resolve_label_offsets: [bool; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutRequest {
+    version: u32,
+    text: String,
+    evm_version: String,
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--evm-layout") {
+        let output = match read_body().and_then(|bytes| {
+            let request: LayoutRequest =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if request.version != 1 {
+                return Err("unsupported layout request version".into());
+            }
+            let fork = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
+            assembled_offsets(&request.text, fork)
+        }) {
+            Ok(offsets) => json!({"version":1,"status":"ok","offsets":offsets}),
+            Err(reason) => json!({"version":1,"status":"unsupported","reason":reason}),
+        };
+        println!("{output}");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--evm-model") {
         let output = match evm_model::export() {
             Ok(model) => json!({"version":1,"status":"ok","model":model}),
@@ -68,12 +96,17 @@ fn main() {
     println!("{output}");
 }
 
-fn read() -> Result<Request, String> {
+fn read_body() -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     io::stdin().lock().take(8_388_609).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() > 8_388_608 {
         return Err("replay request exceeds 8 MiB".into());
     }
+    Ok(bytes)
+}
+
+fn read() -> Result<Request, String> {
+    let bytes = read_body()?;
     let request: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     // A scoped request forwards the compiler's canonical full module, which can grow past the
     // raw input cap. The whole request already has an 8 MiB ceiling.
@@ -135,7 +168,7 @@ fn replay(request: &Request) -> Result<[String; 2], String> {
         return world::replay(request, input);
     }
     let version = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
-    let run = |text: &str| -> Result<String, String> {
+    let run = |text: &str, resolve_label_offsets: bool| -> Result<String, String> {
         let (memory, size) = initial_memory(request)?;
         match request.kind.as_str() {
             "mir" => {
@@ -181,6 +214,9 @@ fn replay(request: &Request) -> Result<[String; 2], String> {
                     calldata_size: word(request, "calldatasize")?,
                     returndata_size: word(request, "returndatasize")?,
                     gas: if request.gas { Some(word(request, "gas")?) } else { None },
+                    label_offsets: resolve_label_offsets
+                        .then(|| assembled_offsets(text, version))
+                        .transpose()?,
                 };
                 let options = EvmOptions { evm_version: version, ..Default::default() };
                 let execution = if request.region {
@@ -224,7 +260,29 @@ fn replay(request: &Request) -> Result<[String; 2], String> {
             _ => Err("unknown replay layer".into()),
         }
     };
-    Ok([run(&request.before)?, run(&request.after)?])
+    Ok([
+        run(&request.before, request.resolve_label_offsets[0])?,
+        run(&request.after, request.resolve_label_offsets[1])?,
+    ])
+}
+
+fn assembled_offsets(
+    text: &str,
+    evm_version: EvmVersion,
+) -> Result<BTreeMap<u32, (usize, Option<u8>)>, String> {
+    let opts = CompileOpts { evm_version, ..Default::default() };
+    let sess = Session::builder().opts(opts).with_buffer_emitter(ColorChoice::Never).build();
+    solar_sema::Compiler::new(sess).enter_sequential(|compiler| {
+        let gcx = compiler.gcx();
+        let file = gcx
+            .sess
+            .source_map()
+            .new_source_file(FileName::Custom("layout.evmir".into()), text)
+            .map_err(|e| e.to_string())?;
+        let module = Module::parse(gcx.sess, &file).map_err(|_| "cannot parse EVM IR layout")?;
+        solar_codegen::backend::evm::ir::assembled_label_offsets(gcx, module)
+            .map_err(|_| "cannot assemble EVM IR label offsets".into())
+    })
 }
 
 /// Reflects both IR schemas without maintaining a second instruction registry.

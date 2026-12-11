@@ -77,6 +77,10 @@ A missing helper, unsupported replay state or model disagreement cannot produce
 a counterexample result. Positive proofs still trust the importer; concrete replay
 does not establish a correspondence theorem for all inputs.
 
+Scoped replay accepts canonical modules that grow past the 1 MiB source limit.
+Before proof search, the validator checks that both serialized modules and
+their largest possible witness fit in the helper's 8 MiB request.
+
 | Layer | Supported fragment | Observation |
 | --- | --- | --- |
 | MIR | One integer function using i1 and integer widths through i256, word and checked arithmetic, casts, select, phis and branches in an acyclic CFG; constant-address memory and Keccak operations. | Returned bits and live memory, exact modeled revert payload, or exceptional halt. |
@@ -576,6 +580,11 @@ The real SWAP1/ADD peephole costs 17 gas before and 14 after, through its outgoi
 transfer. It verifies under `refine`, and fails `exact` with different remaining
 gas. The broken version adds a PUSH/POP: the original finishes at budget 17,
 while the candidate runs out of gas.
+
+Gas-aware windows use each full module's assembled label offset and PUSH class
+for an explicit terminal transfer. The audit records both, and Rust replay
+resolves them again before charging for the push. A missing offset or class
+makes the window unsupported.
 
 ```sh
 solar-tv/solar-tv evmir solar-tv/examples/evmir/gas/{before,after}.evmir --gas=refine

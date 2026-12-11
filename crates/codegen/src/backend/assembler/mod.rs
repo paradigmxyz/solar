@@ -364,9 +364,23 @@ impl<'gcx> Assembler<'gcx> {
     pub(in crate::backend) fn resolve_label_offsets(
         &self,
         program: &AssemblyProgram,
-    ) -> (FxHashMap<Label, usize>, FxHashMap<usize, u8>) {
+    ) -> (FxHashMap<Label, usize>, FxHashMap<Label, u8>) {
         let (label_offsets, _, push_widths) = self.resolve_offsets(program);
-        (label_offsets, push_widths)
+        let mut label_widths = FxHashMap::default();
+        for (idx, inst) in program.instructions.iter().enumerate() {
+            match inst.kind() {
+                AsmInstKind::PushLabel(label) => {
+                    if let Some(width) = push_widths.get(&idx) {
+                        label_widths.insert(label, *width);
+                    }
+                }
+                AsmInstKind::PushLabelFixed(label, width) => {
+                    label_widths.insert(label, width);
+                }
+                _ => {}
+            }
+        }
+        (label_offsets, label_widths)
     }
 
     fn resolve_offsets(

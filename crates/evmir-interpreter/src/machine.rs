@@ -79,7 +79,7 @@ use solar_evmir::{
     link::{DataBytes, DataId},
     op::{self, MAX_STACK_DEPTH, StackOp, WORD_BYTES, eval_opcode},
 };
-use std::{borrow::Cow, fmt, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, fmt, ops::Range};
 
 /// Bytes of memory a run may use: growing memory to 16 MiB costs about 538 million gas, more than
 /// any block holds.
@@ -312,6 +312,7 @@ impl<'m> Machine<'m> {
             fuel,
             window: None,
             gas: None,
+            label_offsets: None,
         };
         let outcome = run.execute();
         let effects = match outcome {
@@ -389,6 +390,7 @@ impl<'m> Machine<'m> {
             fuel,
             window: Some((input.calldata_size, input.returndata_size)),
             gas: input.gas,
+            label_offsets: input.label_offsets.as_ref(),
         };
         let execute = |run: &mut Run<'_, 'm>| -> Result<Option<usize>, Outcome> {
             if region {
@@ -632,6 +634,9 @@ struct Run<'r, 'm> {
     window: Option<(U256, U256)>,
     /// Gas charging is opt-in for windows, never confused with work fuel.
     gas: Option<U256>,
+    // Only gas pricing uses these offsets and classes. Synthetic addresses still exercise
+    // layout taint checks.
+    label_offsets: Option<&'r BTreeMap<u32, (usize, Option<u8>)>>,
 }
 
 impl<'m> Run<'_, 'm> {
@@ -685,7 +690,30 @@ impl<'m> Run<'_, 'm> {
         if inst.is_encoded_push() {
             let (value, layout) = self.pushed(inst)?;
             if self.gas.is_some() {
-                let opcode = if value.is_zero() && self.machine.evm_version.has_push0() {
+                let zero = match (self.label_offsets, inst.pushed_block()) {
+                    (Some(offsets), Some(block)) => {
+                        let label = self.machine.module.blocks[block].label;
+                        match offsets.get(&label).map(|entry| entry.1) {
+                            Some(Some(0)) => true,
+                            Some(Some(_)) => false,
+                            Some(None) => {
+                                return Err(unsupported(
+                                    "unknown assembled label offset class",
+                                ));
+                            }
+                            None => {
+                                return Err(unsupported("unknown assembled label offset"));
+                            }
+                        }
+                    }
+                    _ => value.is_zero(),
+                };
+                let opcode = if zero {
+                    if !self.machine.evm_version.has_push0() {
+                        return Err(unsupported(
+                            "assembler chose PUSH0 without fork support",
+                        ));
+                    }
                     op::PUSH0
                 } else {
                     op::PUSH1

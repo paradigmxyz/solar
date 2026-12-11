@@ -11,6 +11,7 @@ use crate::{
 use alloy_primitives::U256;
 use solar_evmir::ir::Module;
 use solar_interface::{ColorChoice, Session, source_map::FileName};
+use std::collections::BTreeMap;
 
 /// Incoming state at the first instruction, after any entry JUMPDEST.
 #[derive(Default)]
@@ -27,6 +28,9 @@ pub struct Input {
     pub returndata_size: U256,
     /// Optional gas limit, separate from interpreter work fuel.
     pub gas: Option<U256>,
+    /// Resolved block offsets and assembled PUSH width classes for charging label pushes,
+    /// keyed by textual label. A `None` class is an omitted push (a layout fallthrough).
+    pub label_offsets: Option<BTreeMap<u32, (usize, Option<u8>)>>,
 }
 
 /// Boundary reached by a window.

@@ -270,14 +270,17 @@ bb99:
 
     def test_large_unrelated_body_does_not_obscure_a_witness(self):
         text = "@module Context\nfn @other(arg0: i256) {\nbb0:\n"
-        text += "  sstore 0, arg0\n" * 10000 + "  ret\n}\n"
+        text += "sstore 0,arg0\n" * 62000 + "  ret\n}\n"
         text += (
             "fn @small(arg0: i256) -> i256 {\nbb0:\n  v0 = add arg0, 1\n  ret v0\n}\n"
         )
         before, after = self.directory / "before.mir", self.directory / "after.mir"
         before.write_text(text)
         after.write_text(text.replace("ret v0", "ret arg0"))
-        self.assertGreater(before.stat().st_size, 128 * 1024)
+        self.assertLess(before.stat().st_size, 1024 * 1024)
+        canonical = self.run_command([SOLAR, before, "-Zmir-pipeline=none"])
+        self.assertEqual(canonical.returncode, 0, canonical.stderr)
+        self.assertGreater(len(canonical.stdout.encode()), 1024 * 1024)
         result = self.run_command([CLI, "mir", before, after, "--function", "small"])
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Rust interpreter: matched", result.stdout)
