@@ -1641,9 +1641,7 @@ impl<'a> Run<'_, 'a, '_> {
             1
         };
         let (offset, size) = (args[start], args[start + 1]);
-        if creation
-            && self.semantic.is_some_and(|version| initcode_limit_exceeded(version, size))
-        {
+        if creation && self.semantic.is_some_and(|version| initcode_limit_exceeded(version, size)) {
             return ControlFlow::Break(Outcome::OutOfGas);
         }
         let memory_before = self.memory.size_bytes();
