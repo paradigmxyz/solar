@@ -119,14 +119,22 @@ pub fn assembled_label_offsets(
     );
     gcx.dcx().has_errors()?;
     let (offsets, widths) = assembler.resolve_label_offsets(&prepared.program);
-    Ok(original
+    let mut conflict = false;
+    let labels = original
         .into_iter()
         .zip(&assembler.block_labels)
         .filter_map(|(original, label)| {
             let label = (*label)?;
-            Some((original, (*offsets.get(&label)?, widths.get(&label).copied())))
+            let width = widths.get(&label).copied();
+            conflict |= matches!(width, Some(None));
+            Some((original, (*offsets.get(&label)?, width.flatten())))
         })
-        .collect())
+        .collect();
+    if conflict {
+        gcx.dcx().err("conflicting assembled label PUSH width classes").emit();
+    }
+    gcx.dcx().has_errors()?;
+    Ok(labels)
 }
 
 /// Creation and runtime bytecode assembled from one EVM IR program.

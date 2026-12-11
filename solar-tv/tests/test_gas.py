@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from test_cli import CLI, ROOT, SOLAR, check
+from validator import native
 
 
 class GasTests(unittest.TestCase):
@@ -194,6 +195,26 @@ class GasTests(unittest.TestCase):
             self.assertEqual(
                 [side["assembled_label_width"] for side in record["inputs"]], [1, 1]
             )
+
+    def test_conflicting_label_width_classes_are_refused(self):
+        text = (
+            ROOT.parent
+            / "tests/ui/codegen/evm-ir/block-layout/indexed_jump_estimate.evmir"
+        ).read_text()
+        text = "\n".join(line for line in text.splitlines() if not line.startswith("//"))
+        text += "\n\nbb4:\n  push 1\n  push bb1\n  jumpi\n  stop\n"
+        result = subprocess.run(
+            [native.default(SOLAR), "--evm-layout"],
+            input=json.dumps({"version": 1, "text": text, "evm_version": "cancun"}),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        value = json.loads(result.stdout)
+        self.assertEqual(value["status"], "unsupported")
+        self.assertIn("cannot assemble EVM IR label offsets", value["reason"])
 
     def test_exact_identity_includes_oog_revert_and_exception(self):
         for code in (

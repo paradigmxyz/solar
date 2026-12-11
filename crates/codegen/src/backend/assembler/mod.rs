@@ -21,6 +21,7 @@ use solar_data_structures::{bit_set::GrowableBitSet, map::FxHashMap};
 use solar_evmir::debug::DebugLocKind;
 use solar_interface::{Symbol, config::OptimizationMode, sym};
 use solar_sema::Gcx;
+use std::collections::hash_map::Entry;
 
 pub(crate) mod assembly;
 
@@ -364,20 +365,30 @@ impl<'gcx> Assembler<'gcx> {
     pub(in crate::backend) fn resolve_label_offsets(
         &self,
         program: &AssemblyProgram,
-    ) -> (FxHashMap<Label, usize>, FxHashMap<Label, u8>) {
+    ) -> (FxHashMap<Label, usize>, FxHashMap<Label, Option<u8>>) {
         let (label_offsets, _, push_widths) = self.resolve_offsets(program);
-        let mut label_widths = FxHashMap::default();
+        // A relaxed transfer push and a fixed outlined stub can target the same label with
+        // different widths. Keep one class only when every push agrees; otherwise record the
+        // label as ambiguous so callers can refuse it.
+        let mut label_widths: FxHashMap<Label, Option<u8>> = FxHashMap::default();
         for (idx, inst) in program.instructions.iter().enumerate() {
-            match inst.kind() {
+            let (label, width) = match inst.kind() {
                 AsmInstKind::PushLabel(label) => {
-                    if let Some(width) = push_widths.get(&idx) {
-                        label_widths.insert(label, *width);
+                    let Some(&width) = push_widths.get(&idx) else { continue };
+                    (label, width)
+                }
+                AsmInstKind::PushLabelFixed(label, width) => (label, width),
+                _ => continue,
+            };
+            match label_widths.entry(label) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Some(width));
+                }
+                Entry::Occupied(mut entry) => {
+                    if entry.get().is_some_and(|previous| previous != width) {
+                        entry.insert(None);
                     }
                 }
-                AsmInstKind::PushLabelFixed(label, width) => {
-                    label_widths.insert(label, width);
-                }
-                _ => {}
             }
         }
         (label_offsets, label_widths)
