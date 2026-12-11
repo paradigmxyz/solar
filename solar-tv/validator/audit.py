@@ -223,6 +223,17 @@ def record(
                 (program.world and program.world.get("direct_mir"))
                 or program.symbolic_mir is not None
             )
+            else "unpriced-shared-interactions"
+            if program
+            and (
+                program.scope == "interaction-flow"
+                or program.scope == "layout-flow"
+                and program.import_evidence.get("interactions")
+            )
+            else "unpriced-structural"
+            if program
+            and program.scope
+            in {"source-identity", "cfg-flow", "continuation-flow", "layout-flow"}
             else "fixture-effects"
             if program and program.world
             else "sufficient"

@@ -1,7 +1,6 @@
 """Check CFG coalescing through live state and reject an unsafe jump contraction."""
 
 import json
-import os
 import subprocess
 import tempfile
 import unittest
@@ -69,6 +68,16 @@ bb1:
             report["region"]["proof"], "kernel-checked-jump-chain-projection"
         )
         self.assertEqual(report["gas_policy"], "unpriced-structural")
+        replay, replay_report = self.check(["--region=bb0", "--gas", "sufficient"])
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertEqual(replay_report["region"], report["region"])
+        self.assertEqual(replay_report["gas_policy"], report["gas_policy"])
+        self.assertEqual(replay_report["evidence"], "kernel-proof")
+
+        priced, priced_report = self.check(["--region=bb0", "--gas", "exact"])
+        self.assertEqual(priced.returncode, 2, priced.stdout + priced.stderr)
+        self.assertEqual(priced_report["status"], "unsupported")
+        self.assertIn("--region does not implement --gas", priced.stderr)
         self.assertLess(
             report["import_correspondence"][1]["source_points"],
             report["import_correspondence"][0]["source_points"],
@@ -179,6 +188,28 @@ bb5:
             [("success", 7), ("success", 8)],
         )
 
+    def test_region_proves_inherited_return_slot_from_entry(self):
+        self.before.write_text("""@module ReturnSlot
+bb0 [stack=0]:
+  push bb2
+  jump bb1
+bb1:
+  jump
+bb2:
+  stop
+bb3:
+  invalid
+""")
+        self.after.write_text(self.before.read_text().replace("invalid", "stop"))
+        result, report = self.check(
+            ["--region=bb1", "--entry-stack", "--gas", "sufficient", "--verbose"]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(report["region"]["proof"], "kernel-checked-entry-bound-layout")
+        for side in report["import_correspondence"]:
+            self.assertEqual(side["caller_return_slots"], [0])
+            self.assertEqual(side["inherited_returns"], 1)
+
     def test_canceled_return_swaps_require_two_words(self):
         self.before.write_text("""@module ShortReturn
 bb0 [stack=0]:
@@ -228,24 +259,25 @@ bb5:
         baseline = subprocess.run(
             command, text=True, capture_output=True, timeout=30, check=False
         )
-        audits = self.root / "audits"
-        verified = subprocess.run(
-            [*command, f"-Zsolar-tv={audits}"],
-            env={**os.environ, "SOLAR": SOLAR, "SOLAR_TV": CLI},
+        captures = self.root / "captured"
+        captured = subprocess.run(
+            [*command, f"-Zsolar-tv={captures}", "-Zsolar-tv-capture"],
             text=True,
             capture_output=True,
             timeout=60,
             check=False,
         )
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
-        self.assertEqual(verified.returncode, 0, verified.stderr)
-        self.assertEqual(verified.stdout, baseline.stdout)
-        (artifact,) = json.loads(verified.stdout.splitlines()[-1])["contracts"].values()
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        self.assertEqual(captured.stdout, baseline.stdout)
+        (artifact,) = json.loads(captured.stdout.splitlines()[-1])["contracts"].values()
         self.assertIn("abi", artifact)
         self.assertTrue(artifact["bin"])
         self.assertTrue(artifact["bin-runtime"])
-        (report,) = list((audits / "audits").glob("*.json"))
-        entry = json.loads(report.read_text())
+        (capture,) = (captures / "captures").glob("*/before.evmir")
+        self.before, self.after = capture, capture.with_name("after.evmir")
+        result, entry = self.check(["--entry-trace"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(entry["status"], "verified")
         self.assertEqual(entry["region"]["proof"], "kernel-checked-entry-layout")
         self.assertEqual(entry["region"]["kind"], "entry")

@@ -22,10 +22,12 @@ import SolarTV.EVMIR.Precompiles.SHA256
 import SolarTV.EVMIR.Precompiles.Safety
 import SolarTV.EVMIR.ContinuationFlow
 import SolarTV.EVMIR.ControlFlow
+import SolarTV.EVMIR.InteractionTrace
 import SolarTV.EVMIR.ProofTable
 import SolarTV.EVMIR.Precompiles.Signatures
 import SolarTV.EVMIR.StackGraph
 import SolarTV.EVMIR.SourceGraph
+import SolarTV.EVMIR.StackReachability
 import SolarTV.EVMIR.StackSafety
 import SolarTV.EVMIR.State.Create
 import SolarTV.EVMIR.State.Decode
@@ -41,8 +43,10 @@ import SolarTV.EVMIR.State.StorageAccess
 import SolarTV.EVMIR.State.Types
 import SolarTV.EVMIR.Transforms.IndexedJump
 import SolarTV.EVMIR.Transforms.EqIszeroJumpi
+import SolarTV.EVMIR.Transforms.BranchLayout
 import SolarTV.EVMIR.Transforms.GasSwapAdd
 import SolarTV.EVMIR.Transforms.StackPeephole
+import SolarTV.EVMIR.Transforms.SwapPairs
 import SolarTV.Keccak
 import SolarTV.KeccakSafety
 import SolarTV.MIR.Effects

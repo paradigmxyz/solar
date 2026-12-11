@@ -536,7 +536,12 @@ def evaluate_case(
             flags = (
                 ()
                 if region["stack_height"] is None
-                else ("--region", region["name"], "--stack-height", str(region["stack_height"]))
+                else (
+                    "--region",
+                    region["name"],
+                    "--stack-height",
+                    str(region["stack_height"]),
+                )
             )
             record = check_entry(
                 solar,
@@ -660,7 +665,7 @@ def main():
     parser.add_argument(
         "--funded-calls",
         action="store_true",
-        help="record the default status of unsupported EVM blocks",
+        help="retain the default-status fields for compatibility with older reports",
     )
     parser.add_argument(
         "--pass",

@@ -718,7 +718,7 @@ def main() -> int:
         if args.entry_trace:
             if (
                 args.ir != "evmir"
-                or args.gas not in {None, "sufficient"}
+                or gas_mode is not None
                 or args.world is not None
                 or args.stack_height is not None
                 or args.interaction_trace
@@ -735,7 +735,7 @@ def main() -> int:
         elif args.interaction_trace and not args.entry_stack and args.ir == "mir":
             if (
                 not args.function
-                or args.gas not in {None, "sufficient"}
+                or gas_mode is not None
                 or args.world is not None
                 or args.stack_height is not None
                 or args.valid_heap
@@ -758,7 +758,7 @@ def main() -> int:
             if (
                 args.ir != "evmir"
                 or not args.region
-                or args.gas not in {None, "sufficient"}
+                or gas_mode is not None
                 or args.world is not None
                 or args.stack_height is not None
             ):
@@ -781,7 +781,7 @@ def main() -> int:
             if (
                 args.ir != "evmir"
                 or not args.region
-                or args.gas not in {None, "sufficient"}
+                or gas_mode is not None
                 or args.world is not None
                 or args.stack_height is not None
             ):
@@ -801,7 +801,11 @@ def main() -> int:
         elif args.region:
             if args.ir != "evmir":
                 raise Unsupported("--region requires EVM IR")
-            if args.gas not in {None, "sufficient"} or args.world is not None or args.stack_height is not None:
+            if (
+                gas_mode is not None
+                or args.world is not None
+                or args.stack_height is not None
+            ):
                 raise Unsupported(
                     "--region does not implement --gas, --world, or --stack-height"
                 )
@@ -843,7 +847,7 @@ def main() -> int:
                     args.ir != "mir"
                     or not args.function
                     or args.world is not None
-                    or args.gas not in {None, "sufficient"}
+                    or gas_mode is not None
                     or str(error)
                     not in {
                         "cyclic MIR control flow",
