@@ -697,9 +697,7 @@ impl<'m> Run<'_, 'm> {
                             Some(Some(0)) => true,
                             Some(Some(_)) => false,
                             Some(None) => {
-                                return Err(unsupported(
-                                    "unknown assembled label offset class",
-                                ));
+                                return Err(unsupported("unknown assembled label offset class"));
                             }
                             None => {
                                 return Err(unsupported("unknown assembled label offset"));
@@ -710,9 +708,7 @@ impl<'m> Run<'_, 'm> {
                 };
                 let opcode = if zero {
                     if !self.machine.evm_version.has_push0() {
-                        return Err(unsupported(
-                            "assembler chose PUSH0 without fork support",
-                        ));
+                        return Err(unsupported("assembler chose PUSH0 without fork support"));
                     }
                     op::PUSH0
                 } else {

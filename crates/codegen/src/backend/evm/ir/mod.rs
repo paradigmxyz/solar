@@ -124,10 +124,7 @@ pub fn assembled_label_offsets(
         .zip(&assembler.block_labels)
         .filter_map(|(original, label)| {
             let label = (*label)?;
-            Some((
-                original,
-                (*offsets.get(&label)?, widths.get(&label).copied()),
-            ))
+            Some((original, (*offsets.get(&label)?, widths.get(&label).copied())))
         })
         .collect())
 }

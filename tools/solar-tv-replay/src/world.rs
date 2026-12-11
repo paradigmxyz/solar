@@ -209,7 +209,7 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
         let spec = spec(&request.evm_version)?;
         let mut registry = TxRegistry::<BaseEvmTypes, TxResult>::new();
         let data = Bytes::copy_from_slice(&input.calldata);
-        let env = environment.clone();
+        let env = environment;
         registry.register(
             0,
             TxEnvelope::as_legacy,
