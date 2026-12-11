@@ -79,7 +79,7 @@ use solar_evmir::{
     link::{DataBytes, DataId},
     op::{self, MAX_STACK_DEPTH, StackOp, WORD_BYTES, eval_opcode},
 };
-use std::{borrow::Cow, fmt, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, fmt, ops::Range};
 
 /// Bytes of memory a run may use: growing memory to 16 MiB costs about 538 million gas, more than
 /// any block holds.
@@ -312,6 +312,7 @@ impl<'m> Machine<'m> {
             fuel,
             window: None,
             gas: None,
+            label_offsets: None,
         };
         let outcome = run.execute();
         let effects = match outcome {
@@ -389,6 +390,7 @@ impl<'m> Machine<'m> {
             fuel,
             window: Some((input.calldata_size, input.returndata_size)),
             gas: input.gas,
+            label_offsets: input.label_offsets.as_ref(),
         };
         let execute = |run: &mut Run<'_, 'm>| -> Result<Option<usize>, Outcome> {
             if region {
@@ -404,24 +406,14 @@ impl<'m> Machine<'m> {
             }
             for inst in &body.instructions {
                 let target = run.instruction(inst)?;
-                if target.is_some() || (inst.opcode == op::JUMPI && selected.is_none()) {
-                    return Ok(target.map(|id| {
-                        if selected.is_some() {
-                            self.module.blocks[id].label as usize
-                        } else {
-                            id.index()
-                        }
-                    }));
+                if target.is_some() {
+                    return Ok(target.map(|id| self.module.blocks[id].label as usize));
                 }
             }
             match &body.terminator {
-                Some(term) => run.terminator(entry, term).map(|id| {
-                    Some(if selected.is_some() {
-                        self.module.blocks[id].label as usize
-                    } else {
-                        id.index()
-                    })
-                }),
+                Some(term) => run
+                    .terminator(entry, term)
+                    .map(|id| Some(self.module.blocks[id].label as usize)),
                 None => Ok(None),
             }
         };
@@ -449,7 +441,9 @@ impl<'m> Machine<'m> {
         let memory = (0..256).map(|i| run.memory.0.get(i).copied().unwrap_or(0)).collect();
         Ok(crate::replay::Execution {
             outcome,
-            stack: run.stack.into_iter().rev().collect(),
+            // An exceptional halt discards the frame, so any residual stack is not observable and
+            // must not make the result depend on the layout-dependent pushed label.
+            stack: if exceptional { Vec::new() } else { run.stack.into_iter().rev().collect() },
             memory,
             memory_size,
             gas: run.gas.map(|gas| if exceptional { U256::ZERO } else { gas }),
@@ -640,6 +634,9 @@ struct Run<'r, 'm> {
     window: Option<(U256, U256)>,
     /// Gas charging is opt-in for windows, never confused with work fuel.
     gas: Option<U256>,
+    // Only gas pricing uses these offsets and classes. Synthetic addresses still exercise
+    // layout taint checks.
+    label_offsets: Option<&'r BTreeMap<u32, (usize, Option<u8>)>>,
 }
 
 impl<'m> Run<'_, 'm> {
@@ -693,7 +690,26 @@ impl<'m> Run<'_, 'm> {
         if inst.is_encoded_push() {
             let (value, layout) = self.pushed(inst)?;
             if self.gas.is_some() {
-                let opcode = if value.is_zero() && self.machine.evm_version.has_push0() {
+                let zero = match (self.label_offsets, inst.pushed_block()) {
+                    (Some(offsets), Some(block)) => {
+                        let label = self.machine.module.blocks[block].label;
+                        match offsets.get(&label).map(|entry| entry.1) {
+                            Some(Some(0)) => true,
+                            Some(Some(_)) => false,
+                            Some(None) => {
+                                return Err(unsupported("unknown assembled label offset class"));
+                            }
+                            None => {
+                                return Err(unsupported("unknown assembled label offset"));
+                            }
+                        }
+                    }
+                    _ => value.is_zero(),
+                };
+                let opcode = if zero {
+                    if !self.machine.evm_version.has_push0() {
+                        return Err(unsupported("assembler chose PUSH0 without fork support"));
+                    }
                     op::PUSH0
                 } else {
                     op::PUSH1

@@ -4921,13 +4921,23 @@ dependencies = [
 name = "solar-tv-replay"
 version = "0.3.1"
 dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "evm2",
  "serde",
  "serde_json",
+ "snapbox",
+ "solar-codegen",
  "solar-config",
  "solar-data-structures",
  "solar-evmir",
+ "solar-evmir-interpreter",
  "solar-interface",
  "solar-mir",
+ "solar-mir-interpreter",
+ "solar-sema",
+ "strum",
+ "tempfile",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ use crate::{
 use alloy_primitives::U256;
 use solar_config::OptimizationMode;
 use solar_sema::Gcx;
+use std::collections::BTreeMap;
 
 pub use solar_evmir::ir::*;
 
@@ -94,6 +95,46 @@ pub fn into_bytecode(gcx: Gcx<'_>, module: Module) -> solar_interface::Result<Re
         relocations: assembled.library_relocations,
         trailers: assembled.trailers,
     })
+}
+
+/// Resolves the defined block labels of a standalone EVM IR image after legalization.
+///
+/// The value is the assembled byte offset and the assembled PUSH width class, `None` when the
+/// label's push is omitted (a layout fallthrough).
+pub fn assembled_label_offsets(
+    gcx: Gcx<'_>,
+    module: Module,
+) -> solar_interface::Result<BTreeMap<u32, (usize, Option<u8>)>> {
+    validate(gcx, &module);
+    gcx.dcx().has_errors()?;
+    // The assembler renumbers the input labels densely in layout order.
+    let original = module.blocks.iter().map(|block| block.label).collect::<Vec<_>>();
+    let mut assembler = assembler::Assembler::from_evm_ir(gcx, module)?;
+    assembler.legalize();
+    let prepared = assembler.prepare_linked(
+        &EmbeddedBytecodes::default(),
+        &mut LibraryTable::default(),
+        false,
+        false,
+    );
+    gcx.dcx().has_errors()?;
+    let (offsets, widths) = assembler.resolve_label_offsets(&prepared.program);
+    let mut conflict = false;
+    let labels = original
+        .into_iter()
+        .zip(&assembler.block_labels)
+        .filter_map(|(original, label)| {
+            let label = (*label)?;
+            let width = widths.get(&label).copied();
+            conflict |= matches!(width, Some(None));
+            Some((original, (*offsets.get(&label)?, width.flatten())))
+        })
+        .collect();
+    if conflict {
+        gcx.dcx().err("conflicting assembled label PUSH width classes").emit();
+    }
+    gcx.dcx().has_errors()?;
+    Ok(labels)
 }
 
 /// Creation and runtime bytecode assembled from one EVM IR program.

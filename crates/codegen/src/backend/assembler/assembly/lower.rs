@@ -113,7 +113,6 @@ impl Assembler<'_> {
             None
         };
         self.block_labels = labels;
-        self.block_labels.clear();
         PreparedAssembly { evm_ir, program }
     }
 }
