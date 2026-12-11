@@ -20,7 +20,11 @@ import SolarTV.EVMIR.Precompiles.Pairing
 import SolarTV.EVMIR.Precompiles.RIPEMD160
 import SolarTV.EVMIR.Precompiles.SHA256
 import SolarTV.EVMIR.Precompiles.Safety
+import SolarTV.EVMIR.ContinuationFlow
+import SolarTV.EVMIR.ControlFlow
+import SolarTV.EVMIR.ProofTable
 import SolarTV.EVMIR.Precompiles.Signatures
+import SolarTV.EVMIR.StackGraph
 import SolarTV.EVMIR.SourceGraph
 import SolarTV.EVMIR.StackSafety
 import SolarTV.EVMIR.State.Create
@@ -35,6 +39,7 @@ import SolarTV.EVMIR.State.Safety
 import SolarTV.EVMIR.State.Selfdestruct
 import SolarTV.EVMIR.State.StorageAccess
 import SolarTV.EVMIR.State.Types
+import SolarTV.EVMIR.Transforms.IndexedJump
 import SolarTV.EVMIR.Transforms.EqIszeroJumpi
 import SolarTV.EVMIR.Transforms.GasSwapAdd
 import SolarTV.EVMIR.Transforms.StackPeephole

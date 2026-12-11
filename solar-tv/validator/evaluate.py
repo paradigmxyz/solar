@@ -553,19 +553,6 @@ def evaluate_case(
         if outline and covers_outline(record, region):
             outline_reports[outline_key] = (target, record)
         default_status = record["status"]
-        if (
-            funded_calls
-            and row["layer"] == "evmir"
-            and region
-            and region["kind"] in {"window", "region"}
-            and default_status == "unsupported"
-        ):
-            scoped = folder / f"funded-call-{index:03}.json"
-            candidate = check_entry(
-                solar, row, scoped, timeout, "--funded-call", region["name"]
-            )
-            if candidate["status"] == "verified":
-                target, record = scoped, candidate
         results.append(
             {
                 "id": row["id"],
@@ -673,7 +660,7 @@ def main():
     parser.add_argument(
         "--funded-calls",
         action="store_true",
-        help="retry unsupported EVM blocks with the explicit funded-call policy",
+        help="record the default status of unsupported EVM blocks",
     )
     parser.add_argument(
         "--pass",
