@@ -19,15 +19,41 @@ def pureOp : Nat → Option EVM.Op
   | 0x1d => some .sar | 0x1e => some .clz
   | _ => none
 
+def pushWidth (opcode : Nat) : Nat :=
+  if 0x60 ≤ opcode ∧ opcode ≤ 0x7f then opcode - 0x5f else 0
+
+def isExtendedStack (opcode : Nat) : Bool :=
+  0xe6 ≤ opcode && opcode ≤ 0xe8
+
+/-- EIP-8024 stack depths are one-based for DUPN and denote the distance below
+the top for SWAPN. EXCHANGE uses two distances below the top. -/
+def extendedStackOp (opcode : Nat) (immediate : Byte) : Option EVM.Op :=
+  let byte := immediate.toNat
+  if opcode = 0xe8 then
+    if 81 < byte && byte < 128 then none else
+      let k := (immediate ^^^ 143).toNat
+      let q := k / 16
+      let r := k % 16
+      let (first, second) := if q < r then (q + 1, r + 1) else (r + 1, 29 - q)
+      some (.exchange (Fin.ofNat 32 first) (Fin.ofNat 32 second))
+  else if 90 < byte && byte < 128 then none else
+    let index := Fin.ofNat 256 ((immediate + 145).toNat - 1)
+    if opcode = 0xe6 then some (.dup index)
+    else if opcode = 0xe7 then some (.swap index)
+    else none
+
+-- EIP-8024 leaves the jump table unchanged. Its allowed immediates cannot
+-- be JUMPDEST or PUSH1 through PUSH32.
+def scanJumps : Nat → Nat → List Byte → List Nat
+  | fuel+1, pc, byte :: rest =>
+    let byte := byte.toNat
+    let skip := pushWidth byte
+    let remaining := scanJumps fuel (pc+1+skip) (rest.drop skip)
+    if byte = 0x5b then pc :: remaining else remaining
+  | _, _, _ => []
+
 def jumpDestinations (fuel : Nat) (code : List Byte) (pc : Nat := 0) : List Nat :=
-  match fuel with
-  | 0 => []
-  | fuel + 1 =>
-    if pc ≥ code.length then [] else
-      let byte := code[pc]?.getD 0 |>.toNat
-      let next := pc + 1 + if 0x60 ≤ byte ∧ byte ≤ 0x7f then byte - 0x5f else 0
-      let rest := jumpDestinations fuel code next
-      if byte = 0x5b then pc :: rest else rest
+  scanJumps fuel pc (code.drop pc)
 
 def validJump (code : List Byte) (target : Word) : Bool :=
   (jumpDestinations code.length code).contains target.toNat

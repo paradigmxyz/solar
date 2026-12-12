@@ -266,7 +266,7 @@ def translate(
         if memory
         else "EVM.Execution",
         function
-        + " ⟨calldatasize, returndatasize⟩ ["
+        + " ⟨calldatasize, returndatasize, 0, [], 0⟩ ["
         + ", ".join(ops)
         + "] "
         + terminal

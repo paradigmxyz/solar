@@ -1,0 +1,38 @@
+@module MultipleSites
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v1 = calldataload 32
+    v2 = calldataload 64
+    v3 = calldataload 96
+    v4 = calldataload 128
+    v5 = ne v0, 0
+    jumpi v5, bb1, bb2
+  bb1:
+    v6 = icall @ordered, v1, v2, v3, v4
+    mstore 0, v6
+    jump bb3
+  bb2:
+    v7 = icall @ordered, v4, v3, v2, v1
+    mstore 0, v7
+    jump bb3
+  bb3:
+    v8 = mload 32
+    v9 = add v8, 32
+    v10 = add v8, 64
+    v11 = add v8, 96
+    v12 = mload v9
+    v13 = mload v10
+    v14 = mload v11
+    mstore 32, v12
+    mstore 64, v13
+    mstore 96, v14
+    returndata 0, 128
+}
+
+fn @ordered(arg0: i256, arg1: i256, arg2: i256, arg3: i256) [return_abi=[i256, i256, i256, i256]] {
+  bb0:
+    ret arg0, arg1, arg2, arg3
+}

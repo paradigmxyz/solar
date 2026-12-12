@@ -12,10 +12,10 @@ namespace SolarTV.MIR.State
 open EvmRules SolarTV.Execution
 
 /-- Hash fixed-width big-endian words, preserving the scratch writes and MSIZE. -/
-def fixedSlot (frame : Frame) (words : List Word) : Except String (Word × Frame) := do
+def fixedSlot (frame : Frame) (words : List Word) (hash : List Byte → Word := Keccak.hash) : Except String (Word × Frame) := do
   let bytes := words.flatMap wordBytes
   let memory ← expand frame.memory 0 bytes.length
-  return (Keccak.hash bytes,{frame with memory := writeBytes memory 0 bytes})
+  return (hash bytes,{frame with memory := writeBytes memory 0 bytes})
 
 /-- A memory object reads its header; a calldata slice supplies a logical range. -/
 def bytesSlot (cfg : Config) (frame : Frame) (key : Value) (slot : Word) : Except String (Word × Frame) := do
@@ -40,5 +40,15 @@ def bytesSlot (cfg : Config) (frame : Frame) (key : Value) (slot : Word) : Excep
   let count := length + 32
   let memory ← expand memory scratch.toNat count.toNat
   return (Keccak.hash (readBytes memory scratch.toNat count.toNat),{frame with memory})
+
+/-- ERC-7201 hashes the byte object, then hashes the decremented digest in scratch. -/
+def namespaceSlot (frame : Frame) (object : Word) : Except String (Word × Frame) := do
+  let memory ← expand frame.memory object.toNat 32
+  let length := readWord memory object.toNat
+  let source := object + 32
+  let memory ← expand memory source.toNat length.toNat
+  let inner := Keccak.hash (readBytes memory source.toNat length.toNat) - 1
+  let (outer,next) ← fixedSlot {frame with memory} [inner]
+  return (outer &&& ~~~(255 : Word),next)
 
 end SolarTV.MIR.State

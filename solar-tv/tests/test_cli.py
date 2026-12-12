@@ -83,7 +83,7 @@ class PairTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn(expected, result.stdout)
 
-    def test_effect_is_unsupported(self):
+    def test_changed_storage_has_a_replayed_witness(self):
         before = ROOT / "examples/mir/dce/before.mir"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "write.mir"
@@ -91,8 +91,8 @@ class PairTests(unittest.TestCase):
                 before.read_text().replace("ret v1", "sstore 0, v1\n    ret v1")
             )
             result = check("mir", path, before)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("unmodeled MIR instruction", result.stderr)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Rust interpreter: matched", result.stdout)
 
     def test_counterexample_away_from_zero(self):
         before = ROOT / "examples/mir/switch/before.mir"

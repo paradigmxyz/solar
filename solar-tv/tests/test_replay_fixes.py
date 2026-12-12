@@ -99,6 +99,117 @@ class ReplayFixTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("before = bb42, stack=[7]", result.stdout)
 
+    def test_world_digest_binds_mir_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "codesize.mir"
+            path.write_text(
+                "@module C\nfn @f() -> i256 {\nbb0:\n  v0 = codesize\n  ret v0\n}\n"
+            )
+            world = directory / "world.json"
+            report = directory / "result.json"
+            digests = []
+            for code in ("0xab", "0xab00", "0xAB"):
+                world.write_text(
+                    json.dumps({"version": 1, "mir_layout": {"code": code}})
+                )
+                result = self.run_cli(
+                    "mir",
+                    path,
+                    path,
+                    "--world",
+                    world,
+                    "--function=f",
+                    "--report",
+                    report,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                record = json.loads(report.read_text())
+                self.assertEqual(record["world"]["native_samples"], 1)
+                digests.append(record["world"]["fixture_sha256"])
+            self.assertNotEqual(digests[0], digests[1])
+            self.assertEqual(digests[0], digests[2])
+
+    def test_incomplete_mir_layout_ranges_are_unsupported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "range.mir"
+            path.write_text("@module R\nfn @f() -> i256 {\nbb0:\n  ret 0\n}\n")
+            world = directory / "world.json"
+            report = directory / "result.json"
+            for group, label in (
+                ("constructor", "constructor range"),
+                ("data", "linked data extent"),
+            ):
+                for field in ("offset", "size"):
+                    with self.subTest(group=group, field=field):
+                        extent = {"offset": 0, "size": 0}
+                        del extent[field]
+                        layout = {
+                            group: extent if group == "constructor" else {"0": extent}
+                        }
+                        world.write_text(
+                            json.dumps({"version": 1, "mir_layout": layout})
+                        )
+                        result = self.run_cli(
+                            "mir",
+                            path,
+                            path,
+                            "--world",
+                            world,
+                            "--function=f",
+                            "--report",
+                            report,
+                        )
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn(
+                            f"{label} requires offset and size", result.stderr
+                        )
+                        record = json.loads(report.read_text())
+                        self.assertEqual(record["status"], "unsupported")
+                        self.assertIsNone(record["evidence"])
+
+    def test_direct_mir_storage_warmth_across_berlin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            before = directory / "before.mir"
+            after = directory / "after.mir"
+            world = directory / "world.json"
+            report = directory / "result.json"
+            prefix = "@module Warm\nfn @f() -> i256 {\nbb0:\n  sstore 9, 0\n"
+            before.write_text(prefix + "  v0 = sload 5\n  ret v0\n}\n")
+            after.write_text(prefix + "  ret 0\n}\n")
+            world.write_text('{"version":1,"warm_slots":[[65536,7]]}')
+            for fork in ("istanbul", "berlin"):
+                with self.subTest(fork=fork):
+                    flags = (
+                        "--world",
+                        world,
+                        "--function=f",
+                        "--report",
+                        report,
+                        "--evm-version",
+                        fork,
+                    )
+                    identity = self.run_cli("mir", before, before, *flags)
+                    self.assertEqual(identity.returncode, 0, identity.stderr)
+                    self.assertEqual(
+                        json.loads(report.read_text())["world"]["native_samples"], 1
+                    )
+
+                    changed = self.run_cli("mir", before, after, *flags)
+                    self.assertEqual(changed.returncode, 1, changed.stderr)
+                    witness = json.loads(report.read_text())["witness"]
+                    observations = witness["observations"]
+                    self.assertEqual(observations, witness["native_observations"])
+                    self.assertEqual(
+                        [side["warm_slots"] for side in observations],
+                        [
+                            [["65536", "5"], ["65536", "7"], ["65536", "9"]],
+                            [["65536", "7"], ["65536", "9"]],
+                        ],
+                    )
+
     def test_transient_world_slots_are_not_warm(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "transient.mir"
@@ -127,8 +238,12 @@ class ReplayFixTests(unittest.TestCase):
                 report,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
+            record = json.loads(report.read_text())
+            self.assertEqual(record["world"]["native_samples"], 1)
+            self.assertEqual(record["evidence"], "kernel-and-rust-replay")
             self.assertEqual(
-                json.loads(report.read_text())["world"]["native_samples"], 0
+                record["witness"]["observations"],
+                record["witness"]["native_observations"],
             )
         folder = ROOT / "examples/evmir/storage"
         with tempfile.TemporaryDirectory() as tmp:

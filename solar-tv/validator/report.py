@@ -190,6 +190,7 @@ def replay_command(
     region: str | None = None,
     prefix: str | None = None,
     prune: bool = False,
+    valid_heap: bool = False,
     stack_height: int | None = None,
     world: Path | None = None,
 ) -> str:
@@ -227,6 +228,8 @@ def replay_command(
             argv.extend(["--stack-height", str(stack_height)])
     if prune:
         argv.append("--prune")
+    if valid_heap:
+        argv.append("--valid-heap")
     if sys.platform == "win32":
         argv = [sys.executable, *argv]
         return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)

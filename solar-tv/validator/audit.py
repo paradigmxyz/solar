@@ -143,7 +143,26 @@ def record(
                 ]
             )
     else:
-        if layer == "mir":
+        if program and program.symbolic_mir is not None:
+            assumptions.extend(
+                [
+                    "direct typed SSA source execution; supplied acyclic call graph; no backend lowering, implicit FMP or ABI entry setup",
+                    "all typed argument leaves and arbitrary initial journal, memory contents, return data and caller environment",
+                    "initial memory is aligned and at most 64 KiB; unproved accesses, model errors and work exhaustion cannot verify",
+                    "all returned leaves, live memory, persistent/transient storage, access warmth and returndata remain observable",
+                    "abstract MIR operations unpriced; no physical gas, backend placement or whole-contract claim",
+                ]
+            )
+        elif program and program.scope == "mir-cfg-flow":
+            assumptions.append(program.import_evidence["boundary"])
+            if program.import_evidence["kind"] in {
+                "kernel-checked-valid-heap-read-reuse",
+                "kernel-checked-private-cursor-store",
+            }:
+                assumptions.append(
+                    "initialized logical MIR entry with a valid heap cursor and bounded compiler heap floor"
+                )
+        elif layer == "mir":
             assumptions.append("acyclic scalar MIR; no implicit backend frame setup")
         else:
             assumptions.append(
@@ -208,7 +227,28 @@ def record(
         "gas_policy": policy
         or (
             "semantic-effects"
-            if program and program.world and program.world.get("direct_mir")
+            if program
+            and (
+                (program.world and program.world.get("direct_mir"))
+                or program.symbolic_mir is not None
+            )
+            else "unpriced-shared-interactions"
+            if program
+            and (
+                program.scope == "interaction-flow"
+                or program.scope == "layout-flow"
+                and program.import_evidence.get("interactions")
+            )
+            else "unpriced-structural"
+            if program
+            and program.scope
+            in {
+                "source-identity",
+                "cfg-flow",
+                "continuation-flow",
+                "layout-flow",
+                "mir-cfg-flow",
+            }
             else "fixture-effects"
             if program and program.world
             else "sufficient"
@@ -256,6 +296,75 @@ def record(
                 }
             }
             if program and program.world
+            else {}
+        ),
+        **(
+            {
+                "whole_pass": False,
+                "region": {
+                    "kind": "function",
+                    "name": program.selector,
+                    "proof": "universal-caller-state",
+                    "work_bounds": [side.symbolic_mir["fuel"] for side in result.pair],
+                    "supplied_functions": len(
+                        program.symbolic_mir["model"]["functions"]
+                    ),
+                },
+            }
+            if program and program.symbolic_mir is not None and result.pair
+            else {}
+        ),
+        **(
+            {
+                "whole_pass": False,
+                "region": {
+                    "kind": "module" if program.selector is None else "function",
+                    **(
+                        {"name": program.selector}
+                        if program.selector is not None
+                        else {}
+                    ),
+                    "proof": program.import_evidence["kind"],
+                    "functions": program.import_evidence["functions"],
+                },
+            }
+            if program and program.scope == "mir-cfg-flow"
+            else {}
+        ),
+        **(
+            {
+                "whole_pass": False,
+                "region": {
+                    "kind": "entry"
+                    if program.import_evidence.get("physical_entry")
+                    else "region",
+                    "name": program.selector,
+                    "proof": "kernel-checked-jump-chain-projection"
+                    if program.scope == "cfg-flow"
+                    else "kernel-checked-continuation-flow"
+                    if program.scope == "continuation-flow"
+                    else "kernel-checked-interaction-trace"
+                    if program.scope == "interaction-flow"
+                    else "universal-source-graph-identity"
+                    if program.scope == "source-identity"
+                    else program.import_evidence["kind"],
+                    "stack_height": None,
+                },
+            }
+            if program
+            and program.scope
+            in {
+                "source-identity",
+                "cfg-flow",
+                "continuation-flow",
+                "interaction-flow",
+                "layout-flow",
+            }
+            else {}
+        ),
+        **(
+            {"import_correspondence": [side.import_evidence for side in result.pair]}
+            if result.pair and any(side.import_evidence for side in result.pair)
             else {}
         ),
         "witness": result.witness,
