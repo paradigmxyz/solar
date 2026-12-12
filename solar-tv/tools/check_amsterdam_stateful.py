@@ -337,7 +337,9 @@ def weth_block(args):
     capture, _ = evaluate.compile_input(
         str(args.solar), source, directory, capture=True
     )
-    assert baseline == capture
+    entry_proof.require(
+        baseline == capture, "capture changed the compiled WETH artifact"
+    )
     compiled = json.loads((directory / "baseline.json").read_text())
     image = bytes.fromhex(
         compiled["contracts"][case["source"]][case["contract"]]["evm"][

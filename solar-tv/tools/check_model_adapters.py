@@ -1,10 +1,13 @@
 """Check the pinned solidity-lean and EthLib adapters for the ABI fixtures."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from check_abi_bytecode import FORK, ROOT, TIMEOUT, digest
@@ -735,6 +738,13 @@ def at_pin(repo, pin):
     )
 
 
+def snapshot_executable(source, destination):
+    shutil.copyfile(source, destination)
+    destination.chmod(0o500)
+    with destination.open("rb") as snapshot:
+        return hashlib.file_digest(snapshot, "sha256").hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("solar", "replay", "solidity-lean", "output", "backend-cache"):
@@ -745,8 +755,6 @@ def main():
         "--fixture", choices=("Entry", "Routes", "AdapterRoutes"), action="append"
     )
     args = parser.parse_args()
-    compiler_bytes = args.solar.read_bytes()
-    replay_bytes = args.replay.read_bytes()
     args.output.mkdir(parents=True)
     upstream = args.solidity_lean
     if (
@@ -754,6 +762,20 @@ def main():
         or (upstream / "lean-toolchain").read_text().strip() != TOOLCHAIN
     ):
         parser.error("solidity-lean must be clean at the recorded Lean 4.35.0 pin")
+    with tempfile.TemporaryDirectory(prefix="solar-tv-adapter-tools-") as tmp:
+        directory = Path(tmp)
+        suffix = ".exe" if os.name == "nt" else ""
+        solar = directory / f"solar{suffix}"
+        replay = directory / f"solar-tv-replay{suffix}"
+        compiler_sha256 = snapshot_executable(args.solar, solar)
+        replay_sha256 = snapshot_executable(args.replay, replay)
+        args.solar = solar
+        args.replay = replay
+        check_adapters(args, compiler_sha256, replay_sha256)
+
+
+def check_adapters(args, compiler_sha256, replay_sha256):
+    upstream = args.solidity_lean
     os.environ["LEAN_NUM_THREADS"] = "1"
     os.environ["ELAN_TOOLCHAIN"] = TOOLCHAIN
     backend = stage_backend(args.backend_cache)
@@ -779,7 +801,7 @@ def main():
         args.output / "upstream-build.log",
     )
     if not at_pin(upstream / ".lake/packages/EthLib", ETHLIB_PIN):
-        parser.error("EthLib must be clean at the recorded pin")
+        raise SystemExit("EthLib must be clean at the recorded pin")
     local_path = subprocess.check_output(
         ["lake", "env", "printenv", "LEAN_PATH"], cwd=backend, text=True
     ).strip()
@@ -852,21 +874,13 @@ def main():
         adapter = folder / "ModelAdapters.lean"
         adapter.write_text("import ModelPaths\n" + extra + SCOPE + COMPOSITION + suffix)
         output = lean(adapter, folder, search, axioms=count)
-        entry_proof.require(
-            digest(args.solar.read_bytes()) == digest(compiler_bytes),
-            "compiler binary changed during the run",
-        )
-        entry_proof.require(
-            digest(args.replay.read_bytes()) == digest(replay_bytes),
-            "replay binary changed during the run",
-        )
         report = {
             "lean": TOOLCHAIN,
             "solidity_lean": SOURCE_PIN,
             "ethlib": ETHLIB_PIN,
             "compiler": compiler,
-            "compiler_sha256": digest(compiler_bytes),
-            "replay_sha256": digest(replay_bytes),
+            "compiler_sha256": compiler_sha256,
+            "replay_sha256": replay_sha256,
             "runtime_sha256": digest(image),
             "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
             "source_sha256": digest(fixture.read_bytes()),

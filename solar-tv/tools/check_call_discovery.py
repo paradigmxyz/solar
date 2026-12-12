@@ -81,14 +81,32 @@ def argumentsAt (points : List Point) (site : CallSite) (order : List Nat) : Boo
   let words := .literal (BitVec.ofNat 256 site.resume) :: order.map Atom.input
   !states.isEmpty && states.all (fun point => (point.facts.results .stack words).isSome)
 
-def bufferAt (points : List Point) (order : List Nat) : Option (Nat × Nat) := do
-  let point ← points.find? fun point =>
-    (point.facts.results .buffer (order.map Atom.input)).isSome
-  let base ← (point.facts.lookup (.spill 32)) >>= Atom.constant
-  let states := statesAt points point.pc
-  if states.all (fun state => (state.facts.results .buffer (order.map Atom.input)).isSome) then
-    return (point.pc,base.toNat)
-  else none
+def bufferFacts (facts : PlacementFacts) (order : List Nat) (base : Word) : Bool :=
+  decide (facts.lookup (.spill 32) = some (.literal base)) &&
+    (facts.results .buffer (order.map Atom.input)).isSome
+
+-- Follow every abstract edge from the named continuation until publication.
+-- A terminal, failed transfer, or exhausted bound before the cut fails the check.
+def reachesCut (spec : CallInputs) (cut : Nat) : Nat → Point → Bool
+  | 0, point => point.pc == cut
+  | fuel + 1, point =>
+    if point.pc == cut then true else
+    match successors spec cfg code point with
+    | some edges => !edges.isEmpty && edges.all (reachesCut spec cut fuel)
+    | none => false
+
+def continuationPublishes (spec : CallInputs) (points : List Point) (resume cut : Nat) : Bool :=
+  let starts := statesAt points resume
+  !starts.isEmpty && starts.all (reachesCut spec cut points.length)
+
+def bufferAt (spec : CallInputs) (points : List Point) (resume : Nat)
+    (order : List Nat) : Option (Nat × Nat) :=
+  points.findSome? fun point => do
+    let base ← point.facts.lookup (.spill 32) >>= Atom.constant
+    if (statesAt points point.pc).all (fun state => bufferFacts state.facts order base) &&
+        continuationPublishes spec points resume point.pc then
+      some (point.pc,base.toNat)
+    else none
 
 structure Route where
   site : CallSite
@@ -96,7 +114,7 @@ structure Route where
   published : Nat
   base : Nat
 
-def certify (points : List Point) : Option (List Route) := do
+def certify (spec : CallInputs) (points : List Point) : Option (List Route) := do
   let sites := calls code points
   -- Every reached copy of a callee carries a continuation from a discovered transfer.
   if !points.all (fun point => !(sites.any (fun site => point.pc == site.callee)) ||
@@ -106,19 +124,26 @@ def certify (points : List Point) : Option (List Route) := do
     sites.mapM fun site => do
       let order ← orders.find? fun order => argumentsAt points site order &&
         stackAt points site.resume (order.map Atom.input)
-      let (published,base) ← bufferAt points order
+      let (published,base) ← bufferAt spec points site.resume order
       some ⟨site,order,published,base⟩
 
-def routes : List Route := (certify graph).getD []
+def routes : List Route := (certify inputs graph).getD []
 
 theorem closed : Closed inputs cfg code root graph = true := by decide +kernel
 
 theorem twoRoutes :
-    (certify graph).isSome = true ∧ routes.length = 2 ∧
+    (certify inputs graph).isSome = true ∧ routes.length = 2 ∧
       (routes.map (·.order)).eraseDups.length = 2 := by decide +kernel
 
 theorem resumeCuts :
     routes.all (fun route => stackAt graph route.site.resume (route.order.map Atom.input)) = true := by
+  decide +kernel
+
+theorem publicationCuts :
+    routes.all (fun route =>
+      continuationPublishes inputs graph route.site.resume route.published &&
+        (statesAt graph route.published).all (fun state =>
+          bufferFacts state.facts route.order (BitVec.ofNat 256 route.base))) = true := by
   decide +kernel
 
 theorem resumePlacement (words : Nat → Word) (before after : Frame) (pcs : List Nat)
@@ -142,8 +167,32 @@ theorem resumePlacement (words : Nat → Word) (before after : Frame) (pcs : Lis
   | some locations =>
     exact ⟨locations,by simpa [Atom.eval, Function.comp_def] using PlacementFacts.results_sound live projected⟩
 
+theorem publicationPlacement (words : Nat → Word) (before after : Frame) (pcs : List Nat)
+    (path : StackFrame.Path cfg code pcs before after)
+    (initial : before.pc = 0) (binding : inputs.Valid words before.environment.input)
+    (route : Route) (discovered : route ∈ routes) (arrived : after.pc = route.published) :
+    (WordLocation.spill 32).read after = some (BitVec.ofNat 256 route.base) ∧
+      ∃ locations, readLocations after locations = some (route.order.map words) := by
+  have check := (Bool.and_eq_true_iff.mp (List.all_eq_true.mp publicationCuts route discovered)).2
+  have allPoints : ∀ point ∈ graph, point.pc = route.published →
+      bufferFacts point.facts route.order (BitVec.ofNat 256 route.base) = true := by
+    intro point member here
+    apply List.all_eq_true.mp check point
+    simp [statesAt, member, here]
+  have start : root.holds words before := by
+    exact ⟨initial,by simp [root, PlacementFacts.matches, PlacementFacts.lookup]⟩
+  obtain ⟨facts,live,seen⟩ := atCut words closed path binding start _ arrived
+    (fun facts => bufferFacts facts route.order (BitVec.ofNat 256 route.base) = true) allPoints
+  simp only [bufferFacts, Bool.and_eq_true, decide_eq_true_eq] at seen
+  refine ⟨PlacementFacts.read_sound live seen.1,?_⟩
+  have values := seen.2
+  cases projected : facts.results .buffer (route.order.map Atom.input) with
+  | none => simp [projected] at values
+  | some locations =>
+    exact ⟨locations,by simpa [Atom.eval, Function.comp_def] using PlacementFacts.results_sound live projected⟩
+
 def noPlacement (spec : CallInputs) (points : List Point) : Bool :=
-  Closed spec cfg code root points && (certify points).isNone
+  Closed spec cfg code root points && (certify spec points).isNone
 
 theorem wordOverlap : noPlacement wordOverlapInputs wordGraph = true := by decide +kernel
 theorem byteOverlap : noPlacement byteOverlapInputs byteGraph = true := by decide +kernel
@@ -154,7 +203,7 @@ theorem wrappingAddress :
 
 theorem emptyCopy :
     Closed emptyCopyInputs cfg code root emptyGraph = true ∧
-      ((certify emptyGraph).getD []).length = 2 := by decide +kernel
+      ((certify emptyCopyInputs emptyGraph).getD []).length = 2 := by decide +kernel
 
 namespace Backedge
 {loop_image}
@@ -165,6 +214,7 @@ end Backedge
 #print axioms emptyCopy
 #print axioms Backedge.closes
 #print axioms resumePlacement
+#print axioms publicationPlacement
 #print axioms twoRoutes
 #print axioms wordOverlap
 #print axioms byteOverlap
@@ -208,7 +258,7 @@ def outputGraph (name : String) (spec : CallInputs) : IO Unit :=
     )
     (directory / "CallGraphProposal.log").write_text(result.stdout + result.stderr)
     graphs = entry_proof.success(result, "call graph discovery")
-    assert len(graphs.splitlines()) == 5
+    entry_proof.require(len(graphs.splitlines()) == 5, "expected five call graphs")
     return source.replace("-- proposed graphs", graphs)
 
 
@@ -247,23 +297,37 @@ def case(directory, solar, replay, image, text, route, name, words, expected):
     fixture = world.read(path, solar, "exact")
     result = heap_entry.observe(image, fixture, FORK, replay, TIMEOUT)
     returned = b"".join(word.to_bytes(32, "big") for word in expected)
-    assert result[:2] == ["success", list(returned)]
+    entry_proof.require(
+        result[:2] == ["success", list(returned)], "unexpected bytecode return"
+    )
     callee = heap_entry.observe(
         image, fixture, FORK, replay, TIMEOUT, pc=route["callee"]
     )
-    assert route["start"] in callee["pcs"]
-    assert list(map(int, callee["stack"])) == [route["resume"], *expected]
+    entry_proof.require(route["start"] in callee["pcs"], "call site was not reached")
+    entry_proof.require(
+        list(map(int, callee["stack"])) == [route["resume"], *expected],
+        "unexpected callee stack",
+    )
     resume = heap_entry.observe(
         image, fixture, FORK, replay, TIMEOUT, pc=route["resume"]
     )
-    assert list(map(int, resume["stack"])) == list(expected)
+    entry_proof.require(
+        list(map(int, resume["stack"])) == list(expected), "unexpected resume stack"
+    )
     publication = heap_entry.observe(
         image, fixture, FORK, replay, TIMEOUT, pc=route["published"]
     )
     memory = bytes(publication["memory"])
     base = route["buffer"]
-    assert int.from_bytes(memory[32:64], "big") == base
-    assert memory[base + 32 : base + 128] == returned[32:]
+    entry_proof.require(
+        route["resume"] in publication["pcs"], "publication skipped its continuation"
+    )
+    entry_proof.require(
+        int.from_bytes(memory[32:64], "big") == base, "unexpected buffer address"
+    )
+    entry_proof.require(
+        memory[base + 32 : base + 128] == returned[32:], "unexpected buffer words"
+    )
     path.write_text(
         json.dumps(
             {
@@ -273,7 +337,9 @@ def case(directory, solar, replay, image, text, route, name, words, expected):
         )
     )
     mir = replay_mir(text, world.read(path, solar, None, kind="mir"), replay)
-    assert [mir["outcome"], mir["data"]] == result[:2]
+    entry_proof.require(
+        [mir["outcome"], mir["data"]] == result[:2], "MIR and bytecode disagree"
+    )
     return {
         "case": name,
         "input": list(words),
@@ -299,7 +365,7 @@ def main():
         directory,
         "CheckedCallGraph",
         source,
-        8,
+        9,
         timeout=PROOF_TIMEOUT,
         memory=4096,
     )
@@ -333,7 +399,9 @@ def main():
     loop = heap_entry.observe(
         LOOP, world.read(loop_path, solar, "exact"), FORK, replay, TIMEOUT
     )
-    assert loop[:3] == ["out-of-gas", [], 0]
+    entry_proof.require(
+        loop[:3] == ["out-of-gas", [], 0], "backedge did not exhaust gas"
+    )
     (directory / "report.json").write_text(
         json.dumps(
             {

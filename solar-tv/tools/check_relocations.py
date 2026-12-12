@@ -17,6 +17,7 @@ from validator.common import Unsupported
 MODULE = "SolarTV.EVMIR.State.Relocations"
 FILE = "Relocations.sol"
 ADDRESS = int("1234567890abcdef1234567890abcdef12345678", 16)
+REFERENCE_ADDRESS = ADDRESS ^ (1 << 159)
 VALUE = int("7e01020304050607080910111213141516171819202122232425262728293031", 16)
 SOURCE = f"""library Arithmetic {{
     function plusOne(uint256 value) external pure returns (uint256) {{
@@ -44,7 +45,7 @@ contract ImmutableValue {{
 """
 
 
-def compile_pair(solar, directory, *, linked):
+def compile_pair(solar, directory, *, library=None):
     directory.mkdir()
     capture = directory / "captures"
     capture.mkdir()
@@ -53,6 +54,7 @@ def compile_pair(solar, directory, *, linked):
         "sources": {FILE: {"content": SOURCE}},
         "settings": {
             "evmVersion": FORK,
+            "metadata": {"appendCBOR": False},
             "outputSelection": {
                 "*": {
                     "*": [
@@ -66,7 +68,9 @@ def compile_pair(solar, directory, *, linked):
                     ]
                 }
             },
-            "libraries": {FILE: {"Arithmetic": f"0x{ADDRESS:040x}"}} if linked else {},
+            "libraries": {FILE: {"Arithmetic": f"0x{library:040x}"}}
+            if library is not None
+            else {},
         },
     }
     plain, _ = evaluate.compile_input(solar, source, directory)
@@ -140,7 +144,7 @@ def patch_library(template, positions):
     return bytes(patched)
 
 
-def emitted_library_site(image):
+def emitted_library_site(image, address):
     offsets = []
     pc = 0
     while pc < len(image):
@@ -148,21 +152,11 @@ def emitted_library_site(image):
         width = opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0
         end = pc + 1 + width
         entry_proof.require(end <= len(image), "truncated PUSH in linked image")
-        if width == 20 and int.from_bytes(image[pc + 1 : end]) == ADDRESS:
+        if width == 20 and int.from_bytes(image[pc + 1 : end]) == address:
             offsets.append(pc + 1)
         pc = end
     entry_proof.require(len(offsets) == 1, "linked image needs one address operand")
     return offsets[0]
-
-
-def compiled_site_proof(role, image, offset):
-    return f"""
-def {role}Compiled : List Byte := {list(image)}
-theorem {role}CompiledOperand :
-    Site.read ⟨{offset},20⟩ {role}Compiled = some {ADDRESS}#256 := by
-  decide +kernel
-#print axioms {role}CompiledOperand
-"""
 
 
 def replay_linked(output, solar, executable, init, runtime, library_init, selector):
@@ -211,8 +205,17 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
-    unlinked = compile_pair(args.solar, args.output / "unlinked", linked=False)
-    linked = compile_pair(args.solar, args.output / "linked", linked=True)
+    unlinked = compile_pair(args.solar, args.output / "unlinked")
+    linked = compile_pair(args.solar, args.output / "linked", library=ADDRESS)
+    reference = compile_pair(
+        args.solar, args.output / "linked-reference", library=REFERENCE_ADDRESS
+    )
+    entry_proof.require(
+        unlinked["LinkedCaller"]["abi"]
+        == linked["LinkedCaller"]["abi"]
+        == reference["LinkedCaller"]["abi"],
+        "library link settings changed the caller ABI",
+    )
     source = f"""import {MODULE}
 open SolarTV EvmRules Execution EVM.State EVM.State.Relocations
 set_option maxRecDepth 32768
@@ -231,13 +234,16 @@ set_option maxHeartbeats 12000000
         baseline = template(original, offsets, placeholders=True)
         patched = patch_library(baseline, offsets)
         compiled = bytes.fromhex(linked["LinkedCaller"]["evm"][field]["object"])
-        compiled_offset = emitted_library_site(compiled)
         source += certificate(role, baseline, patched, offsets, ADDRESS)
-        compiled_template = bytearray(compiled)
-        compiled_template[compiled_offset : compiled_offset + 20] = b"\x00" * 20
+        # Link-time scheduling can change the layout relative to the unlinked
+        # image. Use another compiler emission as the linked layout reference.
+        compiled_template = bytes.fromhex(
+            reference["LinkedCaller"]["evm"][field]["object"]
+        )
+        compiled_offset = emitted_library_site(compiled_template, REFERENCE_ADDRESS)
         source += certificate(
             role + "Compiled",
-            bytes(compiled_template),
+            compiled_template,
             compiled,
             [(compiled_offset, 20)],
             ADDRESS,
@@ -247,6 +253,7 @@ set_option maxHeartbeats 12000000
             "template_sha256": digest(baseline),
             "assembled_link_sha256": digest(patched),
             "compiler_linked_sha256": digest(compiled),
+            "compiler_linked_reference_sha256": digest(compiled_template),
             "template_references": offsets,
             "compiler_linked_reference": compiled_offset,
             "predicted_address": f"0x{ADDRESS:040x}",
