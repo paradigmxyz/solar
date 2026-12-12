@@ -50,15 +50,15 @@ class AuditTests(unittest.TestCase):
             transaction.check({"kind": "set_code"}, SOLAR, 15)
         replay.assert_not_called()
 
-    def test_split_gas_world_requires_the_reservoir_model(self):
+    def test_split_gas_world_requires_amsterdam(self):
         with self.assertRaisesRegex(
-            Unsupported, "require the Amsterdam reservoir model"
+            Unsupported, "separate state reservoir requires Amsterdam"
         ):
             world.translate(
                 "@module C\nbb0:\n  stop\n",
                 "evmir",
                 SOLAR,
-                "amsterdam",
+                "osaka",
                 {"reservoir": 1},
                 15,
             )

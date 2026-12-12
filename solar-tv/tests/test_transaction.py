@@ -115,6 +115,35 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((report["spent"], report["refund"]), (46004, 9200))
         self.assertEqual(report["gas_used"], 36_804)
 
+    def test_set_code_distinguishes_present_empty_and_absent_authorities(self):
+        for fork in ("prague", "osaka"):
+            for present, expected in ((True, (9_200, 36_804)), (False, (0, 46_004))):
+                with self.subTest(fork=fork, present=present):
+                    request = json.loads(
+                        (EXAMPLES / "set-code-revert.json").read_text()
+                    )
+                    request["fork"] = fork
+                    if present:
+                        request["accounts"][-1]["balance"] = "0x0"
+                    else:
+                        request["accounts"].pop()
+                    report = self.check(request)
+                    self.assertTrue(report["admitted"])
+                    self.assertEqual((report["refund"], report["gas_used"]), expected)
+
+    def test_set_code_clears_only_the_touched_empty_recipient(self):
+        for fork in ("prague", "osaka"):
+            with self.subTest(fork=fork):
+                request = json.loads((EXAMPLES / "set-code-revert.json").read_text())
+                request["fork"] = fork
+                request["accounts"][0].update(nonce=0, code="0x")
+                untouched = "0x0000000000000000000000000000000000010003"
+                request["accounts"].append({**account(untouched), "nonce": 0})
+                request["inspect"].extend([request["tx"]["to"], untouched])
+                report = self.check(request)
+                self.assertTrue(report["success"])
+                self.assertEqual(report["accounts"][-2:], [None, [0, []]])
+
     def test_clear_uses_updated_nonce_and_wildcard_chain(self):
         request = json.loads((EXAMPLES / "set-code-revert.json").read_text())
         request["fork"] = "osaka"
@@ -805,11 +834,42 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(reordered["header_matches"])
         self.assertEqual(reordered["state_root"], result["state_root"])
         self.assertNotEqual(reordered["withdrawals_root"], result["withdrawals_root"])
-        request["withdrawals"][0]["amount"] = "0x0"
-        self.assertFalse(self.check(request)["admitted"])
-        request["withdrawals"][0]["amount"] = "0x1"
-        request["withdrawals"][1]["index"] = "0x7"
-        self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_withdrawals_commit_zero_amounts_and_index_gaps(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request.update(transactions=[], header_gas_used=0)
+        absent = "0x0000000000000000000000000000000000010004"
+        request["inspect"].append(absent)
+        request["withdrawals"] = [
+            {
+                "index": "0x4",
+                "validatorIndex": "0x1",
+                "address": request["inspect"][1],
+                "amount": "0x1",
+            }
+        ]
+        baseline = self.check(request)
+        request["withdrawals"].append(
+            {
+                "index": "0x9",
+                "validatorIndex": "0x2",
+                "address": absent,
+                "amount": "0x0",
+            }
+        )
+        zero = self.check(request)
+        self.assertTrue(zero["admitted"])
+        self.assertIsNone(zero["accounts"][-1])
+        self.assertEqual(zero["state_root"], baseline["state_root"])
+        self.assertNotEqual(zero["withdrawals_root"], baseline["withdrawals_root"])
+
+        request["withdrawals"][-1]["amount"] = "0x2"
+        credited = self.check(request)
+        self.assertTrue(credited["admitted"])
+        self.assertEqual(int(credited["accounts"][-1][1], 16), 2 * 10**9)
+        self.assertNotEqual(credited["withdrawals_root"], zero["withdrawals_root"])
 
     def test_amsterdam_withdrawals_cannot_fund_earlier_admission(self):
         request = json.loads(
@@ -868,6 +928,34 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(report["stop"], "out-of-gas")
         self.assertEqual(report["state_gas"], 0)
 
+    def test_amsterdam_precompile_dispatch_uses_the_original_callee(self):
+        target = 65538
+        designator = bytes.fromhex("ef0100") + target.to_bytes(20, "big")
+        delegate = account(target, bytes.fromhex("60995f5260205ff3"))
+        precompile = account(4, designator)
+
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        request["tx"].update(to="0x" + (4).to_bytes(20, "big").hex(), input="0x010203")
+        precompile_address = request["tx"]["to"]
+        request["accounts"].extend(
+            [
+                {**precompile, "address": precompile_address},
+                {**delegate, "address": "0x" + target.to_bytes(20, "big").hex()},
+            ]
+        )
+        self.assertEqual(self.check(request)["output"], [1, 2, 3])
+
+        program = bytes.fromhex("60075f52")
+        program += b"".join(map(push, [32, 32, 32, 0, 4, 18]))
+        program += bytes.fromhex("fa5f5260405ff3")
+        result = self.check_amsterdam_frame(
+            program, gas=6000, reservoir=100_000, accounts=[precompile, delegate]
+        )
+        self.assertEqual(result[0], "success")
+        self.assertEqual(
+            bytes(result[1]), (1).to_bytes(32, "big") + (7).to_bytes(32, "big")
+        )
+
     def test_amsterdam_state_gas_spills_after_reservoir(self):
         request = json.loads((EXAMPLES / "amsterdam-reservoir.json").read_text())
         self.assertEqual(
@@ -885,6 +973,51 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(self.check(request), [[16756216, 150, 0, 0], None])
         request["charges"] = [{"state": 16756367}]
         self.assertEqual(self.check(request), [[16756216, 150, 0, 0], None])
+
+    def test_amsterdam_split_gas_world_checks_and_replays_compiled_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            before = directory / "before.evmir"
+            after = directory / "after.evmir"
+            fixture = directory / "world.json"
+            report = directory / "report.json"
+            program = "@module Storage\nbb0:\n  push 1\n  push 0\n  sstore\n  stop\n"
+            before.write_text(program)
+            fixture.write_text('{"version":1,"gas":20000,"reservoir":100000}')
+            for word, expected in ((1, 0), (2, 1)):
+                with self.subTest(word=word):
+                    after.write_text(program.replace("push 1", f"push {word}"))
+                    process = subprocess.run(
+                        [
+                            CLI,
+                            "evmir",
+                            before,
+                            after,
+                            "--solar",
+                            SOLAR,
+                            "--evm-version=amsterdam",
+                            "--gas=exact",
+                            "--world",
+                            fixture,
+                            "--report",
+                            report,
+                        ],
+                        text=True,
+                        capture_output=True,
+                        timeout=90,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        process.returncode, expected, process.stdout + process.stderr
+                    )
+                    record = json.loads(report.read_text())
+                    self.assertEqual(record["world"]["native_samples"], 1)
+                    if expected == 1:
+                        witness = record["witness"]
+                        self.assertEqual(
+                            witness["observations"], witness["native_observations"]
+                        )
+                        self.assertNotEqual(*witness["observations"])
 
     def test_amsterdam_refills_spill_before_reservoir(self):
         request = json.loads((EXAMPLES / "amsterdam-reservoir.json").read_text())

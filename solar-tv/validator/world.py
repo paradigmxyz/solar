@@ -427,13 +427,9 @@ def translate(
         raise Unsupported(
             "explicit-world execution supports Istanbul through Amsterdam"
         )
-    if "reservoir" in fixture:
-        if version != "amsterdam":
-            raise Unsupported("a separate state reservoir requires Amsterdam")
-        raise Unsupported(
-            "split-gas world checks require the Amsterdam reservoir model"
-        )
-    if kind == "mir":
+    if "reservoir" in fixture and version != "amsterdam":
+        raise Unsupported("a separate state reservoir requires Amsterdam")
+    if kind == "mir" and "reservoir" not in fixture:
         from . import mir_state
 
         return mir_state.translate(
@@ -474,8 +470,18 @@ def translate(
         f"let world : EVM.State.Journal := ⟨accounts, accounts, [{', '.join(warm)}], {warm_slots}, [], 0⟩\n"
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
     )
-    body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
-    result_type = "EVM.State.Run"
+    from_assembly = {}
+    if "reservoir" in fixture:
+        reservoir = int(fixture["reservoir"])
+        body += (
+            f"EVM.State.Amsterdam.execute tvWorldConfig {fixture['fuel']} world "
+            f"{frame} ⟨{fixture['gas']}, {reservoir}, 0, 0⟩"
+        )
+        result_type = "EVM.State.Amsterdam.Run"
+        from_assembly = {"amsterdam_reservoir": reservoir, "image": code}
+    else:
+        body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
+        result_type = "EVM.State.Run"
     return Program(
         ("world-entry", kind, str(height), fixture["fixture_sha256"]),
         inputs,
@@ -490,6 +496,7 @@ def translate(
             **fixture,
             "configuration": config,
             "image_sha256": hashlib.sha256(code).hexdigest(),
+            **from_assembly,
         },
     )
 

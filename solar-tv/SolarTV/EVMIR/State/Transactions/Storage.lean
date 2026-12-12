@@ -221,7 +221,8 @@ private def prepareCall (cfg : Config) (kind : Calls.Kind) (world : Journal)
     let resumed := gas.finish gas.child .revert
     return (.rejected checkpoint memory resumed,accesses)
   else
-    let pre := if code.address == destination && precompile .osaka code.address then some code.address else none
+    -- Native dispatch uses the original callee after charging code resolution.
+    let pre := if precompile .osaka destination then some destination else none
     return (.entered checkpoint (entered.getD checkpoint) memory
       {environment := env,code := code.bytes,gas := gas.child.execution} gas (.call outOffset outSize pre),accesses)
 

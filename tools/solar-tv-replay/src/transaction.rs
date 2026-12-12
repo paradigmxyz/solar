@@ -324,13 +324,6 @@ pub(super) fn replay() -> Result<Value, String> {
                 }
                 Ok(result)
             };
-            if withdrawals.iter().any(|withdrawal| withdrawal.amount == 0)
-                || withdrawals
-                    .windows(2)
-                    .any(|pair| pair[0].index.checked_add(1) != Some(pair[1].index))
-            {
-                return observe(json!({"admitted": false}));
-            }
             check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
             let mut header_transactions_root = None;
             let mut header_requests_hash = None;

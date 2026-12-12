@@ -49,7 +49,8 @@ def applyResolved (fork : Fork) (chain : Word) (world : Journal) (auth : Authori
     let world := warmAddress world signer
     let old := account world signer
     if !eligible fork old || old.nonce != auth.nonce then world else
-    let refund := if old.nonce != 0 || old.balance != 0 || !old.code.isEmpty then 12500 else 0
+    -- The pinned executor checks whether the authority is present in the journal.
+    let refund := if world.accounts.any (·.address == signer) then 12500 else 0
     let code := if auth.target == 0 then [] else [0xef,0x01,0x00] ++ addressBytes auth.target
     let world := putAccount world {old with nonce := old.nonce + 1,code}
     {world with refund := world.refund + refund}
@@ -145,8 +146,14 @@ def execute (fuel : Nat) (cfg : Config) (tx : Envelope) (entry : Prepared) : Run
   let some funded := transfer world tx.signer tx.destination tx.value |
     .error "set-code message value transfer failed"
   let result ← State.run fuel cfg funded ⟨env,bytes,0,[],[],[],entry.executionGas⟩
-  return if result.stop = .success then {result with world := finalize result.world} else
-    {result with world, gas := if result.stop = .exception || result.stop = .outOfGas
+  if result.stop = .success then
+    let settled := finalize result.world
+    -- EIP-161 treats the recipient of a root message as touched, including at zero value.
+    let settled := if dead settled tx.destination then
+        {settled with accounts := settled.accounts.filter (·.address != tx.destination)} else settled
+    return {result with world := settled}
+  else
+    return {result with world, gas := if result.stop = .exception || result.stop = .outOfGas
       then 0 else result.gas}
 
 def executeSettled (fuel : Nat) (cfg : Config) (tx : Envelope) (entry : Prepared) :

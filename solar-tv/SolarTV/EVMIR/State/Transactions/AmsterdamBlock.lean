@@ -57,7 +57,6 @@ def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions 
     (sha : List Byte → List Byte := Precompiles.SHA256.hash) :
     Except String (Option Result) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam block"
-  else if !Withdrawals.wellFormed withdrawals then return none
   else
     let (before,accesses) ← match systemInputs with
       | none => pure (accounts,[])
@@ -70,7 +69,7 @@ def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions 
       else pure (some (withdrawn,0,[]))
       | return none
     let digest := if systemInputs.isSome then some requests else none
-    let accesses := withdrawals.map (fun w => ⟨w.address,none⟩) ++ post
+    let accesses := (withdrawals.filter (·.amount != 0)).map (fun w => ⟨w.address,none⟩) ++ post
     let phase : BlockAccess.Phase := ⟨transactions.length+1,result.accounts,accounts,accesses⟩
     return some {result with
       accounts, withdrawals, requestsHash := digest

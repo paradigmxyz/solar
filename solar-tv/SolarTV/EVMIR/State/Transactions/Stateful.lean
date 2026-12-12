@@ -28,7 +28,7 @@ theorem bump_instruction (cfg : Config) (world : Journal) (frame : Frame) (meter
     (fetched : frame.code[frame.pc]? = some 0x55)
     (stack : frame.stack = key :: ((cell frame.environment.address key).read world+1) :: tail)
     (schema : available cfg 0x55 = ⟨true,base,dynamic,2,0⟩)
-    (space : tail.length ≤ 1024) (writeable : frame.environment.isStatic = false)
+    (space : tail.length ≤ 1024) (writable : frame.environment.isStatic = false)
     (sentry : 2300 < meter.execution)
     (funded : (counterPrice world frame.environment.address key).debit meter = some paid) :
     (instruction cfg world frame meter).map Prod.fst = .ok
@@ -36,7 +36,7 @@ theorem bump_instruction (cfg : Config) (world : Journal) (frame : Frame) (meter
         {frame with pc := frame.pc+1,stack := tail,gas := paid.execution} paid) := by
   rw [sstore_instruction cfg world frame meter key ((cell frame.environment.address key).read world+1)
     tail fetched stack (by simp [schema]) (by simp [schema]) (by simp [schema]) space]
-  simp only [writeable, Bool.false_eq_true, ite_false, Nat.not_le.mpr sentry]
+  simp only [writable, Bool.false_eq_true, ite_false, Nat.not_le.mpr sentry]
   change ((match (counterPrice world frame.environment.address key).debit meter with
     | none => _
     | some _ => _) : Action).map Prod.fst = _

@@ -2,8 +2,9 @@ import SolarTV.EVMIR.State.Transactions.Settlement
 import SolarTV.EVMIR.State.Transactions.TrieRoots
 
 /-! EIP-4895 execution-layer withdrawals and their ordered trie commitment.
-The consensus layer supplies the validator indices, recipients and amounts.
-Withdrawals credit balances after transaction processing and charge no gas. -/
+The consensus layer supplies the indices, recipients and amounts. The execution
+layer commits the list as supplied. Withdrawals credit balances after transaction
+processing and charge no gas. -/
 
 namespace SolarTV.EVM.Transaction.Withdrawals
 open EvmRules SolarTV.Execution
@@ -17,13 +18,6 @@ structure Withdrawal where
 
 def Withdrawal.wei (withdrawal : Withdrawal) : Nat :=
   withdrawal.amount.toNat * 1_000_000_000
-
-def wellFormed : List Withdrawal → Bool
-  | [] => true
-  | first :: rest =>
-    first.amount != 0 &&
-      ((rest.head?).all fun next => next.index.toNat == first.index.toNat + 1) &&
-      wellFormed rest
 
 def Withdrawal.encode (withdrawal : Withdrawal) : List Byte :=
   TrieRoots.rlpList [
