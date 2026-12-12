@@ -510,19 +510,28 @@ fn is_cold_terminal_block(block: &Block) -> bool {
 }
 
 /// Retains the input fallthrough where an adjacent storage-writing block shares its successor.
-/// A join that itself writes storage keeps its input order: reserving it for another
-/// predecessor would move a jump before that write's gas sentry.
+/// Do not split the entry trace before a shared join that writes storage.
+/// Outside that trace, retain the input fallthrough into such joins too: a
+/// different caller taking the fallthrough would move the jump before a gas sentry.
 fn shared_store_fallthroughs(module: &Module) -> FxHashMap<BlockId, BlockId> {
+    let mut entry_trace = DenseBitSet::new_empty(module.blocks.len());
+    let mut block = BlockId::ENTRY;
+    while entry_trace.insert(block) {
+        let Some(next) = layout_successor(module, block) else { break };
+        block = next;
+    }
+
     let mut preferred = FxHashMap::default();
     for (predecessor, successor) in module.blocks.indices().zip(module.blocks.indices().skip(1)) {
         let block = &module.blocks[predecessor];
         if jump_target(block) == Some(successor)
             && !block.metadata.hotness.is_cold()
             && block.instructions.iter().any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
-            && !module.blocks[successor]
-                .instructions
-                .iter()
-                .any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
+            && !(entry_trace.contains(successor)
+                && module.blocks[successor]
+                    .instructions
+                    .iter()
+                    .any(|inst| inst.as_evm_opcode() == Some(op::SSTORE)))
         {
             preferred.insert(successor, predecessor);
         }

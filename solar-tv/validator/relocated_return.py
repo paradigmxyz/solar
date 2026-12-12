@@ -328,6 +328,7 @@ def check(paths, solar, executable, version, timeout, selector, world_path, repl
             ),
             program=pair[0],
             pair=pair,
+            native_samples=1,
             witness={
                 "calldata": bytes(fixture["calldata"]).hex(),
                 "observations": list(receipts),
@@ -339,4 +340,5 @@ def check(paths, solar, executable, version, timeout, selector, world_path, repl
         stdout=f"verified: {selector} returns with the same live data and effects ({targets})\n",
         program=pair[0],
         pair=pair,
+        native_samples=1,
     )
