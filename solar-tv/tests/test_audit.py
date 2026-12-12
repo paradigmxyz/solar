@@ -317,7 +317,9 @@ class AuditTests(unittest.TestCase):
                 sys.executable,
                 "-c",
                 """
+import json
 from pathlib import Path
+from unittest.mock import patch
 from validator import audit
 
 initial = audit.semantics()
@@ -326,6 +328,27 @@ from validator import mir
 assert callable(mir.translate)
 assert audit.semantics(loaded=True) == initial
 assert audit.semantics() != initial
+
+from validator import indexed_tables
+
+Path("layout.json").write_text(json.dumps({
+    "version": 1, "module": "Table", "artifact": "runtime",
+    "evm_version": "cancun", "code_end": 1,
+}))
+Path("source.evmir").write_text("@module Table")
+Path("bytecode.hex").write_text("00")
+with (
+    patch.object(indexed_tables, "source_model"),
+    patch.object(indexed_tables.native, "catalog", return_value={"evmir": []}),
+    patch.object(indexed_tables, "validate_layout",
+                 return_value=[({"pc": 0, "jumps": 1, "block": 0, "mask_pc": None},
+                                [0], ([(0, 0)], [0]), None, ())]),
+    patch.object(indexed_tables.encoded_table, "check", return_value={"status": "verified"}),
+):
+    assert indexed_tables.main(["layout.json", "--report", "receipt.json"]) == 2
+receipt = json.loads(Path("receipt.json").read_text())
+assert receipt["status"] == "unsupported"
+assert receipt["diagnostic"] == "semantics changed during this check"
 """,
             ],
             cwd=folder,

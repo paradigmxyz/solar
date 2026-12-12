@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import audit, encoded_table, native, world
 from .call_budget import decode_runtime
-from .check import ROOT
+from .check import INITIAL_MODEL, ROOT
 from .common import Unsupported
 
 MAX_SOURCE = 1024 * 1024
@@ -160,7 +160,7 @@ def check(manifest, replay, timeout):
         "module": layout["module"],
         "artifact": layout["artifact"],
         "evm_version": version,
-        "semantics": audit.semantics(),
+        "semantics": INITIAL_MODEL,
         "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
         "layout_sha256": hashlib.sha256(layout_text.encode()).hexdigest(),
         "bytecode_sha256": hashlib.sha256(image).hexdigest(),
