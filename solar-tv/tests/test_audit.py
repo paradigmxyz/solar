@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_cli import CLI, ROOT, SOLAR
 
 sys.path.insert(0, str(ROOT))
-from validator import audit, native
+from validator import audit, evaluate, native
 from validator import check as checker
 from validator.common import Inconclusive, Program, ReplayTimeout, Unsupported
 
@@ -38,6 +38,38 @@ class AuditTests(unittest.TestCase):
             "--report",
             str(self.path),
         ]
+
+    def test_legacy_funded_calls_keeps_unsupported_captures(self):
+        rejected = {
+            "id": "unsupported-window",
+            "paths": (Path("before.evmir"), Path("after.evmir")),
+            "layer": "evmir",
+            "pass": "peephole",
+            "target": "cancun",
+            "region": {"kind": "window", "name": "bb0", "stack_height": 0},
+            "rejection": "operation outside model",
+        }
+        with (
+            patch.object(evaluate, "inputs", return_value={}),
+            patch.object(evaluate, "compile_input", return_value=("unchanged", 0)),
+            patch.object(evaluate, "captures", return_value=[rejected]),
+            patch.object(evaluate, "check_entry") as check_entry,
+        ):
+            result = evaluate.evaluate_case(
+                {"name": "sample", "sha256": "sample"},
+                SOLAR,
+                self.path.parent / "evaluation",
+                None,
+                "0",
+                1,
+                funded_calls=True,
+            )
+        check_entry.assert_not_called()
+        (check,) = result["checks"]
+        self.assertEqual(check["status"], "unsupported")
+        self.assertEqual(check["default_status"], "unsupported")
+        report = json.loads((self.path.parent / check["report"]).read_text())
+        self.assertEqual(report["diagnostic"], rejected["rejection"])
 
     def test_verified_report_binds_context_and_input(self):
         result = subprocess.run(

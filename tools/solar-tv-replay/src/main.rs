@@ -85,6 +85,14 @@ fn main() {
         println!("{output}");
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--mir-module-model") {
+        let output = match mir_model::export_module_model() {
+            Ok(model) => json!({"version":1,"status":"ok","model":model}),
+            Err(reason) => json!({"version":1,"status":"unsupported","reason":reason}),
+        };
+        println!("{output}");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--catalog") {
         println!("{}", catalog());
         return;
@@ -344,5 +352,5 @@ fn precompiles() -> serde_json::Value {
         }
         result.insert(version.to_string(), json!(addresses));
     }
-    result.into()
+    serde_json::Value::Object(result)
 }

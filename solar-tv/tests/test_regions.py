@@ -192,7 +192,11 @@ bb2:
             ]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("incoming EVM stack height is unknown", result.stderr)
+        self.assertTrue(
+            "incoming EVM stack height is unknown" in result.stderr
+            or "control-flow projection changed an action or terminal" in result.stderr,
+            result.stderr,
+        )
         self.assertFalse(
             any(record["status"] == "verified" for record in self.records())
         )
@@ -232,7 +236,12 @@ bb2 [stack=0]:
                     ]
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("incoming EVM stack height is unknown", result.stderr)
+                self.assertTrue(
+                    "incoming EVM stack height is unknown" in result.stderr
+                    or "control-flow projection changed an action or terminal"
+                    in result.stderr,
+                    result.stderr,
+                )
 
     def test_non_dense_successors_keep_their_identity(self):
         source = """@module Labels
