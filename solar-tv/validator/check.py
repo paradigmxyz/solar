@@ -740,6 +740,10 @@ def check_mir_lowering(paths, solar, replay, version, timeout, function, verbose
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "call-budget":
+        from . import call_budget
+
+        return call_budget.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "summarize":
         return audit.summarize(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "indexed-tables":

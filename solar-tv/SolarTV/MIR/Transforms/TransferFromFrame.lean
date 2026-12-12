@@ -360,8 +360,7 @@ def argument (i width : Nat) : Operand := ⟨.argument i,.word width⟩
 def localWord (i width : Nat) : Operand := ⟨.local i,.word width⟩
 
 def targetOperand : Operand := argument 0 160
-def objectOperand : Operand := ⟨.local 6,.pointer 0⟩
-def gasOperand : Operand := localWord 3 256
+def objectOperand : Operand := ⟨.local 5,.pointer 0⟩
 
 def guard : List Instruction :=
   [⟨some 0,.word 256,none,.word,[targetOperand]⟩,
@@ -369,11 +368,10 @@ def guard : List Instruction :=
    ⟨some 2,.word 1,none,.notEqual,[localWord 1 256,⟨.constant ⟨256,0⟩,.word 256⟩]⟩]
 
 def setup : List Instruction :=
-  [⟨some 3,.word 256,some 0x5a,.context .gasSample,[]⟩,
-   ⟨some 4,.word 256,none,.word,[argument 1 160]⟩,
-   ⟨some 5,.word 256,none,.word,[argument 2 160]⟩,
-   ⟨some 6,.pointer 0,none,.abi (.encode 1 false true [false,false,false]),
-     [⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 4 256,localWord 5 256,argument 3 256]⟩]
+  [⟨some 3,.word 256,none,.word,[argument 1 160]⟩,
+   ⟨some 4,.word 256,none,.word,[argument 2 160]⟩,
+   ⟨some 5,.pointer 0,none,.abi (.encode 1 false true [false,false,false]),
+     [⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 3 256,localWord 4 256,argument 3 256]⟩]
 
 def runSteps (cfg : Config) : List Instruction → Frame → Except String Frame
   | [], frame => .ok frame
@@ -392,16 +390,13 @@ def mirEntry (evm : EVM.State.Frame) (world : Journal) (args : Inputs) : Frame :
     arguments := [.scalar ⟨160,args.token⟩,.scalar ⟨160,args.sender⟩,
       .scalar ⟨160,args.receiver⟩,.scalar ⟨256,args.amount⟩] }
 
-/-- GAS has an explicit input in the MIR semantics. The earlier sample uses a
-ledger position no later than the physical GAS, as in the call-budget proof. -/
+/-- The semantic prefix prepares the input. Only the lowered CALL samples gas. -/
 def runMirPrefix (guardOps setupOps : List Instruction) (cfg : Config)
-    (evm : EVM.State.Frame) (world : Journal) (args : Inputs)
-    (elapsed : Nat) : Except String (Option Frame) := do
+    (evm : EVM.State.Frame) (world : Journal) (args : Inputs) : Except String (Option Frame) := do
   let mid ← runSteps cfg guardOps (mirEntry evm world args)
   let condition ← read mid (localWord 2 1)
   if condition = 0 then return none
-  let timed := {cfg with layout.gasBefore := some (evm.gas-elapsed+2)}
-  return some (← runSteps timed setupOps mid)
+  return some (← runSteps cfg setupOps mid)
 
 abbrev runMir := runMirPrefix guard setup
 
@@ -482,49 +477,35 @@ private theorem guardResult (cfg : Config) (evm : EVM.State.Frame) (world : Jour
     · change (Except.ok (widenBits (if codeSize world args = 0 then 0 else 1 : BitVec 1))) = _
       simp [widenBits]
 
-private def staged (evm : EVM.State.Frame) (world : Journal) (args : Inputs) (elapsed : Nat) : Frame :=
+private def staged (evm : EVM.State.Frame) (world : Journal) (args : Inputs) : Frame :=
   let mid := guardFrame evm world args
-  let mid := widened mid 3 (BitVec.ofNat 256 (evm.gas-elapsed))
-  let mid := widened mid 4 (widenBits args.sender)
-  widened mid 5 (widenBits args.receiver)
+  let mid := widened mid 3 (widenBits args.sender)
+  widened mid 4 (widenBits args.receiver)
 
 private def finished (mid : Frame) (object : Scalar) (memory : List Byte) : Frame :=
-  {mid with memory := memory, locals := put mid.locals 6 (.scalar object)}
+  {mid with memory := memory, locals := put mid.locals 5 (.scalar object)}
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 600000 in
 private theorem setupResult (cfg : Config) (evm : EVM.State.Frame) (world : Journal)
-    (args : Inputs) (elapsed : Nat) (gasOp : cfg.available.contains 0x5a = true)
-    (memory : List Byte) (object : Word)
-    (encode : abiEncode (staged evm world args elapsed) 1 false true [false,false,false]
+    (args : Inputs) (memory : List Byte) (object : Word)
+    (encode : abiEncode (staged evm world args) 1 false true [false,false,false]
       [selector,widenBits args.sender,widenBits args.receiver,args.amount] =
-      .ok (.scalar (Scalar.ofWord 256 object),{staged evm world args elapsed with memory})) :
-    runSteps {cfg with layout.gasBefore := some (evm.gas-elapsed+2)} setup (guardFrame evm world args) =
-      .ok (finished (staged evm world args elapsed) (Scalar.ofWord 256 object) memory) := by
-  let timed := {cfg with layout.gasBefore := some (evm.gas-elapsed+2)}
+      .ok (.scalar (Scalar.ofWord 256 object),{staged evm world args with memory})) :
+    runSteps cfg setup (guardFrame evm world args) =
+      .ok (finished (staged evm world args) (Scalar.ofWord 256 object) memory) := by
   let start := guardFrame evm world args
-  let sampled := widened start 3 (BitVec.ofNat 256 (evm.gas-elapsed))
-  let sender := widened sampled 4 (widenBits args.sender)
-  let mid := staged evm world args elapsed
-  have first : instruction timed start setup[0] = effect sampled := by
-    rw [show setup[0] =
-      (⟨some 3,.word 256,some 0x5a,.context .gasSample,[]⟩ : Instruction) by rfl]
-    have available : timed.available.contains 0x5a = true := gasOp
-    simp only [instruction,Option.any_some,available,Bool.not_true,Bool.false_eq_true,ite_false,
-      List.mapM_nil,Bind.bind,Except.bind,Pure.pure,Except.pure]
-    simp only [operation,layoutOperation,timed,required,Bind.bind,Except.bind,
-      show ¬ evm.gas-elapsed+2 < 2 by omega,ite_false,
-      show evm.gas-elapsed+2-2 = evm.gas-elapsed by omega]
-    rfl
-  have second : instruction timed sampled setup[1] = effect sender := rfl
-  have third : instruction timed sender setup[2] = effect mid := rfl
-  have last : instruction timed mid setup[3] =
+  let sender := widened start 3 (widenBits args.sender)
+  let mid := staged evm world args
+  have first : instruction cfg start setup[0] = effect sender := rfl
+  have second : instruction cfg sender setup[1] = effect mid := rfl
+  have last : instruction cfg mid setup[2] =
       effect (finished mid (Scalar.ofWord 256 object) memory) := by
-    rw [show setup[3] =
-      (⟨some 6,.pointer 0,none,.abi (.encode 1 false true [false,false,false]),
-        [⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 4 256,localWord 5 256,argument 3 256]⟩ : Instruction) by rfl]
+    rw [show setup[2] =
+      (⟨some 5,.pointer 0,none,.abi (.encode 1 false true [false,false,false]),
+        [⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 3 256,localWord 4 256,argument 3 256]⟩ : Instruction) by rfl]
     simp only [instruction,Option.any_none,Bool.false_eq_true,ite_false]
-    have reads : ([⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 4 256,localWord 5 256,
+    have reads : ([⟨.constant ⟨256,selector⟩,.word 256⟩,localWord 3 256,localWord 4 256,
         argument 3 256].mapM (MIR.State.read mid)) =
         .ok [selector,widenBits args.sender,widenBits args.receiver,args.amount] := rfl
     rw [reads]
@@ -533,9 +514,8 @@ private theorem setupResult (cfg : Config) (evm : EVM.State.Frame) (world : Jour
       [selector,widenBits args.sender,widenBits args.receiver,args.amount] =
         .ok (.scalar (Scalar.ofWord 256 object),{mid with memory}) from encode]
     rfl
-  change runSteps timed (setup[0]::setup[1]::setup[2]::setup[3]::[]) start = _
-  rw [runStep _ _ _ _ _ first,runStep _ _ _ _ _ second,runStep _ _ _ _ _ third,
-    runStep _ _ _ _ _ last]
+  change runSteps cfg (setup[0]::setup[1]::setup[2]::[]) start = _
+  rw [runStep _ _ _ _ _ first,runStep _ _ _ _ _ second,runStep _ _ _ _ _ last]
   rfl
 
 private theorem codeSize_zero (world : Journal) (args : Inputs)
@@ -550,10 +530,10 @@ outside the object and returndata left by earlier calls. -/
 theorem fromEntry (cfg : Config) (evm : EVM.State.Frame) (world : Journal) (args : Inputs)
     (trace : EVM.CallBudget.Trace) (shape : trace = EVM.CallBudget.referenceTrace 6)
     (tape : List Access) (writes : tape = stores)
-    (sample available child retained words elapsed : Nat)
+    (sample available child retained words : Nat)
     (entryStack : ∃ ret rest, evm.stack = ret :: widenBits args.token :: widenBits args.sender ::
       widenBits args.receiver :: args.amount :: rest)
-    (probe : cfg.available.contains 0x3b = true) (gasOp : cfg.available.contains 0x5a = true)
+    (probe : cfg.available.contains 0x3b = true)
     (known : args.token ≠ cfg.environment.codeAddress)
     (codeBound : (account world args.token).code.length < 2^256)
     (aligned : evm.memory.length % 32 = 0) (bounded : evm.memory.length ≤ 65536)
@@ -564,14 +544,13 @@ theorem fromEntry (cfg : Config) (evm : EVM.State.Frame) (world : Journal) (args
     let p := readWord evm.memory 64
     let object := Scalar.ofWord 256 p
     ∃ frame,
-      runMir cfg evm world args elapsed = .ok (some frame) ∧
+      runMir cfg evm world args = .ok (some frame) ∧
       runBytes tape evm world = .ok (some ⟨frame.memory,frame.world,frame.returnData,args.token,
         readBytes frame.memory (p+32).toNat 100⟩) ∧
       Nonempty (FinalCallBudget.Ready (Entry.ofFrame world evm args.token) frame
         object.word (widenBits args.token) words) ∧
       MIR.State.read frame targetOperand = .ok (widenBits args.token) ∧
       readValue frame objectOperand = .ok (.scalar object) ∧
-      MIR.State.read frame gasOperand = .ok (BitVec.ofNat 256 (evm.gas-elapsed)) ∧
       readWord frame.memory 64 = p+160 := by
   let entry := Entry.ofFrame world evm args.token
   have priced := (EVM.CallBudget.exact entry heap 6).symm.trans (shape ▸ reaches)
@@ -587,7 +566,7 @@ theorem fromEntry (cfg : Config) (evm : EVM.State.Frame) (world : Journal) (args
     simp [nonempty] at eq
   obtain ⟨_,_,_,_,_,highest⟩ := FinalCallBudget.samples trace shape entry heap
     sample available child retained words 0 reaches (Nat.zero_le _)
-  let mid := staged evm world args elapsed
+  let mid := staged evm world args
   obtain ⟨memory,encoding,byteMemory,extent,limit,lengthWord,cursor⟩ :=
     encode mid (widenBits args.sender) (widenBits args.receiver) args.amount aligned bounded live heap valid
   dsimp only
@@ -598,9 +577,9 @@ theorem fromEntry (cfg : Config) (evm : EVM.State.Frame) (world : Journal) (args
     wordBits_widenBits 160 _ (by decide)
   obtain ⟨guarded,condition⟩ := guardResult cfg evm world args probe known
   obtain ⟨ret,rest,stack⟩ := entryStack
-  refine ⟨frame,?_,?_,?_,rfl,rfl,rfl,cursor⟩
+  refine ⟨frame,?_,?_,?_,rfl,rfl,cursor⟩
   · simp only [runMir,runMirPrefix,guarded,condition,Bind.bind,Except.bind,code,ite_false,
-      show (1 : Word) ≠ 0 by decide,setupResult cfg evm world args elapsed gasOp memory p encoding,
+      show (1 : Word) ≠ 0 by decide,setupResult cfg evm world args memory p encoding,
       Pure.pure,Except.pure]
     rfl
   · have offset : (p+32).toNat = p.toNat+32 := noWrap _ _ (by

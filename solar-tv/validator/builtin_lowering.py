@@ -161,15 +161,14 @@ def body_blocks(body):
     return dict(enumerate(body["blocks"]))
 
 
-def transfer_prefix(body, cut, address, obj, requested):
+def transfer_prefix(body, cut, address, obj):
     """Select the two phi-free blocks leading from helper entry to the CALL."""
     blocks = body["blocks"]
     entry, head = blocks[0], blocks[cut]
     require(
         body["params"] == [word(160)] * 3 + [word()]
         and address == {"kind": "arg", "index": 0, "type": word(160)}
-        and obj == {"kind": "local", "index": 6, "type": pointer()}
-        and requested == {"kind": "local", "index": 3, "type": word()}
+        and obj == {"kind": "local", "index": 5, "type": pointer()}
         and not entry["phis"]
         and not head["phis"],
         "transferFrom prefix differs from the proved typed interface",
@@ -385,16 +384,19 @@ def call_site(before, after, *, error=None):
         len(sites) == 1, "expected one paired semantic CALL and returndata operation"
     )
     index, (call, collect) = sites[0]
-    require(len(call["operation"]["args"]) == 3, "unexpected semantic CALL arity")
-    address, obj, requested = call["operation"]["args"]
+    implicit = error is not None
+    args = call["operation"]["args"]
+    require(len(args) == (2 if implicit else 3), "unexpected semantic CALL arity")
+    address, obj = args[:2]
+    requested = None if implicit else args[2]
     expect(
         call,
         operation(
             "extcall",
-            (address, obj, requested),
+            args,
             name="call",
             clear_word=True,
-            gas=True,
+            gas=not implicit,
             input=True,
             output_word=False,
             value=False,
@@ -405,7 +407,7 @@ def call_site(before, after, *, error=None):
     require(
         address["type"] == word(160)
         and obj["type"] == pointer()
-        and requested["type"] == word(),
+        and (implicit or requested["type"] == word()),
         "unexpected semantic CALL operand types",
     )
     samples = [
@@ -414,7 +416,9 @@ def call_site(before, after, *, error=None):
         if inst["operation"] == opcode("gas")
     ]
     require(
-        len(samples) == 1 and local(samples[0]) == requested,
+        not samples
+        if implicit
+        else len(samples) == 1 and local(samples[0]) == requested,
         "CALL must consume the unchanged GAS sample",
     )
 
@@ -438,8 +442,12 @@ def call_site(before, after, *, error=None):
         raise Unsupported("unreachable CALL expansion")
     graph = body_blocks(after)
     head = graph[cut]
-    require(len(head["instructions"]) == prefix + 9, "unexpected CALL expansion length")
-    data, length, cast, raw, rdlen, plus, and_, size, lt = head["instructions"][prefix:]
+    emitted = head["instructions"][prefix:]
+    require(len(emitted) == (10 if implicit else 9), "unexpected CALL expansion length")
+    if implicit:
+        sample = expect(emitted[2], opcode("gas"), word())
+        emitted = emitted[:2] + emitted[3:]
+    data, length, cast, raw, rdlen, plus, and_, size, lt = emitted
     # Use actual post-lowering SSA operands, then let complete normalized
     # equality verify their producer identities against the semantic side.
     for inst in (data, cast, raw):
@@ -453,6 +461,8 @@ def call_site(before, after, *, error=None):
         and actual_requested["type"] == word(),
         "unexpected lowered CALL operand types",
     )
+    if implicit:
+        require(actual_requested == sample, "CALL must consume the new GAS sample")
     data = expect(data, operation("pointer_add", [actual_obj, constant(32)]), pointer())
     length = expect(length, opcode("mload", actual_obj), word())
     cast = expect(cast, operation("word", [actual_address]), word())
@@ -522,7 +532,9 @@ def call_site(before, after, *, error=None):
         instruction(
             {
                 **call["operation"],
-                "args": [actual_address, actual_obj, actual_requested],
+                "args": [actual_address, actual_obj]
+                if implicit
+                else [actual_address, actual_obj, actual_requested],
             },
             success["index"],
             word(1),
@@ -548,7 +560,7 @@ def call_site(before, after, *, error=None):
     obj = call["operation"]["args"][1]
     prefix = None
     if error is not None:
-        prefix = transfer_prefix(before, index, address, obj, requested)
+        prefix = transfer_prefix(before, index, address, obj)
         transfer_continuation(before, index, call, collect, error)
     return address, obj, requested, prefix
 
@@ -742,7 +754,10 @@ def check(
             for inst in block["instructions"]
             if inst["operation"] == opcode("gas")
         ]
-        require(len(samples) == 1, "unexpected extra GAS observer in CALL context")
+        require(
+            len(samples) == (0 if final_call else 1),
+            "unexpected extra GAS observer in CALL context",
+        )
         kind = "contextual-call-returndata-lowering"
         boundary = (
             "identical shared SSA prefix and continuation with equal call results "
@@ -776,7 +791,8 @@ def check(
                 )
             )
         for key, value in (("address", address), ("input", input_), ("gas", gas)):
-            code = code.replace(f"{{{key}}}", mir_state.operand(value))
+            if value is not None:
+                code = code.replace(f"{{{key}}}", mir_state.operand(value))
 
     catalog = {row["name"]: row for row in native.catalog(executable, timeout)["evmir"]}
     if final_call:
@@ -963,16 +979,16 @@ theorem separateArenas (frame : Frame) (physical : List Byte) (sender receiver a
 
 theorem contextual (cfg : Config) (fuel : Nat)
     (evm : EVM.State.Frame) (world : Journal) (args : Inputs)
-    (sample available child retained words elapsed : Nat)
+    (sample available child retained words : Nat)
     (caller : Caller) (other : Word) (rest : List Word) (checkpoint : Journal)
     (stack : evm.stack = returnAddress caller :: widenBits args.token :: widenBits args.sender ::
       widenBits args.receiver :: args.amount :: rest)
     (liveWords : (callerSuffix caller).publication.words rest = .ok (liveOperands caller args.amount other))
     (_stackRoom : evm.stack.length + {extra_stack} ≤ 1024)
     (_returnDest : evm.stack.head?.any (EVM.State.validJump evm.code) = true)
-    (probe : cfg.available.contains 0x3b = true) (gasOp : cfg.available.contains 0x5a = true)
+    (probe : cfg.available.contains 0x3b = true)
     (environment : cfg.environment = evm.environment)
-    (known : args.token ≠ evm.environment.address)
+    (known : args.token ≠ evm.environment.codeAddress)
     (codeBound : (account world args.token).code.length < 2^256)
     (aligned : evm.memory.length % 32 = 0) (boundedMemory : evm.memory.length ≤ 65536)
     (live : 96 ≤ evm.memory.length)
@@ -981,18 +997,18 @@ theorem contextual (cfg : Config) (fuel : Nat)
     (limit : evm.gas ≤ 30000000) (fork : cfg.fork = .cancun)
     (reaches : EVM.CallBudget.run finalTrace (Entry.ofFrame world evm args.token) =
       .call sample available child retained words)
-    (earlier : elapsed ≤ beforeCall (Entry.ofFrame world evm args.token) 6)
     (ext : EVM.State.Config) (extFork : ext.fork = .cancun)
     (externalCfg : cfg.externalConfig = some ext)
+    (validChild : childConfig cfg = .ok ext)
     (bounded : ∀ cut outcome, runBytes finalWrites evm world = .ok (some cut) →
       byteCall ext fuel evm.environment cut child = .ok outcome →
       (readWord evm.memory 64+160).toNat + outcome.data.length + 63 ≤ 2^64-1) :
     ∃ frame,
-      runMirPrefix importedGuard importedSetup cfg evm world args elapsed = .ok (some frame) ∧
+      runMirPrefix importedGuard importedSetup cfg evm world args = .ok (some frame) ∧
       let p := readWord evm.memory 64
       let priced := withBudget cfg frame sample
-      let semantic := messageArguments priced frame (.address 0xf1 true false true false false)
-        [{address},{input},{gas}]
+      let semantic := messageArguments priced frame (.address 0xf1 false false true false false)
+        [{address},{input}]
       let raw := SolarTV.MIR.LowerAddressCall.loweredMemoryObjectArgs priced frame
         (widenBits args.token) (BitVec.ofNat 256 sample) p
       let final := executeCut ext fuel evm.environment (runBytes finalWrites evm world)
@@ -1004,9 +1020,9 @@ theorem contextual (cfg : Config) (fuel : Nat)
         (resumeMir cfg tailPrices frame.memory (invokeAndCollect priced fuel raw (lowered priced))) =
         byteContinue (callerSuffix caller) rest checkpoint final := by
   rw [guardShape,setupShape]
-  obtain ⟨frame,mir,bytes,⟨ready⟩,ha,hi,hg,cursor⟩ := fromEntry cfg evm world args finalTrace finalShape
-    finalWrites finalWritesShape sample available child retained words elapsed
-    ⟨returnAddress caller,rest,stack⟩ probe gasOp
+  obtain ⟨frame,mir,bytes,⟨ready⟩,ha,hi,cursor⟩ := fromEntry cfg evm world args finalTrace finalShape
+    finalWrites finalWritesShape sample available child retained words
+    ⟨returnAddress caller,rest,stack⟩ probe
     (environment.symm ▸ known) codeBound aligned boundedMemory live heap valid reaches
   refine ⟨frame,mir,?_⟩
   dsimp only
@@ -1020,7 +1036,7 @@ theorem contextual (cfg : Config) (fuel : Nat)
   have castTarget : (widenBits args.token).setWidth 160 = args.token :=
     wordBits_widenBits 160 _ (by decide)
   have cost := childMatches finalTrace finalShape (Entry.ofFrame world evm args.token)
-    heap limit sample available child retained words reaches cfg fork frame ext extFork externalCfg fuel
+    heap limit sample available child retained words reaches cfg fork frame ext extFork externalCfg validChild fuel
     p (widenBits args.token) ready
   rw [castTarget] at cost
   have used : invoke priced fuel raw = (do
@@ -1030,14 +1046,11 @@ theorem contextual (cfg : Config) (fuel : Nat)
       (p+160).toNat + outcome.data.length + 63 ≤ 2^64-1 := by
     rw [environment]
     exact fun outcome h => bounded cut outcome present h
-  obtain ⟨sampled,_,request,_,_,highest⟩ :=
+  obtain ⟨sampled,_,_,_,_,highest⟩ :=
     samples finalTrace finalShape (Entry.ofFrame world evm args.token)
-      heap sample available child retained words elapsed reaches earlier
+      heap sample available child retained words 0 reaches (Nat.zero_le _)
   change sample = evm.gas - beforeCall (Entry.ofFrame world evm args.token) 6 at sampled
-  change sample ≤ evm.gas-elapsed at request
   have sampleWord : (BitVec.ofNat 256 sample).toNat = sample := by
-    rw [BitVec.toNat_ofNat,Nat.mod_eq_of_lt]; omega
-  have requestWord : (BitVec.ofNat 256 (evm.gas-elapsed)).toNat = evm.gas-elapsed := by
     rw [BitVec.toNat_ofNat,Nat.mod_eq_of_lt]; omega
   have alignedCut : frame.memory.length % 32 = 0 := by rw [ready.extent]; simp
   have liveCut : 96 ≤ frame.memory.length := by
@@ -1047,12 +1060,11 @@ theorem contextual (cfg : Config) (fuel : Nat)
   have resumed := resumeMatched cfg ext fuel referencePrices frame (p+160)
     cut child retained (invoke priced fuel raw) rfl used alignedCut ready.limit liveCut cursor range
   have semanticEq :
-      invoke priced fuel (messageArguments priced frame (.address 0xf1 true false true false false)
-        [{address},{input},{gas}]) = invoke priced fuel raw := by
-    rw [SolarTV.MIR.LowerAddressCall.memoryObjectArguments _ frame {address} {input} {gas}
-      (widenBits args.token) _ (Scalar.ofWord 256 p) ha hi hg]
-    exact changeRequest cfg frame fuel (widenBits args.token) p _ _ sample fork
-      (by simpa only [requestWord] using request) (by rw [sampleWord]; exact Nat.le_refl _)
+      invoke priced fuel (messageArguments priced frame (.address 0xf1 false false true false false)
+        [{address},{input}]) = invoke priced fuel raw := by
+    exact implicitRequest cfg frame fuel {address} {input} (widenBits args.token)
+      (Scalar.ofWord 256 p) (BitVec.ofNat 256 sample) sample fork ha hi
+      (by simpa only [sampleWord] using Nat.le_refl sample)
   unfold invokeAndCollect
   rw [semanticEq,resumed]
   have published := resume_eq caller (callerSuffix caller) rest args.amount other checkpoint

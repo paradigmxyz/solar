@@ -75,6 +75,49 @@ theorem changeRequest (cfg : Config) (frame : Frame) (fuel : Nat)
     rw [cappedExternal cfg frame {frame with memory := mem} fuel target (object+32)
       (readWord mem object.toNat) a b budget fork rfl ha hb]
 
+/-- The implicit request and the balance sampled by the lowered GAS instruction
+both forward the cap once the caller has paid for a zero-value CALL. -/
+theorem implicitRequest (cfg : Config) (frame : Frame) (fuel : Nat)
+    (address input : Operand) (target : Word) (object : Scalar) (sample : Word)
+    (budget : Nat) (fork : cfg.fork = .cancun)
+    (ha : read frame address = .ok target)
+    (hi : readValue frame input = .ok (.scalar object))
+    (covers : budget ≤ sample.toNat) :
+    let priced := withBudget cfg frame budget
+    invoke priced fuel
+      (messageArguments priced frame (.address 0xf1 false false true false false) [address,input]) =
+    invoke priced fuel (LowerAddressCall.loweredMemoryObjectArgs priced frame target sample object.word) := by
+  let priced := withBudget cfg frame budget
+  have eip150 : cfg.fork.atLeast .tangerineWhistle = true := by
+    simp [fork, Fork.atLeast, Fork.ordinal]
+  have old : priced.fork.atLeast .amsterdam = false := by
+    simp [priced, withBudget, fork, Fork.atLeast, Fork.ordinal]
+  have same (ext : EVM.State.Config) (mem active : List Byte) (message : Calls.Message) (resolution : Nat) :
+      callBudget priced {frame with memory := mem} ext active message 0xf1 resolution none =
+      callBudget priced {frame with memory := mem} ext active message 0xf1 resolution (some sample) := by
+    simp only [callBudget, priced, withBudget, budgetEntry, required, Bind.bind, Except.bind,
+      Option.map_none, Option.getD_none, Option.map_some, Option.getD_some]
+    split
+    · rfl
+    · rw [LowerAddressCall.forwardSample _ _ _ _ eip150 (Nat.le_trans (Nat.sub_le ..) covers)]
+  change invoke priced fuel _ = invoke priced fuel _
+  simp [invoke, messageArguments, LowerAddressCall.loweredMemoryObjectArgs, memoryOperation,
+    ha, hi, required, value, Bind.bind, Except.bind, Functor.map, Except.map, Pure.pure, Except.pure]
+  cases memory : expand frame.memory object.word.toNat 32 with
+  | error _ => rfl
+  | ok mem =>
+    let args := [target,0,object.word+32,readWord mem object.word.toNat,0,0]
+    change external fuel priced {frame with memory := mem} 0xf1 args none =
+      external fuel priced {frame with memory := mem} 0xf1 args (some sample)
+    have hasBudget : priced.messageGas.isSome = true := rfl
+    have noMissingBudget : priced.messageGas.isNone = false := rfl
+    have eip : priced.fork.atLeast .tangerineWhistle = true := eip150
+    cases checked : childConfig priced with
+    | error _ => simp [external, checked, Bind.bind, Except.bind]
+    | ok ext =>
+      simp [external, args, checked, old, eip, hasBudget, noMissingBudget, Bind.bind, Except.bind,
+        Pure.pure, Except.pure, ← same ext]
+
 /-- Successful prefix execution determines the priced MIR input and both
 request bounds. The early sample's exact elapsed cost is immaterial after
 clipping. Its position, preceding CALL, is checked on the imported SSA. -/

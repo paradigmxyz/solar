@@ -158,6 +158,60 @@ theorem recovery (cfg : Config) (ext : EVM.State.Config) (fuel : Nat)
     rest 1 offset.word length.word input active fork extFork bound environment rfl known limit
     inputOk outputOk
 
+/-- Guarding the unknown MIR root leaves Cancun's recovery precompile unchanged.
+The caller still resumes in the original bytecode configuration. -/
+theorem recoveryGuard (cfg : EVM.State.Config) (guard : Address) (fuel : Nat)
+    (world : Journal) (frame : EVM.State.Frame) (request : Nat)
+    (offset length : Word) (rest : List Word)
+    (fork : cfg.fork = .cancun) (known : cfg.unknownCode ≠ some 1)
+    (distinct : guard ≠ 1) :
+    (do
+      let action ← EVM.MessageBoundary.staticAction {cfg with unknownCode := some guard}
+        world frame request 1 offset length 0 32 rest
+      EVM.State.advance {cfg with unknownCode := some guard}
+        (EVM.State.run fuel {cfg with unknownCode := some guard}) action) =
+    (do
+      let action ← EVM.MessageBoundary.staticAction cfg world frame request
+        1 offset length 0 32 rest
+      EVM.State.advance cfg (EVM.State.run fuel cfg) action) := by
+  let guarded := {cfg with unknownCode := some guard}
+  let code : EVM.State.ExecutionCode := ⟨1,(account world 1).code,false⟩
+  have resolved : EVM.State.executionCode cfg.fork world 1 = (code,0,warmAddress world 1) := by
+    simp [fork, code, EVM.State.executionCode, EVM.State.delegationTarget, Fork.atLeast, Fork.ordinal]
+  have guardedCode : EVM.State.executionCode guarded.fork world 1 = (code,0,warmAddress world 1) :=
+    resolved
+  have guardKnown : guarded.unknownCode ≠ some 1 := fun h => distinct (Option.some.inj h)
+  have fee : EVM.State.callBoundaryCharge guarded world ⟨.staticcall,1,0,[]⟩ 0xfa 0 0 0 =
+      EVM.State.callBoundaryCharge cfg world ⟨.staticcall,1,0,[]⟩ 0xfa 0 0 0 := rfl
+  change (do
+      let action ← EVM.MessageBoundary.staticAction guarded world frame request 1 offset length 0 32 rest
+      EVM.State.advance guarded (EVM.State.run fuel guarded) action) = _
+  simp only [EVM.MessageBoundary.staticAction, show (1 : Word).setWidth 160 = 1 by decide,
+    resolved, guardedCode, show code.address = 1 by rfl, beq_iff_eq, known, guardKnown, ite_false, fee,
+    EVM.State.withMemory, show (0 : Word).toNat = 0 from rfl,
+    show (32 : Word).toNat = 32 from rfl, Nat.zero_add, Bind.bind, Except.bind]
+  let charge := EVM.State.callBoundaryCharge cfg world ⟨.staticcall,1,0,[]⟩ 0xfa 0 0 0 +
+    EVM.State.memoryCharge frame.memory offset.toNat length.toNat
+  rw [← show charge = EVM.State.callBoundaryCharge cfg world
+    ⟨.staticcall,1,0,[]⟩ 0xfa 0 0 0 +
+      EVM.State.memoryCharge frame.memory offset.toNat length.toNat from rfl]
+  by_cases short : frame.gas < charge
+  · simp [short, EVM.State.stepExhausted, EVM.State.advance]
+  simp only [short, ite_false]
+  cases expand frame.memory offset.toNat length.toNat with
+  | error _ => rfl
+  | ok input =>
+    by_cases shortOutput : frame.gas-charge < EVM.State.memoryCharge input 0 32
+    · simp [shortOutput, EVM.State.stepExhausted, EVM.State.advance]
+    simp only [shortOutput, ite_false]
+    cases expand input 0 32 with
+    | error _ => rfl
+    | ok active =>
+      have precompile : EVM.State.precompile cfg.fork 1 = true := by rw [fork]; decide
+      simp only [EVM.State.advance, EVM.State.executeCall, show guarded.fork = cfg.fork from rfl,
+        show code.address = 1 by rfl, show code.delegated = false by rfl, precompile,
+        beq_iff_eq, known, guardKnown, ite_false, Bool.not_false, Bool.true_and, ite_true]
+
 /-- Reassemble the live physical continuation from the typed result and the
 untouched stack. A failed caller charge stops the frame before any child. -/
 def resumeWith (fuel : Nat)
