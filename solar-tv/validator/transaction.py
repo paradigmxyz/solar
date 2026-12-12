@@ -15,6 +15,7 @@ SET_CODE = "SolarTV.EVMIR.State.Transactions.SetCode"
 AMSTERDAM_MESSAGE = "SolarTV.EVMIR.State.Transactions.AmsterdamMessage"
 AMSTERDAM_BLOCK = "SolarTV.EVMIR.State.Transactions.AmsterdamBlock"
 AMSTERDAM_HEADER = "SolarTV.EVMIR.State.Transactions.AmsterdamHeader"
+AMSTERDAM_STORAGE = "SolarTV.EVMIR.State.Transactions.Storage"
 RESERVOIR = "SolarTV.EVMIR.State.Transactions.Reservoir"
 NESTED_RESERVOIR = "SolarTV.EVMIR.State.Transactions.NestedReservoir"
 
@@ -763,16 +764,28 @@ theorem matches_replay :
 
 
 def check(request, solar, timeout):
+    from .check import ROOT, build_model
+
     kind = {
         "amsterdam_transaction": "amsterdam_dynamic_fee",
         "amsterdam_block": "amsterdam_dynamic_fee_block",
     }.get(request["kind"], request["kind"])
+    module = {
+        "set_code": SET_CODE,
+        "amsterdam_dynamic_fee": AMSTERDAM_MESSAGE,
+        "amsterdam_dynamic_fee_block": AMSTERDAM_BLOCK,
+        "amsterdam_header": AMSTERDAM_HEADER,
+        "amsterdam_storage": AMSTERDAM_STORAGE,
+        "nested_reservoir": NESTED_RESERVOIR,
+    }.get(kind, RESERVOIR)
+    if not ROOT.joinpath(*module.split(".")).with_suffix(".lean").is_file():
+        raise Unsupported(
+            "transaction checking requires the fork and transaction models"
+        )
     if kind == "amsterdam_storage":
         from . import amsterdam_storage
 
         return amsterdam_storage.check(request, solar, timeout)
-    from .check import build_model
-
     helper = native.default(solar)
     replay = subprocess.run(
         [helper, "--transaction"],
@@ -782,35 +795,36 @@ def check(request, solar, timeout):
         timeout=timeout,
         check=False,
     )
-    report = json.loads(replay.stdout)
+    try:
+        report = json.loads(replay.stdout)
+    except ValueError as error:
+        raise Unsupported("transaction replay helper did not return JSON") from error
+    if not isinstance(report, dict):
+        raise Unsupported("transaction replay helper did not return an object")
     if replay.returncode or report.get("version") != 1 or report.get("status") != "ok":
         raise Unsupported(f"transaction replay: {report.get('reason', replay.stderr)}")
+    if "observation" not in report:
+        raise Unsupported("transaction replay helper did not return an observation")
     observed = report["observation"]
     with tempfile.TemporaryDirectory(prefix="solar-tv-transaction-") as folder:
         directory = Path(folder)
         if kind == "set_code":
-            module = SET_CODE
             source = set_code_source(
                 request, observed, solar, helper, timeout, directory
             )
         elif kind == "amsterdam_dynamic_fee":
-            module = AMSTERDAM_MESSAGE
             source = amsterdam_message_source(
                 request, observed, solar, helper, timeout, directory
             )
         elif kind == "amsterdam_dynamic_fee_block":
-            module = AMSTERDAM_BLOCK
             source = amsterdam_block_source(
                 request, observed, solar, helper, timeout, directory
             )
         elif kind == "amsterdam_header":
-            module = AMSTERDAM_HEADER
             source = amsterdam_header_source(request, observed)
         elif kind == "nested_reservoir":
-            module = NESTED_RESERVOIR
             source = nested_reservoir_source(request, observed)
         else:
-            module = RESERVOIR
             source = reservoir_source(request, observed)
         entry_proof.success(build_model(timeout, module), module)
         if module == AMSTERDAM_BLOCK:

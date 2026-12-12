@@ -131,7 +131,7 @@ impl<'a> Snapshot<'a> {
                 .emit()
         };
         fs::create_dir_all(self.directory).map_err(io_error)?;
-        let debug_dispatch = matches!(pass, "lower-dispatch" | "lower-checks")
+        let debug_reverts = matches!(pass, "lower-dispatch" | "lower-checks")
             && gcx.sess.opts.revert_strings.is_debug();
         if gcx.sess.opts.unstable.solar_tv_capture {
             let mut record = serde_json::json!({
@@ -143,7 +143,7 @@ impl<'a> Snapshot<'a> {
                 })),
                 "whole_pass": false,
             });
-            if debug_dispatch {
+            if debug_reverts {
                 record["debug_reverts"] = true.into();
             }
             return self.capture_pair(layer, &after, &record).map(|()| false).map_err(io_error);
@@ -165,15 +165,23 @@ impl<'a> Snapshot<'a> {
         let added_private_helper =
             matches!(pass, "lower-checks" | "lower-alloc" | "lower-builtins")
                 && rejection == Some("functions were added; interprocedural edits are not modeled");
+        // The module checker takes the explicit revert mode, even for a function-local edit.
         let prune = layer == "mir"
-            && (added_private_helper
+            && (debug_reverts
+                || added_private_helper
                 || matches!(
                     rejection,
                     Some("function was removed or its identity changed")
                         | Some("shared MIR declarations or phase changed; no function-local claim")
                         | Some("runtime dispatch was materialized")
                 ));
-        let rejection = if prefix || universal_region || prune { None } else { rejection };
+        let rejection = if debug_reverts && world.is_some() {
+            Some("explicit-world pass auditing does not bind debug revert strings")
+        } else if prefix || universal_region || prune {
+            None
+        } else {
+            rejection
+        };
         let pair = tempfile::Builder::new()
             .prefix(&format!("{layer}-"))
             .tempdir_in(std::path::absolute(self.directory).map_err(io_error)?)
@@ -209,7 +217,7 @@ impl<'a> Snapshot<'a> {
                         }
                     } else if prune {
                         command.arg("--prune");
-                        if debug_dispatch {
+                        if debug_reverts {
                             command.arg("--debug-reverts");
                         }
                     } else if let Some(region) = region {

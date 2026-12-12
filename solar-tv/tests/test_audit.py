@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_cli import CLI, ROOT, SOLAR
 
 sys.path.insert(0, str(ROOT))
-from validator import audit, evaluate, native
+from validator import audit, evaluate, native, transaction, world
 from validator import check as checker
 from validator.common import Inconclusive, Program, ReplayTimeout, Unsupported
 
@@ -38,6 +38,65 @@ class AuditTests(unittest.TestCase):
             "--report",
             str(self.path),
         ]
+
+    def test_transaction_checks_require_the_lean_model_before_replay(self):
+        with (
+            patch.object(checker, "ROOT", self.path.parent),
+            patch.object(native, "default") as replay,
+            self.assertRaisesRegex(
+                Unsupported, "requires the fork and transaction models"
+            ),
+        ):
+            transaction.check({"kind": "set_code"}, SOLAR, 15)
+        replay.assert_not_called()
+
+    def test_split_gas_world_requires_the_reservoir_model(self):
+        with self.assertRaisesRegex(
+            Unsupported, "require the Amsterdam reservoir model"
+        ):
+            world.translate(
+                "@module C\nbb0:\n  stop\n",
+                "evmir",
+                SOLAR,
+                "amsterdam",
+                {"reservoir": 1},
+                15,
+            )
+
+    def test_evaluation_keeps_the_revert_mode_for_lower_checks(self):
+        captured = {
+            "id": "debug-check",
+            "paths": (self.before, self.after),
+            "layer": "mir",
+            "pass": "lower-checks",
+            "target": "cancun",
+            "region": {"kind": "function", "name": "f", "stack_height": None},
+            "rejection": None,
+            "debug_reverts": True,
+        }
+
+        def check_capture(command, _root, _timeout):
+            self.assertEqual(command[-2:], ["--prune", "--debug-reverts"])
+            command[command.index("--report") + 1].write_text(
+                '{"version":1,"status":"unsupported"}'
+            )
+            return subprocess.CompletedProcess(command, 2, "", "unsupported")
+
+        with (
+            patch.object(evaluate, "inputs", return_value={}),
+            patch.object(evaluate, "compile_input", return_value=("unchanged", 0)),
+            patch.object(evaluate, "captures", return_value=[captured]),
+            patch.object(evaluate, "run", side_effect=check_capture) as run,
+        ):
+            evaluate.evaluate_case(
+                {"name": "sample", "sha256": "sample"},
+                SOLAR,
+                self.path.parent / "evaluation",
+                None,
+                "0",
+                1,
+            )
+        run.assert_called_once()
 
     def test_funded_calls_keeps_unsupported_captures(self):
         rejected = {
