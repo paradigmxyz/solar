@@ -172,6 +172,8 @@ import SolarTV.MIR.Transforms.LowerAbiEncode
 import SolarTV.MIR.Transforms.LowerAbiEncode.ZeroCopy
 import SolarTV.MIR.Transforms.LowerAddressCall
 import SolarTV.MIR.Transforms.LowerAlloc
+import SolarTV.MIR.Transforms.LowerAllocHelper
+import SolarTV.MIR.Transforms.LowerAllocStage
 import SolarTV.MIR.Transforms.LowerIntegers
 import SolarTV.MIR.Transforms.LowerReturndata
 import SolarTV.MIR.Transforms.LowerSlices

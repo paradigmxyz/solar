@@ -1395,11 +1395,6 @@ def check(
         immutable_scope = lower_immutables.bind(models[0], tables, interfaces, function)
     elif interfaces[0] != interfaces[1]:
         raise Unsupported("MIR CFG proof changed shared declarations or interfaces")
-    nonfresh = (
-        lower_alloc.nonfresh_activations(models[0])
-        if lowering == "lower-alloc"
-        else set()
-    )
     prefix = (
         PRELUDE
         + """
@@ -1479,7 +1474,6 @@ set_option maxHeartbeats 2000000
 #print axioms MIR.LowerAlloc.free_pointer_request
 #print axioms MIR.LowerAlloc.Stage.bump_guard
 #print axioms MIR.LowerAlloc.Stage.load_bump
-#print axioms MIR.LowerAlloc.Stage.floor_bump
 """
         if helper is not None:
             setup += """
@@ -1566,7 +1560,6 @@ set_option maxHeartbeats 2000000
                     a,
                     b,
                     helper["id"] if helper else None,
-                    allow_floor=a["id"] not in nonfresh,
                 )
             elif lowering == "lower-immutables":
                 expanded = []

@@ -110,16 +110,8 @@ def materialize(body, choices, helper=None):
         seq.append(instruction(op, index, ty))
         return local(index, ty)
 
-    def cursor(seq, mode, out):
-        if mode == "floor":
-            op = {
-                "kind": "layout",
-                "query": "heap_floor",
-                "function": body["return_buffer"],
-                "args": [],
-            }
-        else:
-            op = {"kind": "opcode", "name": "mload", "args": [constant(64)]}
+    def cursor(seq, out):
+        op = {"kind": "opcode", "name": "mload", "args": [constant(64)]}
         value = emit(seq, op)
         pointer = emit(seq, {"kind": "word", "args": [value]}, POINTER, out)
         return value, pointer
@@ -146,7 +138,7 @@ def materialize(body, choices, helper=None):
             if kind == "free_pointer":
                 if op["args"] or mode == "helper":
                     raise Unsupported("unmodeled cursor read")
-                cursor(seq, mode, out)
+                cursor(seq, out)
                 continue
             if len(op["args"]) != 1 or op["args"][0]["type"] != WORD:
                 raise Unsupported("allocation size must be a word")
@@ -163,7 +155,7 @@ def materialize(body, choices, helper=None):
                     out,
                 )
             else:
-                word, pointer = cursor(seq, mode, out)
+                word, pointer = cursor(seq, out)
                 if op["checked"]:
                     more, end, invalid = checked_ops(word, size, next_local)
                     seq.extend(more)
@@ -193,34 +185,8 @@ def materialize(body, choices, helper=None):
     return body, counts
 
 
-def nonfresh_activations(module):
-    """Creation can lay out constructor arguments below the live pointer."""
-    functions = {body["id"]: body for body in module["functions"]}
-    constructor = module["constructor"]
-    pending = [] if constructor is None else [constructor]
-    creation = set()
-    while pending:
-        index = pending.pop()
-        if index in creation:
-            continue
-        if index not in functions:
-            raise Unsupported("MIR creation calls an unknown allocation context")
-        creation.add(index)
-        for block in functions[index]["blocks"]:
-            pending.extend(
-                op["function"]
-                for inst in block["instructions"]
-                if (op := inst["operation"])["kind"] == "call"
-            )
-            term = block["terminator"]
-            if term["kind"] == "tail_call":
-                pending.append(term["function"])
-    if (dispatch := module["dispatch_entry"]) is not None:
-        creation.add(dispatch)
-    return creation
-
-
-def materialize_pair(before, after, helper, *, allow_floor):
+def materialize_pair(before, after, helper):
+    # A placement floor needs a proof that slot 64 still holds it at this site.
     if before == after:
         return before, Counter()
     choices = []
@@ -232,7 +198,6 @@ def materialize_pair(before, after, helper, *, allow_floor):
             if op["kind"] == "allocate":
                 choices.append(
                     ["fmp"]
-                    + (["floor"] if allow_floor else [])
                     + (["helper"] if op["checked"] and helper is not None else [])
                     + ["keep"]
                 )
