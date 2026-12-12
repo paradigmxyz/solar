@@ -127,8 +127,12 @@ class ReplayFixTests(unittest.TestCase):
                 report,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
+            record = json.loads(report.read_text())
+            self.assertEqual(record["world"]["native_samples"], 1)
+            self.assertEqual(record["evidence"], "kernel-and-rust-replay")
             self.assertEqual(
-                json.loads(report.read_text())["world"]["native_samples"], 0
+                record["witness"]["observations"],
+                record["witness"]["native_observations"],
             )
         folder = ROOT / "examples/evmir/storage"
         with tempfile.TemporaryDirectory() as tmp:

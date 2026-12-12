@@ -8,7 +8,7 @@ Independent replay reparses the original MIR and executes the Rust interpreter.
 import json
 import subprocess
 
-from . import native, world
+from . import mir_layout, native, world
 from . import operations as ops
 from .common import Program, Unsupported, literal
 
@@ -169,6 +169,10 @@ def operation(value, definitions):
         elif name in {"sload", "sstore", "tload", "tstore"}:
             expression = f".storage {'true' if name.startswith('t') else 'false'} {'true' if name.endswith('store') else 'false'}"
         elif name in {
+            "codesize",
+            "codecopy",
+            "address",
+            "origin",
             "caller",
             "callvalue",
             "gasprice",
@@ -207,6 +211,35 @@ def operation(value, definitions):
         expression = (
             f".{tag} ({value_type(value['aggregate_type'])}) {number(value['index'])}"
         )
+    elif kind == "layout":
+        query = value["query"]
+        if query in {"heap_floor", "frame_address"}:
+            name = value["function"]
+            if not name.isascii():
+                raise Unsupported("non-ASCII placement function name")
+            tag = "heapFloor" if query == "heap_floor" else "frameAddress"
+            tail = "" if query == "heap_floor" else " " + number(value["offset"], 2**64)
+            expression = f".context (.{tag} {json.dumps(name)}{tail})"
+        elif query == "constructor":
+            expression = (
+                f".context (.constructorRange {'true' if value['end'] else 'false'})"
+            )
+        elif query == "data_size":
+            expression = f".context (.dataSize {number(value['id'])} {number(value['addend'], 2**64)} {'true' if value['aligned'] else 'false'})"
+        elif query in {"immutable_read", "immutable_store", "library"}:
+            tag = {
+                "immutable_read": "immutableRead",
+                "immutable_store": "immutableStore",
+                "library": "library",
+            }[query]
+            tail = (
+                f" {number(value['width'], 257)} {'true' if value['signed'] else 'false'}"
+                if query == "immutable_read"
+                else ""
+            )
+            expression = f".context (.{tag} {number(value['id'])}{tail})"
+        else:
+            raise Unsupported("unknown MIR layout query")
     elif kind == "load_storage_array":
         element = value["element"]
         tag = {
@@ -463,11 +496,16 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         if not fixture.get("message_gas")
         else "some [" + ",".join(map(str, fixture["message_gas"])) + "]"
     )
+    layout = (
+        mir_layout.expression(fixture["mir_layout"])
+        if "mir_layout" in fixture
+        else "{}"
+    )
     config += (
         f"def mirWorldConfig : MIR.State.Config := "
         f"⟨.{version},{env},{world.context_expression(fixture)},"
         f"[{','.join(available)}],{'true' if entry else 'false'},128,"
-        f"{external_config},{fixture['creation_gas']},({{}} : MIR.State.Layout),"
+        f"{external_config},{fixture['creation_gas']},({layout} : MIR.State.Layout),"
         f"[],false,{message_gas}⟩\n"
     )
     boundary_inputs = []

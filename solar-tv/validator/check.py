@@ -188,7 +188,16 @@ def load(
         try:
             program = mir.translate(projection)
         except Unsupported as error:
-            if str(error) != "expected one integer-returning MIR function":
+            reason = str(error)
+            stateful = reason in {
+                "expected one integer-returning MIR function",
+                "expected integer arguments",
+            } or reason.startswith("unmodeled MIR instruction:")
+            scoped = function is not None and (
+                reason in {"cyclic MIR control flow", "MIR path expansion limit"}
+                or reason.startswith("unmodeled MIR terminator:")
+            )
+            if not (stateful or scoped):
                 raise
             from . import mir_symbolic
 
@@ -569,6 +578,19 @@ def check(
         )
 
 
+def check_mir_widths(paths, solar, replay, version, timeout, function):
+    from . import mir_cfg, width_guards
+
+    if not width_guards.matches(paths, function):
+        return None
+    try:
+        return mir_cfg.check(
+            paths, solar, replay, version, timeout, function, width_checks=True
+        )
+    except Unsupported:
+        return None
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "summarize":
         return audit.summarize(sys.argv[2:])
@@ -672,6 +694,7 @@ def main() -> int:
         region=args.region,
         prefix=args.prefix,
         prune=args.prune,
+        valid_heap=args.valid_heap,
         stack_height=args.stack_height,
         world=args.world,
     )
@@ -711,10 +734,20 @@ def main() -> int:
             region=args.region,
             prefix=args.prefix,
             prune=args.prune,
+            valid_heap=args.valid_heap,
             stack_height=args.stack_height,
             world=args.world,
         )
         paths = (args.before, args.after)
+        scoped_mir = (
+            args.ir == "mir"
+            and args.function is not None
+            and args.world is None
+            and gas_mode is None
+            and not args.interaction_trace
+        )
+        if args.valid_heap and not scoped_mir:
+            raise Unsupported("--valid-heap requires an unpriced MIR function proof")
         if args.entry_trace:
             if (
                 args.ir != "evmir"
@@ -824,6 +857,29 @@ def main() -> int:
                 args.region,
             )
             programs = list(result.pair)
+        elif args.valid_heap:
+            from . import mir_cfg
+
+            result = mir_cfg.check(
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.function,
+                valid_heap=True,
+            )
+            programs = list(result.pair)
+        elif (
+            scoped_mir
+            and (
+                result := check_mir_widths(
+                    paths, solar, rust_replay, version, args.timeout, args.function
+                )
+            )
+            is not None
+        ):
+            programs = list(result.pair)
         else:
             try:
                 programs = [
@@ -842,35 +898,6 @@ def main() -> int:
                     )
                     for path in (args.before, args.after)
                 ]
-            except Unsupported as error:
-                if (
-                    args.ir != "mir"
-                    or not args.function
-                    or args.world is not None
-                    or gas_mode is not None
-                    or str(error)
-                    not in {
-                        "cyclic MIR control flow",
-                        "MIR path expansion limit",
-                        "symbolic MIR cycles require an invariant",
-                        "recursive symbolic MIR calls require an invariant",
-                        "MIR source: GAS requires an isolated opcode window",
-                    }
-                ):
-                    raise
-                from . import mir_cfg
-
-                result = mir_cfg.check(
-                    paths,
-                    solar,
-                    rust_replay,
-                    version,
-                    args.timeout,
-                    args.function,
-                    valid_heap=args.valid_heap,
-                )
-                programs = list(result.pair)
-            if result is None:
                 result = check(
                     programs[0],
                     programs[1],
@@ -879,6 +906,32 @@ def main() -> int:
                     replay_executable=rust_replay,
                     verbose=args.verbose,
                 )
+            except (Unsupported, subprocess.TimeoutExpired) as error:
+                if not scoped_mir or isinstance(error, Inconclusive):
+                    raise
+                from . import mir_cfg
+
+                # A rejected scalar import or unclosed direct proof can still
+                # have an action-by-action certificate. A witness disagreement
+                # must keep its original status.
+                if isinstance(error, subprocess.TimeoutExpired):
+                    if not mir_cfg.changed_control(paths, args.function):
+                        raise
+                elif not (
+                    programs
+                    and any(program.symbolic_mir for program in programs)
+                    or str(error)
+                    in {
+                        "symbolic MIR cycles require an invariant",
+                        "recursive symbolic MIR calls require an invariant",
+                        "MIR source: GAS requires an isolated opcode window",
+                    }
+                ):
+                    raise
+                result = mir_cfg.check(
+                    paths, solar, rust_replay, version, args.timeout, args.function
+                )
+                programs = list(result.pair)
     except (Unsupported, OSError, subprocess.TimeoutExpired) as error:
         status = (
             "timeout"

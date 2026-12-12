@@ -46,8 +46,10 @@ pub(super) struct Input {
     gas_policy: Option<String>,
     #[serde(default)]
     creation_gas: Vec<u64>,
-    #[serde(default, rename = "message_gas")]
-    _message_gas: Vec<u64>,
+    #[serde(default)]
+    message_gas: Option<Vec<u64>>,
+    #[serde(default)]
+    mir_layout: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +189,8 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
         || input.memory.size != 0
         || !input.memory.data.is_empty()
         || !input.creation_gas.is_empty()
+        || input.message_gas.as_ref().is_some_and(|budgets| !budgets.is_empty())
+        || input.mir_layout.is_some()
         || input.accounts.iter().any(|account| {
             account.code.len() > 65536 || account.storage.len() > 64 || account.transient.len() > 64
         })

@@ -45,6 +45,10 @@ MIR_UNFOLD = (
 )
 
 
+class NoWorldEvidence(Inconclusive):
+    """The proof did not close and no concrete pattern established a mismatch."""
+
+
 def check(
     a: Program,
     b: Program,
@@ -89,12 +93,15 @@ def check(
 
     def relation(left, right):
         if direct_mir:
-            return f"MIR.State.equivalent ({left}) ({right})"
+            return (
+                f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
+                f"(MIR.State.withinReplayMemory ({right}))"
+            )
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
         return (
-            f"MIR.State.describe ({term})"
+            f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
             if direct_mir
             else f"EVM.State.describe tvWorldConfig .{policy} ({term})"
         )
@@ -105,11 +112,24 @@ def check(
     unfold = MIR_UNFOLD if direct_mir else UNFOLD
     if not a.inputs:
         proof = "  decide +kernel\n"
+    elif direct_mir and len(widths) <= 4 and all(width == 1 for width in widths):
+        # Exhaust the complete Boolean domain in the kernel.
+        proof = "  have bits : ∀ x : BitVec 1, x = 0 ∨ x = 1 := by decide +kernel\n"
+        for name in a.inputs:
+            proof += (
+                f"  all_goals have cases := bits {name}\n"
+                f"  all_goals rcases cases with zero | one\n"
+                f"  all_goals subst {name}\n"
+            )
+        proof += "  all_goals decide +kernel\n"
     elif direct_mir:
+        # Preserve symbolic shifts instead of recursively reducing Nat multiplication.
+        declarations += "attribute [local irreducible] Nat.mul\n"
         # Normalize each execution before comparing it. Keep byte memory abstract
         # for the range-proved read/write laws; expanding every symbolic byte
         # before reading a disjoint FMP word loses that useful structure.
-        abstract = MIR_UNFOLD
+        # A fixed slot can reduce even when other frame values are symbolic.
+        abstract = unfold + ", MIR.State.fixedSlot"
         for name in (
             "before",
             "after",
@@ -124,12 +144,13 @@ def check(
         # Compare observation fields before simplifying their contents. Identical
         # account/access sets need no repeated normalization under symbolic bytes.
         # Splitting a guard can expose a continuation, so normalize again there.
-        finish = f"<;> (repeat (first | split | intro _)); all_goals simp_all [{abstract}, MIR.State.equivalent, MIR.State.observe] <;> first | rfl | omega"
+        # Normalize completed word observations if the existing solvers cannot
+        # close equality, including operand order after closed memory reads.
+        finish = f"  repeat (split_mir_guard <;> simp_all [{abstract}, MIR.State.equivalent, MIR.State.observe, Nat.add_comm] <;> try omega)\n  all_goals first | rfl | omega | (solve | simp [MIR.State.equivalent, MIR.State.observe, BitVec.add_comm, Nat.add_comm])\n"
         proof = (
             "  unfold before after\n"
             f"  conv => arg 1; simp [{abstract}]\n"
-            f"  conv => arg 2; simp [{abstract}]\n"
-            f"  simp only [MIR.State.equivalent, MIR.State.observe, MIR.State.Observation.mk.injEq, and_true, true_and, eq_self] {finish}\n"
+            f"  conv => arg 2; simp [{abstract}]\n" + finish
         )
     else:
         proof = (
@@ -222,35 +243,26 @@ def check(
                 raise Inconclusive(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
-            native_outputs = None
+            independent = native.replay(
+                a, b, values, executable=replay_executable, timeout=timeout
+            )
             try:
-                independent = native.replay(
-                    a, b, values, executable=replay_executable, timeout=timeout
+                native_outputs = [
+                    json.loads(line) for line in independent["observations"]
+                ]
+            except ValueError:
+                raise Inconclusive("invalid native world observations") from None
+            if outputs != native_outputs:
+                raise Inconclusive(
+                    f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
                 )
-            except Unsupported as error:
-                # The Lean model defines direct MIR child messages; the native helper only
-                # carries the scalar host fragment. Keep the kernel result, without claiming
-                # an independent replay, instead of turning every such scenario inconclusive.
-                if "external messages are not modeled" not in str(error):
-                    raise
-            else:
-                try:
-                    native_outputs = [
-                        json.loads(line) for line in independent["observations"]
-                    ]
-                except ValueError:
-                    raise Inconclusive("invalid native world observations") from None
-                if outputs != native_outputs:
-                    raise Inconclusive(
-                        f"Lean and native world execution disagree\nLean: {outputs}\nNative: {native_outputs}"
-                    )
             if verified:
                 return audit.Result(
                     "verified",
                     "verified\n",
                     program=a,
                     pair=(a, b),
-                    native_samples=1 if native_outputs is not None else 0,
+                    native_samples=1,
                 )
             descriptions = [
                 json.dumps(value, separators=(",", ":")) for value in outputs
@@ -265,18 +277,18 @@ def check(
                     descriptions[1],
                     replay_command,
                     verbose=verbose,
-                    native_checked=native_outputs is not None,
+                    native_checked=True,
                 ),
                 program=a,
                 pair=(a, b),
-                native_samples=1 if native_outputs is not None else 0,
+                native_samples=1,
                 witness={
                     "inputs": dict(zip(a.inputs, map(str, values), strict=True)),
                     "observations": outputs,
                     "native_observations": native_outputs,
                 },
             )
-        raise Inconclusive(
+        raise NoWorldEvidence(
             "Lean could not prove or replay the explicit-world pair\n"
             + log
             + "\nConcrete replay diagnostics\n"

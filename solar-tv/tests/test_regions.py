@@ -237,10 +237,11 @@ bb2 [stack=0]:
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(
-            "incoming EVM stack height is unknown" in result.stderr
-            or "control-flow projection changed an action or terminal" in result.stderr,
-            result.stderr,
-        )
+                    "incoming EVM stack height is unknown" in result.stderr
+                    or "control-flow projection changed an action or terminal"
+                    in result.stderr,
+                    result.stderr,
+                )
 
     def test_non_dense_successors_keep_their_identity(self):
         source = """@module Labels

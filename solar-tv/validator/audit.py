@@ -153,6 +153,15 @@ def record(
                     "abstract MIR operations unpriced; no physical gas, backend placement or whole-contract claim",
                 ]
             )
+        elif program and program.scope == "mir-cfg-flow":
+            assumptions.append(program.import_evidence["boundary"])
+            if program.import_evidence["kind"] in {
+                "kernel-checked-valid-heap-read-reuse",
+                "kernel-checked-private-cursor-store",
+            }:
+                assumptions.append(
+                    "initialized logical MIR entry with a valid heap cursor and bounded compiler heap floor"
+                )
         elif layer == "mir":
             assumptions.append("acyclic scalar MIR; no implicit backend frame setup")
         else:
@@ -233,7 +242,13 @@ def record(
             else "unpriced-structural"
             if program
             and program.scope
-            in {"source-identity", "cfg-flow", "continuation-flow", "layout-flow"}
+            in {
+                "source-identity",
+                "cfg-flow",
+                "continuation-flow",
+                "layout-flow",
+                "mir-cfg-flow",
+            }
             else "fixture-effects"
             if program and program.world
             else "sufficient"

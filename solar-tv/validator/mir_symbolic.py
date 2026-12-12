@@ -522,6 +522,8 @@ def counterexample(a, b, timeout, replay_command, executable, verbose):
                 replay_executable=executable,
                 verbose=verbose,
             )
+        except world_check.NoWorldEvidence:
+            continue
         except Inconclusive:
             raise
         except Unsupported:
