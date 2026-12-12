@@ -81,10 +81,10 @@ difficulty/randomness, block history, fees, blob hashes, chain ID and SLOTNUM.
 EXTCODECOPY reads account bytes with padding and memory/access gas. From Prague,
 EIP-7702 designators resolve once for execution; their target access costs/warmth
 and call contexts are replayed independently. Authorization processing precedes
-the entry model. Amsterdam admits environment/scalar/memory execution only;
-state/account/call gas and fixtures with a separate state reservoir remain
-unsupported. A zero `Missing` count does not make
-every EVM operation valid in arbitrary windows, forks or worlds.
+the entry model. Ordinary Amsterdam world checks use the environment, scalar
+and memory fragment. A fixture with `reservoir` uses the Amsterdam split-gas
+model and replays the compiled entry with exact execution and state balances.
+Operation admission depends on the window, fork, and world.
 
 [MIR/State/](SolarTV/MIR/State/) executes typed SSA directly, with scalar memory
 pointers, persistent/transient cells, context, logs, terminal outcomes and cyclic
@@ -147,19 +147,26 @@ fixture/configuration hashes; direct MIR audits have no runtime-image hashes.
 See the [world mode](README.md#storage-calls-and-creation)
 for admitted forks, limits, observables and gas policies.
 
+The `solar-tv transaction` command checks bounded Prague and Osaka SetCode
+fixtures and Amsterdam message, block, and gas-settlement fixtures against
+Lean and the pinned `evm2` replay. Block checks use the withdrawal list supplied
+by the caller, commit its order in the withdrawals trie, and apply its balance
+credits after transactions. Consensus-layer withdrawal eligibility is outside
+this check.
+
 ## Remaining work
 
 1. Generalize fixed-world proofs to arbitrary symbolic accounts and aliases.
    Generalize direct MIR message proofs beyond explicit CREATE budgets and
    the no-clipping CALL precondition; model root reentry through MIR entry semantics.
-2. Add transaction admission and EIP-7702 authorization processing, beyond
-   execution of already-delegated account state.
+2. Expand transaction admission and authorization coverage beyond the supported
+   envelope types and bounded fixtures.
 3. Generalize calldata/returndata/program-data access and physical code layout
    from complete-entry execution to arbitrary local windows.
 4. Complete MIR frames, backend allocation layouts, storage layouts and ABI helpers
    against independent semantics, rather than assuming their lowering is correct.
-5. Extend dynamic gas and state execution beyond Istanbul–Osaka, including
-   Amsterdam's two-resource state gas. Expand differential boundary coverage.
+5. Expand differential boundary coverage for Amsterdam's execution and state
+   gas, including more nested-frame and block settlement paths.
 
 Unsupported semantics remain explicit. A local proof does not establish
 whole-contract equivalence or an all-input correspondence theorem for the Rust
