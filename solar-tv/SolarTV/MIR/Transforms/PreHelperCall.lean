@@ -42,11 +42,11 @@ theorem preparedCall (cfg : Config) (ext : EVM.State.Config) (work : Nat)
     (mir : Frame) (physical : EVM.State.Frame) (rest : List Word)
     (request target offset length out outSize : Word) (input active : List Byte)
     (fork : cfg.fork = .cancun) (extFork : ext.fork = .cancun)
-    (bound : cfg.externalConfig = some ext)
+    (bound : childConfig cfg = .ok ext)
     (environment : physical.environment = cfg.environment)
     (memory : physical.memory = mir.memory)
     (known : ext.unknownCode ≠ some (target.setWidth 160))
-    (limit : request.toNat ≤ 30000000)
+    (_limit : request.toNat ≤ 30000000)
     (inputOk : expand mir.memory offset.toNat length.toNat = .ok input)
     (outputOk : expand input out.toNat outSize.toNat = .ok active) :
     project mir (do
@@ -66,14 +66,14 @@ theorem preparedCall (cfg : Config) (ext : EVM.State.Config) (work : Nat)
   have selected : (List.replicate (mir.messageGas.length+1) physical.gas)[mir.messageGas.length]? =
       some physical.gas := by simp
   have current : (withBudget cfg mir physical.gas).fork = .cancun := fork
-  have configured : (withBudget cfg mir physical.gas).externalConfig = some ext := bound
+  have configured : childConfig (withBudget cfg mir physical.gas) = .ok ext := bound
   have old : Fork.cancun.atLeast .amsterdam = false := by decide
   have inputPhysical : expand physical.memory offset.toNat length.toNat = .ok input := memory ▸ inputOk
   simp only [zeroCall, extFork, addressEq, codeEq, codeAddress,
     beq_iff_eq, knownAddress, ite_false]
   rw [CallDebit.prepare_eq ext mir.world physical ⟨.call,address,0,[]⟩ 0xf1 0 input active
     offset.toNat length.toNat out.toNat outSize.toNat inputPhysical outputOk]
-  simp [external, configured, current, old, required, Nat.not_lt.mpr limit,
+  simp [external, configured, current, old,
     inputOk, outputOk, codeEq, addressEq, Bind.bind, Except.bind, Pure.pure, Except.pure]
   let price := EVM.State.callBoundaryCharge ext mir.world message 0xf1 0
     (memoryWords mir.memory) (memoryWords active)

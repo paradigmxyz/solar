@@ -21,9 +21,7 @@ def encode_request(request: dict) -> bytes:
     return encoded
 
 
-def replay_request(
-    a: Program, b: Program, values: list[int], **world_options
-) -> bytes:
+def replay_request(a: Program, b: Program, values: list[int], **world_options) -> bytes:
     request = {
         "version": 1,
         "kind": a.interface[1]

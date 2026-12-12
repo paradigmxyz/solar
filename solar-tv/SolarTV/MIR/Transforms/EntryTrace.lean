@@ -79,8 +79,8 @@ private def render (expression : Expr) : TermElabM String := do
     return doc.pretty 180
 
 open Term in
-elab "export_prefix " step:term " from " start:term " shared " share:term
-    " world " envId:ident " width " w:num " fuel " f:num " skip " skip:num " limit " limit:num : command =>
+elab "export_prefix " step:term ", " start:term ", " share:term ", " envId:ident
+    ", " w:num ", " f:num ", " skip:num ", " limit:num : command =>
   liftTermElabM do
     let step ← elabTerm step none
     let start ← elabTerm start none
@@ -126,7 +126,7 @@ private def hashInputs {S R : Type} (step : Trace.Step S R) (input : S → Optio
       hashInputs step input remaining next found
 
 open Term in
-elab "export_hashes " step:term " from " start:term " using " inspect:term " fuel " f:num : command =>
+elab "export_hashes " step:term ", " start:term ", " inspect:term ", " f:num : command =>
   liftTermElabM do
     let step ← elabTerm step none
     let start ← elabTerm start none

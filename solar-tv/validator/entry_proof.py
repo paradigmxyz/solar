@@ -249,8 +249,8 @@ def checked_hashes(prove, base, layers, timeout):
         "afterTail": "(mirHashInput afterFunctions)",
     }
     recipe = setup + "".join(
-        f"export_hashes ({label}With SolarTV.Keccak.hash) from {label}Start "
-        f"using {inspect[label]} fuel {fuel}\n"
+        f"export_hashes ({label}With SolarTV.Keccak.hash), {label}Start, "
+        f"{inspect[label]}, {fuel}\n"
         for label, _, _, fuel in layers
     )
     output = success(prove(base + "Hashes", recipe, timeout), base + " hashes")
@@ -304,9 +304,8 @@ def phase(prove, base, layers, timeout):
             name = f"{base}{label}Proposals{start}"
             proposed = (
                 f"import {memo}\n{HEADER}"
-                f"export_prefix {label}Step from {label}Start "
-                f"shared (code.bytes) world env width {WIDTH} fuel {fuel} "
-                f"skip {start} limit {PROPOSAL_BATCH}\n"
+                f"export_prefix {label}Step, {label}Start, (code.bytes), env, "
+                f"{WIDTH}, {fuel}, {start}, {PROPOSAL_BATCH}\n"
             )
             batch, final = json.loads(success(prove(name, proposed, timeout), name))
             middle.extend(batch)

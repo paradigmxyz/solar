@@ -27,11 +27,11 @@ theorem prepared (cfg : Config) (ext : EVM.State.Config) (fuel : Nat)
     (mir : Frame) (physical : EVM.State.Frame) (rest : List Word)
     (target offset length : Word) (input active : List Byte)
     (fork : cfg.fork = .cancun) (extFork : ext.fork = .cancun)
-    (bound : cfg.externalConfig = some ext)
+    (bound : childConfig cfg = .ok ext)
     (environment : physical.environment = cfg.environment)
     (memory : physical.memory = mir.memory)
     (known : ext.unknownCode ≠ some (target.setWidth 160))
-    (limit : physical.gas ≤ 30000000)
+    (_limit : physical.gas ≤ 30000000)
     (inputOk : expand mir.memory offset.toNat length.toNat = .ok input)
     (outputOk : expand input 0 32 = .ok active) :
     project mir (do
@@ -54,7 +54,7 @@ theorem prepared (cfg : Config) (ext : EVM.State.Config) (fuel : Nat)
   have selected : (List.replicate (mir.messageGas.length+1) physical.gas)[mir.messageGas.length]? =
       some physical.gas := by simp
   have current : (withBudget cfg mir physical.gas).fork = .cancun := fork
-  have configured : (withBudget cfg mir physical.gas).externalConfig = some ext := bound
+  have configured : childConfig (withBudget cfg mir physical.gas) = .ok ext := bound
   have old : Fork.cancun.atLeast .amsterdam = false := by decide
   have inputPhysical : expand physical.memory offset.toNat length.toNat = .ok input :=
     memory ▸ inputOk
@@ -63,7 +63,7 @@ theorem prepared (cfg : Config) (ext : EVM.State.Config) (fuel : Nat)
     show (32 : Word).toNat = 32 from rfl]
   rw [CallDebit.prepare_eq ext mir.world physical ⟨.staticcall,address,0,[]⟩ 0xfa 0 input active
     offset.toNat length.toNat 0 32 inputPhysical outputOk]
-  simp [external, configured, current, old, required, available, Nat.not_lt.mpr limit,
+  simp [external, configured, current, old,
     inputOk, outputOk, codeEq, addressEq,
     Bind.bind, Except.bind, Pure.pure, Except.pure]
   -- Pricing depends on the destination, value and memory, independently of
@@ -122,7 +122,7 @@ theorem recovery (cfg : Config) (ext : EVM.State.Config) (fuel : Nat)
     (readSlice : readValue mir inputArg = .ok (.aggregate [.scalar offset,.scalar length]))
     (available : cfg.available.contains 0xfa = true)
     (fork : cfg.fork = .cancun) (extFork : ext.fork = .cancun)
-    (bound : cfg.externalConfig = some ext)
+    (bound : childConfig cfg = .ok ext)
     (environment : physical.environment = cfg.environment)
     (known : ext.unknownCode ≠ some 1)
     (paid : 2 ≤ physical.gas) (limit : physical.gas-2 ≤ 30000000)

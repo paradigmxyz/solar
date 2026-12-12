@@ -91,6 +91,20 @@ def run(
         return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
+def check_evm_fork(text: str, definitions: dict, version: str) -> None:
+    for raw in text.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if not line or line.startswith("@") or re.match(r"bb\d+\b", line):
+            continue
+        token = line.split(None, 1)[0]
+        entry = definitions.get(token)
+        if entry is None:
+            continue
+        fork = entry["forks"].get(version)
+        if fork is None or not fork["available"]:
+            raise Unsupported(f"EVM IR opcode `{token}` is unavailable on {version}")
+
+
 def load(
     kind: str,
     path: Path,
@@ -227,12 +241,11 @@ def load(
             projection = checked.stdout
     if len(projection.encode()) > 128 * 1024:
         raise Unsupported("selected region exceeds 128 KiB")
+    # The direct model and independent replay use the same helper and fork.
+    executable = replay_executable or native.default(solar)
+    catalog = native.catalog(executable, timeout)
+    definitions = {op["name"]: op for op in catalog["evmir"]}
     if kind == "mir":
-        # The direct opcode model and independent replay must use the same fork.
-        # Obtain availability from the opcode schema, rather than maintaining a
-        # second list of target-dependent operation classifications here.
-        catalog = native.catalog(replay_executable or native.default(solar), timeout)
-        definitions = {op["name"]: op for op in catalog["evmir"]}
         for name in re.findall(r"\bv\d+ = ([a-z_]+)\b", projection):
             if name in operations.UNARY | operations.BINARY | operations.TERNARY:
                 fork = definitions[name]["forks"].get(evm_version or "cancun")
@@ -266,6 +279,7 @@ def load(
                 timeout,
             )
     else:
+        check_evm_fork(projection, definitions, evm_version or "cancun")
         program = evmir.translate(
             projection,
             gas=gas_mode,
@@ -853,6 +867,10 @@ def main() -> int:
         help="explicit initial-world fixture for complete-entry stateful checks",
     )
     args = parser.parse_args()
+    if args.stack_height is not None and not any(
+        (args.window, args.region, args.stack_schedule)
+    ):
+        parser.error("--stack-height requires --window, --region, or --stack-schedule")
     version = args.evm_version or "cancun"
     replay = report.replay_command(
         args.ir,
@@ -882,10 +900,12 @@ def main() -> int:
         valid_heap=args.valid_heap,
     )
     programs: list[Program] = []
-    model = audit.semantics()
+    model = INITIAL_MODEL
     gas_mode = None if args.gas == "sufficient" else args.gas
     try:
         gas.validate(gas_mode, version or "cancun")
+        if args.region is not None and args.world is not None:
+            raise Unsupported("--region cannot be combined with a world fixture")
         if args.debug_reverts and not args.prune:
             raise Unsupported("--debug-reverts requires --prune")
         if args.valid_heap and (
@@ -1141,7 +1161,7 @@ def main() -> int:
             if (
                 args.ir != "evmir"
                 or not args.world
-                or args.gas not in (None, "refine")
+                or gas_mode not in (None, "refine")
                 or args.stack_height is not None
             ):
                 raise Unsupported(
@@ -1183,7 +1203,12 @@ def main() -> int:
             )
             programs = list(result.pair)
         elif args.stack_schedule:
-            if args.ir != "evmir" or args.world or args.gas or args.interaction_trace:
+            if (
+                args.ir != "evmir"
+                or args.world
+                or gas_mode is not None
+                or args.interaction_trace
+            ):
                 raise Unsupported("--stack-schedule requires an unpriced EVM IR pair")
             if args.entry_stack and args.stack_height is not None:
                 raise Unsupported(
@@ -1206,32 +1231,6 @@ def main() -> int:
                 if args.entry_stack or args.stack_height is not None:
                     raise
                 result = evm_schedule.check(*inputs, from_entry=True)
-            programs = list(result.pair)
-        elif args.region:
-            if args.ir != "evmir":
-                raise Unsupported("--region requires EVM IR")
-            if (
-                gas_mode is not None
-                or args.world is not None
-                or args.stack_height is not None
-            ):
-                raise Unsupported(
-                    "--region does not implement --gas, --world, or --stack-height"
-                )
-            if args.before.resolve() == args.after.resolve():
-                raise Unsupported(
-                    "region and prefix proofs are not implemented in this checker"
-                )
-            from . import source_identity
-
-            result = source_identity.check(
-                paths,
-                solar,
-                rust_replay,
-                version,
-                args.timeout,
-                args.region,
-            )
             programs = list(result.pair)
         elif args.funded_call:
             if (
@@ -1257,7 +1256,12 @@ def main() -> int:
             from . import mir_cfg
 
             result = mir_cfg.check(
-                paths, solar, rust_replay, version, args.timeout, args.function,
+                paths,
+                solar,
+                rust_replay,
+                version,
+                args.timeout,
+                args.function,
                 valid_heap=True,
             )
             programs = list(result.pair)
@@ -1273,7 +1277,7 @@ def main() -> int:
                 args.timeout,
                 args.prefix,
                 version,
-                args.gas,
+                gas_mode,
             )
             programs = list(result.pair)
         elif (
@@ -1489,7 +1493,7 @@ def main() -> int:
                         args.timeout,
                         args.window,
                         version,
-                        args.gas,
+                        gas_mode,
                     )
                     programs = list(result.pair)
             else:
@@ -1732,7 +1736,7 @@ def main() -> int:
             result,
             layer=args.ir,
             target=version,
-            policy=args.gas,
+            policy=gas_mode,
             before=args.before,
             after=args.after,
             model=model,

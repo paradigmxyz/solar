@@ -455,6 +455,8 @@ def translate(
         return value.removeprefix("$")
 
     warm = warm_addresses(fixture, version)
+    # Slot prewarming also warms the owning account in evm2.
+    warm.extend(address for address, _ in fixture["warm_slots"])
     warm_slots = (
         "["
         + ", ".join(
@@ -468,7 +470,6 @@ def translate(
         f"let world : EVM.State.Journal := ⟨accounts, accounts, [{', '.join(warm)}], {warm_slots}, [], 0⟩\n"
         f"let environment : World.Environment := {environment_expression(fixture)}\n"
     )
-    from_assembly = {}
     body += f"EVM.State.execute {fixture['fuel']} tvWorldConfig world {frame}"
     result_type = "EVM.State.Run"
     return Program(
@@ -485,7 +486,6 @@ def translate(
             **fixture,
             "configuration": config,
             "image_sha256": hashlib.sha256(code).hexdigest(),
-            **from_assembly,
         },
     )
 

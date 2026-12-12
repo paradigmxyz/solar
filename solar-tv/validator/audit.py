@@ -31,6 +31,7 @@ class Result:
     program: Program | None = None
     witness: dict = field(default_factory=dict)
     pair: tuple[Program, Program] | None = None
+    native_samples: int = 0
 
     @property
     def exit_code(self) -> int:

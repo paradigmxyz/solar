@@ -41,6 +41,10 @@ def next (world : Journal) (frame : Frame) (stack : List Word) : Action :=
 def available (cfg : Config) (opcode : Nat) : Opcode :=
   cfg.opcodes[opcode]?.getD ⟨false, 0, 0, 0, 0⟩
 
+/-- EIP-1052 hashes an account's code only when the account is not empty. -/
+def extCodeHash (world : Journal) (address : Address) : Word :=
+  if dead world address then 0 else Keccak.hash (account world address).code
+
 /-- Charge expansion before allocating host memory. Natural address sums do not wrap. -/
 def withMemory (world : Journal) (frame : Frame) (charge offset count : Nat)
     (continuation : Frame → Action) : Action :=
@@ -124,7 +128,7 @@ def instructionWithImage (cfg : Config) (world : Journal) (frame : Frame)
       if frame.gas < charge then stepExhausted world else
         let value := if opcode = 0x31 then (account world address).balance
           else if opcode = 0x3b then BitVec.ofNat 256 (account world address).code.length
-          else if world.accounts.any (fun a => a.address == address) then Keccak.hash (account world address).code else 0
+          else extCodeHash world address
         next (warmAddress world address) {frame with gas := frame.gas - charge} (value :: rest)
     | 0x35 =>
       if frame.gas < info.base then stepExhausted world

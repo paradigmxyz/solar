@@ -39,7 +39,7 @@ class AuditTests(unittest.TestCase):
             str(self.path),
         ]
 
-    def test_legacy_funded_calls_keeps_unsupported_captures(self):
+    def test_funded_calls_keeps_unsupported_captures(self):
         rejected = {
             "id": "unsupported-window",
             "paths": (Path("before.evmir"), Path("after.evmir")),
@@ -53,7 +53,9 @@ class AuditTests(unittest.TestCase):
             patch.object(evaluate, "inputs", return_value={}),
             patch.object(evaluate, "compile_input", return_value=("unchanged", 0)),
             patch.object(evaluate, "captures", return_value=[rejected]),
-            patch.object(evaluate, "check_entry") as check_entry,
+            patch.object(
+                evaluate, "check_entry", return_value={"status": "unsupported"}
+            ) as check_entry,
         ):
             result = evaluate.evaluate_case(
                 {"name": "sample", "sha256": "sample"},
@@ -64,7 +66,14 @@ class AuditTests(unittest.TestCase):
                 1,
                 funded_calls=True,
             )
-        check_entry.assert_not_called()
+        check_entry.assert_called_once_with(
+            SOLAR,
+            rejected,
+            self.path.parent / "evaluation/funded-call-000.json",
+            1,
+            "--funded-call",
+            "bb0",
+        )
         (check,) = result["checks"]
         self.assertEqual(check["status"], "unsupported")
         self.assertEqual(check["default_status"], "unsupported")

@@ -47,6 +47,8 @@ MIR_GAS_TRACE_UNFOLD = (
     "MIR.State.executeGasTrace, MIR.State.runGasTrace, MIR.State.gasTraceStep, "
     "MIR.State.gasSite, MIR.State.layoutOperation, Except.toOption"
 )
+
+
 class NoWorldEvidence(Inconclusive):
     """The proof did not close and no concrete pattern established a mismatch."""
 

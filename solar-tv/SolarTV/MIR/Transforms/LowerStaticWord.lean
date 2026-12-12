@@ -33,10 +33,10 @@ private theorem implicitRequest (cfg : Config) (fuel : Nat) (frame : Frame)
     (cap : budget ≤ sample.toNat) :
     external fuel cfg frame 0xfa [target,pointer,length,0,32] none =
       external fuel cfg frame 0xfa [target,pointer,length,0,32] (some sample) := by
-  cases bound : cfg.externalConfig with
-  | none => simp [external, bound, required, Bind.bind, Except.bind]
-  | some ext =>
-    simp [external, bound, required, old, ledger, eip150,
+  cases bound : childConfig cfg with
+  | error _ => simp [external, bound, Bind.bind, Except.bind]
+  | ok ext =>
+    simp [external, bound, old, ledger, eip150,
       Bind.bind, Except.bind, Pure.pure, Except.pure]
     simp only [implicitBudget cfg frame ext _ _ _ budgets budget sample ledger selected eip150 cap]
 

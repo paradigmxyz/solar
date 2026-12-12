@@ -272,7 +272,7 @@ def replay_command(
         argv.extend(["--window", window])
     if region is not None:
         argv.extend(["--region", region])
-    if (window is not None or region is not None) and stack_height is not None:
+    if stack_height is not None:
         argv.extend(["--stack-height", str(stack_height)])
     if sys.platform == "win32":
         argv = [sys.executable, *argv]
