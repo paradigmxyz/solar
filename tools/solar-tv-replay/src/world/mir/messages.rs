@@ -143,9 +143,23 @@ impl<'a> Native<'a> {
     }
 
     pub(super) fn storage(&mut self, slot: U256) -> U256 {
-        EvmHost::sload(&mut self.engine, &self.owner, &slot, false)
+        self.access_storage_slot(slot, None)
+    }
+
+    // Direct MIR observes persistent accesses on every fork. Record those accesses
+    // in the journal even when the fork does not charge warm and cold gas.
+    fn access_storage_slot(&mut self, key: U256, value: Option<U256>) -> U256 {
+        let (mut slot, _) = self
+            .engine
+            .state_mut()
+            .storage(&self.owner)
             .expect("in-memory storage")
-            .value
+            .into_slot_with_skip_and_warm(key, false)
+            .expect("in-memory storage slot");
+        if let Some(value) = value {
+            slot.write(value);
+        }
+        slot.current()
     }
 
     pub(super) fn transient(&mut self, slot: U256) -> U256 {
@@ -187,8 +201,7 @@ impl<'a> Native<'a> {
 
     pub(super) fn flush(&mut self, pending: PendingChanges<'_>) {
         for &(key, value) in pending.storage {
-            EvmHost::sstore(&mut self.engine, &self.owner, &key, &value, false)
-                .expect("in-memory storage");
+            self.access_storage_slot(key, Some(value));
         }
         for &(key, value) in pending.transient {
             EvmHost::tstore(&mut self.engine, &self.owner, &key, &value);

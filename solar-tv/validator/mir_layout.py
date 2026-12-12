@@ -8,6 +8,13 @@ from .common import Unsupported, literal
 def read(value, memory):
     from .world import _bytes, _keys, _number
 
+    def extent(item, context):
+        fields = {"offset", "size"}
+        _keys(item, fields, context)
+        if item.keys() != fields:
+            raise Unsupported(f"{context} requires offset and size")
+        return int(_number(item["offset"], 32)), int(_number(item["size"], 32))
+
     _keys(
         value,
         {
@@ -94,10 +101,7 @@ def read(value, memory):
                     raise Unsupported("ambiguous MIR activation placements")
                 result[group][key] = fields
             elif group == "data":
-                _keys(item, {"offset", "size"}, "linked data extent")
-                offset, size = (
-                    int(_number(item[name], 32)) for name in ("offset", "size")
-                )
+                offset, size = extent(item, "linked data extent")
                 if result["code"] is None or offset + size > len(result["code"]):
                     raise Unsupported("linked data is outside the code image")
                 result[group][key] = {"offset": offset, "size": size}
@@ -111,9 +115,7 @@ def read(value, memory):
     if set(result["immutable_slots"]) & set(result["immutable_values"]):
         raise Unsupported("ambiguous immutable staging and runtime value")
     if value.get("constructor") is not None:
-        item = value["constructor"]
-        _keys(item, {"offset", "size"}, "constructor range")
-        offset, size = (int(_number(item[name], 32)) for name in ("offset", "size"))
+        offset, size = extent(value["constructor"], "constructor range")
         if offset + size > memory["size"]:
             raise Unsupported("constructor range is outside initial memory")
         result["constructor"] = {"offset": offset, "size": size}

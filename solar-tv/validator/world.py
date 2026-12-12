@@ -228,13 +228,13 @@ def read(path: Path, compiler: str, policy: str | None, *, kind: str = "evmir") 
         "creation_gas": creation_gas,
         "message_gas": message_gas,
     }
-    digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     if "mir_layout" in value:
         if kind != "mir":
             raise Unsupported("mir_layout requires direct MIR execution")
         from .mir_layout import read as read_layout
 
         result["mir_layout"] = read_layout(value["mir_layout"], result["memory"])
+    digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return {
         **result,
         "fixture_sha256": digest,
