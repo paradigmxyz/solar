@@ -13,6 +13,8 @@ MARKET = market_proof.MARKET_ID
 POSITION_MAP = "(collateralMapping env)"
 POSITION = "(collateralSlot env)"
 CURRENT = "(collateralCurrent env journal)"
+SHIFTED_CURRENT = f"(Evm.shl 128 {CURRENT})"
+MASKED_CURRENT = f"(Evm.and {2**128 - 1} {CURRENT})"
 SUM = "(collateralSum env journal)"
 PACKED = "(collateralWord env journal)"
 
@@ -86,6 +88,8 @@ def plan(runtime, pcs, catalog, market):
             require(amount == 128, "unknown collateral right shift")
             if value == CURRENT:
                 stack[:2] = [f"(Evm.shr 128 {CURRENT})"]
+            elif value == SHIFTED_CURRENT:
+                stack[:2] = [MASKED_CURRENT]
             else:
                 require(value in (ASSETS, SUM), "unknown collateral overflow check")
                 step.fact = "assetsFits" if value == ASSETS else "sumFits"
@@ -102,14 +106,17 @@ def plan(runtime, pcs, catalog, market):
                 stack[:2] = [SUM]
         elif opcode == 0x16:
             require(set(stack[:2]) == {2**128 - 1, CURRENT}, "unknown collateral mask")
-            stack[:2] = [f"(Evm.and {2**128 - 1} {CURRENT})"]
+            stack[:2] = [MASKED_CURRENT]
         elif opcode == 0x1B:
-            require(stack[:2] == [128, SUM], "unknown collateral packing shift")
-            stack[:2] = [f"(Evm.shl 128 {SUM})"]
+            amount, value = stack[:2]
+            require(
+                amount == 128 and value in (SUM, CURRENT),
+                "unknown collateral packing shift",
+            )
+            stack[:2] = [f"(Evm.shl 128 {value})"]
         elif opcode == 0x17:
             require(
-                set(stack[:2])
-                == {f"(Evm.and {2**128 - 1} {CURRENT})", f"(Evm.shl 128 {SUM})"},
+                set(stack[:2]) == {MASKED_CURRENT, f"(Evm.shl 128 {SUM})"},
                 "unknown collateral packed word",
             )
             stack[:2] = [PACKED]
@@ -290,6 +297,8 @@ theorem collateralStep{index} {BINDERS} {PRECONDITIONS} :
             out += f"  have shifted : Evm.shr 128 {word(inst.stack[1])} = 0 := shrFits _ 128 (by decide) {step.fact}\n"
             facts.append("shifted")
             finish = "exact shifted"
+        elif inst.opcode == 0x1C and inst.stack[:2] == [128, SHIFTED_CURRENT]:
+            finish = f"exact marketShiftMask {CURRENT}"
         elif inst.opcode == 0x01:
             facts += ["collateralSlot", "collateralSum", "Evm.add", "BitVec.add_comm"]
         elif inst.opcode in (0x20, 0x52):

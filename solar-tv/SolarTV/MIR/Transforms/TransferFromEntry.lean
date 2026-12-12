@@ -228,6 +228,12 @@ private def mirTransition (fuel : Nat) (cfg : MIR.State.Config) (functions : Fun
     | some ⟨_,_,_,.context .gasSample,_⟩ => do
       let sample ← required samples.head? "missing physical GAS sample"
       pure ({cfg with layout := {cfg.layout with gasBefore := some sample}},samples.drop 1)
+    | some ⟨_,_,_,.external (.address _ false ..),_⟩ =>
+      -- An implicit CALL may correspond to a physical GAS immediately before
+      -- its charge boundary. The caller ledger supplies the post-GAS balance.
+      let budget := cfg.messageGas.bind (·[machine.frame.messageGas.length]?)
+      let sampled := samples.head? == budget.map (· + 2)
+      pure (cfg,if sampled then samples.drop 1 else samples)
     | _ => pure (cfg,samples)
   return (← transition fuel stepCfg functions machine hash,samples)
 
@@ -410,10 +416,9 @@ def pricedMirStep (cfg : MIR.State.Config) (functions : Functions) (physical : B
 def runByteExit (cfg : EVM.State.Config) (fuel : Nat) (cut : ByteCut) : Except String ByteExit :=
   Trace.run (byteExitStep cfg cut.frame.code) fuel (byteExitStart cut)
 
-/-- Price the checked transferFrom prefix at the helper boundary. Its physical
-schedule stages the input before GAS, while the typed SSA samples gas before
-encoding. The charge uses the incoming gas and active memory from the physical
-frame and the helper's own MIR arguments, journal and free memory pointer. -/
+/-- Price the checked transferFrom prefix at the helper boundary. The helper
+can request implicit gas or consume a GAS operand. The charge uses the physical
+gas and active memory and the MIR arguments, journal and free memory pointer. -/
 private def helperPricing (cfg : MIR.State.Config) (functions : Functions)
     (physical : ByteCut) (cut : MirCut) : Option (Nat × EVM.CallBudget.Entry) := do
   let ⟨_,_,_,.call callee,_⟩ ← instAt functions cut.cursor | none
@@ -424,8 +429,18 @@ private def helperPricing (cfg : MIR.State.Config) (functions : Functions)
        ⟨some c,.word 1,none,.notEqual,[⟨.local y,.word 256⟩,⟨.constant zero,.word 256⟩]⟩] :=
     entry.instructions | none
   let .branch ⟨.local condition,.word 1⟩ yes _ := entry.terminator | none
-  let ⟨_,_,some 0x5a,.context .gasSample,[]⟩ ←
-    helper.blocks[yes]?.bind (·.instructions.head?) | none
+  let body ← helper.blocks[yes]?
+  let observations := body.instructions.filter fun inst =>
+    match inst.operation with
+    | .context .gasSample | .external _ => true
+    | _ => false
+  match observations with
+    | [⟨_,_,some 0xf1,.external (.address 0xf1 false false true false true),
+          [⟨.argument 0,.word 160⟩,_]⟩] => pure ()
+    | [⟨some sample,.word 256,some 0x5a,.context .gasSample,[]⟩,
+        ⟨_,_,some 0xf1,.external (.raw 0xf1),⟨.local gas,.word 256⟩ :: _⟩] =>
+      if sample = gas then pure () else none
+    | _ => none
   let token ← cut.args.head?
   let address := token.setWidth 160
   let fmp := (readWord cut.frame.memory 64).toNat
@@ -469,7 +484,7 @@ def unpaidHelperBudget (price : Option HelperCallPrice) : Option Nat :=
 def paidHelperBudget (price : Option HelperCallPrice) : Option Nat :=
   (price.filter (·.paid)).map (·.gas)
 
-/-- The MIR GAS operation consumes the balance before paying two gas. -/
+/-- The emitted GAS observation is the balance before paying two gas. -/
 def helperSamples (cfg : MIR.State.Config) (functions : Functions)
     (physical : ByteCut) (cut : MirCut) : List Nat :=
   (helperCallPrice cfg functions physical cut).toList.map (·.gas + 2)

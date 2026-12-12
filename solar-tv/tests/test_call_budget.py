@@ -88,7 +88,7 @@ class CallBudgetTests(unittest.TestCase):
                     "supply": (210, [1, 5], 25),
                     "repay": (210, [1, 5], 25),
                     "supplyCollateral": (2161, [], 1),
-                    "liquidate": (6252, [5, 2], 28),
+                    "liquidate": (6279, [5, 2], 28),
                     "flashLoan": (2161, [], 1),
                 },
             )
