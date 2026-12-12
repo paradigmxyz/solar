@@ -349,10 +349,15 @@ def evaluate_case(
             and row["rejection"] == "incoming EVM stack height is unknown"
         )
         dispatch = row["layer"] == "mir" and row["pass"] == "lower-dispatch"
-        debug_reverts = dispatch and row.get("debug_reverts", False)
+        debug_reverts = (
+            row["layer"] == "mir"
+            and row["pass"] in {"lower-dispatch", "lower-checks"}
+            and row.get("debug_reverts", False)
+        )
         prune_key = (*row["paths"], row["target"], debug_reverts)
         prune = row["layer"] == "mir" and (
-            dispatch
+            debug_reverts
+            or dispatch
             or row["pass"] == "dead-arg-elim"
             or row["pass"] in {"lower-checks", "lower-alloc", "lower-builtins"}
             and row["rejection"]

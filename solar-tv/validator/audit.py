@@ -799,10 +799,6 @@ def record(
                     assumptions.append(
                         "at each infallible reservation the source producer ensures that the cursor bump neither wraps nor exceeds uint64"
                     )
-                if counts["floor-bump"]:
-                    assumptions.append(
-                        "heap-floor substitutions are outside creation and dispatch activations; at each substitution the named placement equals the live FMP and word 0x40 is already active"
-                    )
                 if counts["helper-bump"]:
                     assumptions.append(
                         "the checked helper has one word argument and one memory-pointer result; its call shares memory, and the model has enough internal call work and depth"

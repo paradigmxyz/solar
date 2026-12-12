@@ -427,9 +427,13 @@ def translate(
         raise Unsupported(
             "explicit-world execution supports Istanbul through Amsterdam"
         )
-    if "reservoir" in fixture and version != "amsterdam":
-        raise Unsupported("a separate state reservoir requires Amsterdam")
-    if kind == "mir" and "reservoir" not in fixture:
+    if "reservoir" in fixture:
+        if version != "amsterdam":
+            raise Unsupported("a separate state reservoir requires Amsterdam")
+        raise Unsupported(
+            "split-gas world checks require the Amsterdam reservoir model"
+        )
+    if kind == "mir":
         from . import mir_state
 
         return mir_state.translate(

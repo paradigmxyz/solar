@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_cli import CLI, ROOT, SOLAR
 
@@ -57,6 +58,39 @@ class RegionTests(unittest.TestCase):
             json.loads(path.read_text())
             for path in (self.audits / "audits").glob("*.json")
         ]
+
+    def test_debug_lower_checks_does_not_use_default_revert_model(self):
+        source = self.directory / "debug.mir"
+        source.write_text(
+            "@module Debug\nfn @f(arg0: i1) {\nbb0:\n"
+            "  icall revert_if_zero<tuple_data_too_short>, arg0\n  ret\n}\n"
+        )
+        world = self.directory / "world.json"
+        world.write_text('{"version":1}')
+        for fixture, diagnostic in (
+            (None, "--debug-reverts"),
+            (world, "does not bind debug revert strings"),
+        ):
+            with self.subTest(fixture=fixture), patch.dict(os.environ):
+                os.environ.pop("SOLAR_TV_WORLD", None)
+                if fixture:
+                    os.environ["SOLAR_TV_WORLD"] = str(fixture)
+                self.audits = self.directory / ("world-audits" if fixture else "audits")
+                result = self.run_command(
+                    [
+                        SOLAR,
+                        source,
+                        "-Zmir-pipeline=lower-checks",
+                        "--revert-strings=debug",
+                        f"-Zsolar-tv={self.audits}",
+                    ]
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (record,) = [
+                    row for row in self.records() if "lower-checks" in row["context"]
+                ]
+                self.assertEqual(record["status"], "unsupported")
+                self.assertIn(diagnostic, record["diagnostic"])
 
     def test_solidity_function_audits_keep_bytecode(self):
         flags = ["--emit=bin,bin-runtime"]

@@ -19,6 +19,48 @@ from validator.common import Program, Unsupported
 
 
 class MirCfgTests(unittest.TestCase):
+    def test_allocation_lowering_requires_the_live_cursor(self):
+        source = """@module Allocation
+fn @f() -> i256 {
+  bb0:
+    mstore 64, 256
+    v0 = alloc 32
+    v1 = ptrtoint ptr<memory> v0 to i256
+    ret v1
+}
+"""
+        target = """@module Allocation
+fn @f() -> i256 {
+  bb0:
+    mstore 64, 256
+    v0 = mload 64
+    v1 = inttoptr i256 v0 to ptr<memory>
+    v2 = add v0, 32
+    mstore 64, v2
+    v3 = ptrtoint ptr<memory> v1 to i256
+    ret v3
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            before = Path(tmp) / "before.mir"
+            after = Path(tmp) / "after.mir"
+            before.write_text(source)
+            after.write_text(target)
+            paths = (before, after)
+            replay = native.default(SOLAR)
+            result = mir_cfg.check(
+                paths, SOLAR, replay, "cancun", 30, "f", lowering="lower-alloc"
+            )
+            self.assertEqual(result.status, "verified")
+
+            after.write_text(target.replace("mload 64", "heap_floor"))
+            with self.assertRaisesRegex(
+                Unsupported, "no allocation expansion matches the target"
+            ):
+                mir_cfg.check(
+                    paths, SOLAR, replay, "cancun", 30, "f", lowering="lower-alloc"
+                )
+
     def test_specialization_checks_every_direct_caller(self):
         original = """@module ReadArgument
 fn @read_word(arg0: i256) -> i256 {

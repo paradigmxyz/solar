@@ -82,7 +82,8 @@ EXTCODECOPY reads account bytes with padding and memory/access gas. From Prague,
 EIP-7702 designators resolve once for execution; their target access costs/warmth
 and call contexts are replayed independently. Authorization processing precedes
 the entry model. Amsterdam admits environment/scalar/memory execution only;
-state/account/call gas remains unsupported. A zero `Missing` count does not make
+state/account/call gas and fixtures with a separate state reservoir remain
+unsupported. A zero `Missing` count does not make
 every EVM operation valid in arbitrary windows, forks or worlds.
 
 [MIR/State/](SolarTV/MIR/State/) executes typed SSA directly, with scalar memory
@@ -95,7 +96,9 @@ Direct typed internal calls, tail calls, FMP reads, checked/infallible allocatio
 and byte-exact initialization execute without backend placements. Callers share
 the journal and byte memory; their SSA environments are separate and width-typed.
 Real inlining and allocation-lowering pairs exercise generated helpers, with
-broken-call and object-aliasing counterexamples. External call families, creation
+broken-call and object-aliasing counterexamples. The allocation lowering checker
+uses the live cursor. A placement floor requires a proof that the cursor still
+equals that floor at the allocation site. External call families, creation
 and return-data operations execute real fixture children through the shared message boundary and independent native message API.
 CALL assumes sufficient caller gas to avoid clipping its requested amount; CREATE
 uses explicit child gas budgets. Native replay never lowers the MIR caller. Live
