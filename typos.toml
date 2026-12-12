@@ -28,3 +28,9 @@ typ = "typ"
 
 [type.py.extend-identifiers]
 som = "som"
+
+[type.lean]
+extend-glob = ["*.lean"]
+
+[type.lean.extend-identifiers]
+thmDecl = "thmDecl"
