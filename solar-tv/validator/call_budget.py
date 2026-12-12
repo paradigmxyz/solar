@@ -32,6 +32,14 @@ ENTRY = ["return", "token", "from", "to", "value"]
 WITNESS_GAS = 100000
 CHILD_SAMPLES = (95572, 95569)
 WARM_CHILD_SAMPLES = (98033, 98029)
+MORPHO_CASE = {
+    "name": "morpho-blue",
+    "archive": "testdata/projects/morpho-blue-1.0.0.json.gz",
+    "sha256": "00c2209827e5d5c705847cccdbb10e36101b2d800f2cb30fe3ee5773dcc26a00",
+    "source": "src/Morpho.sol",
+    "contract": "Morpho",
+    "final_call": FUNCTION,
+}
 
 
 def require(condition, reason):
@@ -302,12 +310,7 @@ def expression(trace):
 
 
 def capture(solar, directory, timeout):
-    case = next(
-        row
-        for row in json.loads((ROOT / "evaluation.json").read_text())["cases"]
-        if row["name"] == "morpho-blue"
-    )
-    source = evaluate.inputs(case)
+    source = evaluate.inputs(MORPHO_CASE)
     original, _ = evaluate.compile_input(solar, source, directory, timeout=timeout)
     with TemporaryDirectory(prefix="solar-tv-morpho-") as temporary:
         captures = Path(temporary)
@@ -329,7 +332,7 @@ def capture(solar, directory, timeout):
         selected = [
             row["paths"]
             for row in evaluate.captures(captures)
-            if evaluate.final_call_case(case, row)
+            if evaluate.final_call_case(MORPHO_CASE, row)
         ]
         require(
             len(selected) == 1, "missing or ambiguous captured transferFrom MIR pair"
@@ -368,9 +371,9 @@ def capture(solar, directory, timeout):
     require(assembled.returncode == 0, "scheduled assembly failed\n" + assembled.stderr)
     (directory / "scheduled.disasm").write_text(assembled.stdout)
     final = bytes.fromhex(
-        value["contracts"][case["source"]][case["contract"]]["evm"]["deployedBytecode"][
-            "object"
-        ]
+        value["contracts"][MORPHO_CASE["source"]][MORPHO_CASE["contract"]]["evm"][
+            "deployedBytecode"
+        ]["object"]
     )
     (directory / "runtime.bin").write_text(final.hex() + "\n")
     return scheduled, finalized, assembled.stdout, original, final, mir_pair
@@ -932,6 +935,7 @@ def main(arguments):
                     "the entry stack has room for the decoded prefix's peak temporary depth",
                     "a live FMP slot at 0x40, heap at least 128, and room for the 160-byte object in word-aligned memory within 64 KiB",
                     "Cancun, at most 30 million entry gas, and the token's code is available to the MIR model",
+                    "MIR child configuration matches the fork, block context, opcode availability, and guarded root code address",
                     "final bytes independently decoded; operand-exact projection and scheduled function binding are trusted",
                 ],
                 "child_gas_samples": child_samples,

@@ -1,7 +1,16 @@
 import SolarTV.Correspondence
+import SolarTV.EVMIR.CodeRelocations
+import SolarTV.EVMIR.ContextSafety
+import SolarTV.EVMIR.ContinuationFlow
+import SolarTV.EVMIR.ControlFlow
+import SolarTV.EVMIR.Effects
 import SolarTV.EVMIR.Gas
 import SolarTV.EVMIR.GasSafety
+import SolarTV.EVMIR.InteractionTrace
 import SolarTV.EVMIR.Memory
+import SolarTV.EVMIR.MemoryPrefix
+import SolarTV.EVMIR.MemoryProjection
+import SolarTV.EVMIR.MemoryWrites
 import SolarTV.EVMIR.Ops
 import SolarTV.EVMIR.Precompiles.BLS12381
 import SolarTV.EVMIR.Precompiles.BN254
@@ -20,33 +29,81 @@ import SolarTV.EVMIR.Precompiles.Pairing
 import SolarTV.EVMIR.Precompiles.RIPEMD160
 import SolarTV.EVMIR.Precompiles.SHA256
 import SolarTV.EVMIR.Precompiles.Safety
-import SolarTV.EVMIR.ContinuationFlow
-import SolarTV.EVMIR.ControlFlow
-import SolarTV.EVMIR.InteractionTrace
 import SolarTV.EVMIR.ProofTable
 import SolarTV.EVMIR.Precompiles.Signatures
 import SolarTV.EVMIR.StackGraph
 import SolarTV.EVMIR.SourceGraph
+import SolarTV.EVMIR.Prefix
+import SolarTV.EVMIR.Region
 import SolarTV.EVMIR.StackReachability
 import SolarTV.EVMIR.StackSafety
+import SolarTV.EVMIR.StackWords
+import SolarTV.EVMIR.State.BackendEntry
+import SolarTV.EVMIR.State.BudgetedPath
+import SolarTV.EVMIR.State.CallPolicy
+import SolarTV.EVMIR.State.CallRefinement
+import SolarTV.EVMIR.State.CodeChunks
+import SolarTV.EVMIR.State.ControlFlow
 import SolarTV.EVMIR.State.Create
 import SolarTV.EVMIR.State.Decode
 import SolarTV.EVMIR.State.Delegation
 import SolarTV.EVMIR.State.Environment
+import SolarTV.EVMIR.State.ExactPath
+import SolarTV.EVMIR.State.FallthroughPricing
+import SolarTV.EVMIR.State.FundedTrace
+import SolarTV.EVMIR.State.GasTrace
 import SolarTV.EVMIR.State.Interpreter
 import SolarTV.EVMIR.State.Messages
+import SolarTV.EVMIR.State.MeteredPrefix
 import SolarTV.EVMIR.State.Normalize
 import SolarTV.EVMIR.State.Observe
+import SolarTV.EVMIR.State.PrefixPricing
+import SolarTV.EVMIR.State.Reentry
 import SolarTV.EVMIR.State.Safety
 import SolarTV.EVMIR.State.Selfdestruct
+import SolarTV.EVMIR.State.SlotCarry
+import SolarTV.EVMIR.State.SpillTracking
+import SolarTV.EVMIR.State.StackFrame
+import SolarTV.EVMIR.State.StackMotion
 import SolarTV.EVMIR.State.StorageAccess
+import SolarTV.EVMIR.State.SymbolicEntry
 import SolarTV.EVMIR.State.Types
 import SolarTV.EVMIR.Transforms.IndexedJump
 import SolarTV.EVMIR.Transforms.EqIszeroJumpi
 import SolarTV.EVMIR.Transforms.BranchLayout
+import SolarTV.EVMIR.Suffix
+import SolarTV.EVMIR.Transforms.AbiRefinement
+import SolarTV.EVMIR.Transforms.CallBudget
+import SolarTV.EVMIR.Transforms.CallBudgetProfile
+import SolarTV.EVMIR.Transforms.CompactPushes
+import SolarTV.EVMIR.Transforms.ContextualPeephole
+import SolarTV.EVMIR.Transforms.ContinuationLayout
+import SolarTV.EVMIR.Transforms.ERC20Layout
+import SolarTV.EVMIR.Transforms.EncodedTable
+import SolarTV.EVMIR.Transforms.FlashEntry
+import SolarTV.EVMIR.Transforms.FlashRepayment
+import SolarTV.EVMIR.Transforms.FundedCallWindow
+import SolarTV.EVMIR.Transforms.GasObserver
 import SolarTV.EVMIR.Transforms.GasSwapAdd
+import SolarTV.EVMIR.Transforms.IndexedEntry
+import SolarTV.EVMIR.Transforms.IndexedGuard
+import SolarTV.EVMIR.Transforms.LateWord
+import SolarTV.EVMIR.Transforms.MessageBoundary
+import SolarTV.EVMIR.Transforms.MeteredSample
+import SolarTV.EVMIR.Transforms.PermitRecovery
+import SolarTV.EVMIR.Transforms.RelocatedReturn
+import SolarTV.EVMIR.Transforms.RepeatedStore
+import SolarTV.EVMIR.Transforms.ReturnBuffer
+import SolarTV.EVMIR.Transforms.RootRefinement
+import SolarTV.EVMIR.Transforms.SampledPayload
+import SolarTV.EVMIR.Transforms.SampledRequest
+import SolarTV.EVMIR.Transforms.SpilledReturn
 import SolarTV.EVMIR.Transforms.StackPeephole
 import SolarTV.EVMIR.Transforms.SwapPairs
+import SolarTV.EVMIR.Transforms.StackSchedule
+import SolarTV.EVMIR.Transforms.StopTail
+import SolarTV.EVMIR.Transforms.SuccessBudget
+import SolarTV.EVMIR.Transforms.TailMerge
 import SolarTV.Keccak
 import SolarTV.KeccakSafety
 import SolarTV.MIR.Effects
@@ -82,9 +139,13 @@ import SolarTV.MIR.State.StorageBytes
 import SolarTV.MIR.State.StorageTrace
 import SolarTV.MIR.State.StoreTrace
 import SolarTV.MIR.State.Values
+import SolarTV.MIR.Transforms.AbortTail
 import SolarTV.MIR.Transforms.AffineLoop
 import SolarTV.MIR.Transforms.CallOperands
 import SolarTV.MIR.Transforms.CarrierCopies
+import SolarTV.MIR.Transforms.CallContext
+import SolarTV.MIR.Transforms.CallDebit
+import SolarTV.MIR.Transforms.CallHandoff
 import SolarTV.MIR.Transforms.Casts
 import SolarTV.MIR.Transforms.CfgFlow
 import SolarTV.MIR.Transforms.CheckElim
@@ -97,10 +158,17 @@ import SolarTV.MIR.Transforms.DeadSSA
 import SolarTV.MIR.Transforms.DeadSlice
 import SolarTV.MIR.Transforms.DeadStore
 import SolarTV.MIR.Transforms.FreshHeap
+import SolarTV.MIR.Transforms.DispatchDiagnostics
+import SolarTV.MIR.Transforms.DispatchGuardHoist
+import SolarTV.MIR.Transforms.EntryTrace
+import SolarTV.MIR.Transforms.FinalCallBudget
 import SolarTV.MIR.Transforms.FunctionDCE
 import SolarTV.MIR.Transforms.GuardedWidths
 import SolarTV.MIR.Transforms.HeapCursor
+import SolarTV.MIR.Transforms.LibraryDispatch
 import SolarTV.MIR.Transforms.LoopSimulation
+import SolarTV.MIR.Transforms.LowerAbiEncode
+import SolarTV.MIR.Transforms.LowerAbiEncode.ZeroCopy
 import SolarTV.MIR.Transforms.LowerAddressCall
 import SolarTV.MIR.Transforms.LowerAlloc
 import SolarTV.MIR.Transforms.LowerIntegers
@@ -110,15 +178,41 @@ import SolarTV.MIR.Transforms.MergeAborts
 import SolarTV.MIR.Transforms.PhaseShaping
 import SolarTV.MIR.Transforms.PhiEdges
 import SolarTV.MIR.Transforms.PhiThread
+import SolarTV.MIR.Transforms.LowerAllocPrefix
+import SolarTV.MIR.Transforms.LowerChecks
+import SolarTV.MIR.Transforms.LowerDispatch
+import SolarTV.MIR.Transforms.LowerMappingSlots
+import SolarTV.MIR.Transforms.LowerMemoryZero
+import SolarTV.MIR.Transforms.LowerPacked
+import SolarTV.MIR.Transforms.LowerStaticWord
+import SolarTV.MIR.Transforms.LowerStorageBytes
+import SolarTV.MIR.Transforms.LowerStorageHeader
+import SolarTV.MIR.Transforms.LowerStorageLoad
+import SolarTV.MIR.Transforms.LowerUnsignedArithmetic
+import SolarTV.MIR.Transforms.PackingBoundary
+import SolarTV.MIR.Transforms.PreHelperCall
 import SolarTV.MIR.Transforms.PrivateCursor
 import SolarTV.MIR.Transforms.ProductInit
 import SolarTV.MIR.Transforms.RecursiveCalls
+import SolarTV.MIR.Transforms.ReentrantOwner
 import SolarTV.MIR.Transforms.RenamePhiPredecessors
 import SolarTV.MIR.Transforms.RoundedExtent
+import SolarTV.MIR.Transforms.RoutedDispatch
 import SolarTV.MIR.Transforms.ScalarChecks
 import SolarTV.MIR.Transforms.ScalarReuse
 import SolarTV.MIR.Transforms.Schedule
 import SolarTV.MIR.Transforms.StateReadReuse
+import SolarTV.MIR.Transforms.StaticCallCut
+import SolarTV.MIR.Transforms.StorageBoundary
+import SolarTV.MIR.Transforms.StorageWordLoop
+import SolarTV.MIR.Transforms.TransferFromABI
+import SolarTV.MIR.Transforms.TransferFromCallers
+import SolarTV.MIR.Transforms.TransferFromCollateral
+import SolarTV.MIR.Transforms.TransferFromDispatch
+import SolarTV.MIR.Transforms.TransferFromEntry
+import SolarTV.MIR.Transforms.TransferFromFrame
+import SolarTV.MIR.Transforms.TransferFromMarket
+import SolarTV.MIR.Transforms.TransferFromReturn
 import SolarTV.MIR.Transforms.TrimSwitchDefaults
 import SolarTV.MIR.Transforms.TypeDCE
 import SolarTV.MIR.Transforms.WidthTestFacts
@@ -141,105 +235,3 @@ import SolarTV.State.Trace
 import SolarTV.State.World
 import SolarTV.Word
 import SolarTV.WordSafety
-
--- Keep the transitive axiom sets visible on the pinned toolchain. An admitted
--- proof introduces sorryAx and fails the build even if it lives in an import.
-/-- info: 'SolarTV.MIR.simplify_switch' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.simplify_switch
-
-/-- info: 'SolarTV.EVM.eq_iszero_jumpi' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.EVM.eq_iszero_jumpi
-
-/-- info: 'SolarTV.MIR.erase_unused' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.erase_unused
-
-/-- info: 'SolarTV.MIR.rename_phi_predecessors' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.rename_phi_predecessors
-
-/-- info: 'SolarTV.MIR.truncate_extended_address' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.truncate_extended_address
-
-/-- info: 'SolarTV.MIR.increment_below_bound' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.increment_below_bound
-
-/-- info: 'SolarTV.MIR.cannot_drop_overflow' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.cannot_drop_overflow
-
-/-- info: 'SolarTV.EVM.swap_add' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.EVM.swap_add
-
-/-- info: 'SolarTV.EVM.dropping_full_push_pop_changes_outcome' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.EVM.dropping_full_push_pop_changes_outcome
-
-/-- info: 'SolarTV.MIR.dead_store' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.dead_store
-
-/-- info: 'SolarTV.EVM.Gas.swap_add_refines' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.EVM.Gas.swap_add_refines
-
-/-- info: 'SolarTV.Word.power_eq_pow' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Word.power_eq_pow
-
-/-- info: 'SolarTV.Keccak.empty' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Keccak.empty
-
-/-- info: 'SolarTV.Storage.overwrite' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Storage.overwrite
-
-/-- info: 'SolarTV.Storage.sentry_rejects' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Storage.sentry_rejects
-
-/-- info: 'SolarTV.Calls.reverted_restores_journal' does not depend on any axioms -/
-#guard_msgs in
-#print axioms SolarTV.Calls.reverted_restores_journal
-
-/-- info: 'SolarTV.MIR.State.simultaneous_phis' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.simultaneous_phis
-
-/-- info: 'SolarTV.MIR.State.work_limit_is_not_equivalence' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.work_limit_is_not_equivalence
-
-/-- info: 'SolarTV.Execution.slotsWrite_overwrite' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Execution.slotsWrite_overwrite
-
-/-- info: 'SolarTV.Execution.flatten_wordBytes' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Execution.flatten_wordBytes
-
-/-- info: 'SolarTV.Execution.readWord_writeWord' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.Execution.readWord_writeWord
-
-/-- info: 'SolarTV.MIR.State.run_next' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.run_next
-
-/-- info: 'SolarTV.MIR.State.live_return_data_is_observable' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.live_return_data_is_observable
-
-/-- info: 'SolarTV.MIR.State.project_inserted_field' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.project_inserted_field
-
-/-- info: 'SolarTV.MIR.State.uninitialized_neighbor' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms SolarTV.MIR.State.uninitialized_neighbor

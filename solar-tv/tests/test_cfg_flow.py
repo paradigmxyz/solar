@@ -77,7 +77,9 @@ bb1:
         priced, priced_report = self.check(["--region=bb0", "--gas", "exact"])
         self.assertEqual(priced.returncode, 2, priced.stdout + priced.stderr)
         self.assertEqual(priced_report["status"], "unsupported")
-        self.assertIn("--region does not implement --gas", priced.stderr)
+        self.assertIn(
+            "gas-priced EVM regions require physical transfer pricing", priced.stderr
+        )
         self.assertLess(
             report["import_correspondence"][1]["source_points"],
             report["import_correspondence"][0]["source_points"],

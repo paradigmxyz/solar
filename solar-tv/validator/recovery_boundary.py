@@ -69,6 +69,8 @@ open MIR.StaticCallCut (project priced)
 {configuration}
 def samplePC : Nat := {site.gas}
 def recoveryPC : Nat := {site.call}
+def recoveryChildConfig : EVM.State.Config :=
+  {{tvWorldConfig with unknownCode := some tvWorldConfig.root}}
 
 theorem executed (journal : Execution.Journal) (frame : EVM.State.Frame)
     (offset length : Word) (rest : List Word)
@@ -101,7 +103,7 @@ theorem contextual (cfg : MIR.State.Config) (work : Nat)
     (readAddress : MIR.State.read mir address = .ok 1)
     (readSlice : MIR.State.readValue mir arg = .ok (.aggregate [.scalar offset,.scalar length]))
     (available : cfg.available.contains 0xfa = true)
-    (fork : cfg.fork = .cancun) (bound : cfg.externalConfig = some tvWorldConfig)
+    (fork : cfg.fork = .cancun) (bound : MIR.State.childConfig cfg = .ok recoveryChildConfig)
     (environment : frame.environment = cfg.environment)
     (paid : 2 ≤ frame.gas) (boundedGas : frame.gas-2 ≤ 30000000)
     (cleared : Execution.expand mir.memory 0 32 = .ok scratch)
@@ -120,13 +122,21 @@ theorem contextual (cfg : MIR.State.Config) (work : Nat)
     simp [afterGas, Nat.mod_eq_of_lt (by omega : frame.gas-2 < 2^256)]
   dsimp only
   rw [action, bounded]
-  exact MIR.StaticCallCut.recovery cfg tvWorldConfig work mir frame rest address arg offset length
+  rw [← MIR.StaticCallCut.recoveryGuard tvWorldConfig tvWorldConfig.root work mir.world
+    (afterGas frame) (afterGas frame).gas offset.word length.word rest rfl (by decide) (by decide)]
+  exact MIR.StaticCallCut.recovery cfg recoveryChildConfig work mir frame rest address arg offset length
     scratch input active readAddress readSlice available fork rfl bound environment (by decide)
     paid boundedGas cleared memory inputOk outputOk
 
 def callConfig (frame : EVM.State.Frame) : MIR.State.Config :=
   {{fork := .cancun, environment := frame.environment, available := [0xfa],
-    externalConfig := some tvWorldConfig, context := tvWorldConfig.block, entry := false}}
+    externalConfig := some recoveryChildConfig, context := tvWorldConfig.block, entry := false}}
+
+theorem recoveryChildBound (frame : EVM.State.Frame)
+    (root : frame.environment.codeAddress = tvWorldConfig.root) :
+    MIR.State.childConfig (callConfig frame) = .ok recoveryChildConfig := by
+  simp only [MIR.State.childConfig, callConfig, MIR.State.required, Bind.bind, Except.bind, root]
+  rfl
 
 def typedFrame (journal : Execution.Journal) (frame : EVM.State.Frame)
     (offset length : Word) : MIR.State.Frame :=
@@ -156,7 +166,8 @@ theorem lowered_eq (work : Nat) (frame : EVM.State.Frame) (journal : Execution.J
 
 def routeRecovery (lowered : Bool) : EVM.State.Reentry.Route
   | remainingWork+2, proceed, journal, frame => do
-    if frame.code ≠ code.bytes ∨ frame.pc ≠ samplePC then none else
+    if frame.code ≠ code.bytes ∨ frame.pc ≠ samplePC ∨
+        frame.environment.codeAddress ≠ tvWorldConfig.root then none else
     let 1 :: offset :: length :: 0 :: 32 :: rest := frame.stack | none
     if rest.length+6 > 1024 then none
     else if frame.gas < 2 then some (.ok ⟨.outOfGas,[],journal,0,1⟩)
@@ -179,6 +190,7 @@ theorem typedContinuation (remainingWork : Nat) (journal : Execution.Journal) (f
     (stack : frame.stack = 1 :: offset :: length :: 0 :: 32 :: rest)
     (space : rest.length+6 ≤ 1024)
     (paid : 2 ≤ frame.gas) (gasBound : frame.gas-2 ≤ 30000000)
+    (root : frame.environment.codeAddress = tvWorldConfig.root)
     (expanded : Execution.expand frame.memory 0 32 = .ok frame.memory)
     (clear : Execution.writeBytes frame.memory 0 (Execution.wordBytes 0) = frame.memory)
     (inputOk : Execution.expand frame.memory offset.toNat length.toNat = .ok input)
@@ -188,8 +200,8 @@ theorem typedContinuation (remainingWork : Nat) (journal : Execution.Journal) (f
       EVM.State.run (remainingWork+2) tvWorldConfig journal frame := by
   let mir := typedFrame journal frame offset length
   have linked := contextual (callConfig frame) remainingWork mir frame rest addressOperand sliceOperand
-    ⟨256,offset⟩ ⟨256,length⟩ frame.memory input active image pc stack space rfl rfl rfl rfl rfl rfl
-    paid gasBound expanded clear.symm inputOk outputOk
+    ⟨256,offset⟩ ⟨256,length⟩ frame.memory input active image pc stack space rfl rfl rfl rfl
+    (recoveryChildBound frame root) rfl paid gasBound expanded clear.symm inputOk outputOk
   change project mir _ = recoveryMessage false remainingWork frame mir offset length at linked
   rw [← linked]
   obtain ⟨sample,call⟩ := executed journal frame offset length rest image pc stack space
@@ -208,7 +220,8 @@ theorem recoverySound (lowered : Bool) : EVM.State.Reentry.Sound tvWorldConfig (
     split at chosen
     · contradiction
     rename_i located
-    have location : frame.code = code.bytes ∧ frame.pc = samplePC := by simpa using located
+    have location : frame.code = code.bytes ∧ frame.pc = samplePC ∧
+        frame.environment.codeAddress = tvWorldConfig.root := by simpa using located
     split at chosen
     · rename_i offset length rest stack
       split at chosen
@@ -217,7 +230,7 @@ theorem recoverySound (lowered : Bool) : EVM.State.Reentry.Sound tvWorldConfig (
       have space : rest.length+6 ≤ 1024 := by omega
       split at chosen
       · rename_i low
-        have gas := (executed journal frame offset length rest location.1 location.2 stack space).1
+        have gas := (executed journal frame offset length rest location.1 location.2.1 stack space).1
         simp only [low, ite_true] at gas
         cases chosen
         exact (EVM.State.run_done (remainingWork+1) gas).symm
@@ -247,10 +260,10 @@ theorem recoverySound (lowered : Bool) : EVM.State.Reentry.Sound tvWorldConfig (
             change MIR.StaticCallCut.resume tvWorldConfig remainingWork frame journal rest _ = _
             cases lowered
             · exact typedContinuation remainingWork journal frame offset length rest input active
-                location.1 location.2 stack space paid gasBound expanded clear inputOk outputOk
+                location.1 location.2.1 stack space paid gasBound location.2.2 expanded clear inputOk outputOk
             · rw [lowered_eq remainingWork frame journal offset length paid gasBound]
               exact typedContinuation remainingWork journal frame offset length rest input active
-                location.1 location.2 stack space paid gasBound expanded clear inputOk outputOk
+                location.1 location.2.1 stack space paid gasBound location.2.2 expanded clear inputOk outputOk
           · contradiction
         · contradiction
       · contradiction

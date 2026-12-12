@@ -192,13 +192,10 @@ def translate(text: str, *, memory: bool = False) -> Program:
                 test = "==" if is_zero else "!="
                 code.append(f"MIR.guard ({value} {test} 0) {failure} (\n")
                 continuations += 1
-            elif re.fullmatch(REQUIRE, line):
-                # `require` reverts with the ABI encoding of Error(""), not an empty payload.
-                # The scalar model only distinguishes empty and Panic(uint256), so reject it
-                # instead of proving it equivalent to a bare revert.
-                raise Unsupported(
-                    "require with an Error(string) payload is not modeled"
-                )
+            elif require := re.fullmatch(REQUIRE, line):
+                value, _ = operand(require[1], current)
+                code.append(f"MIR.guard ({value} == 0) (.data errorEmptyData) (\n")
+                continuations += 1
             elif phi := re.fullmatch(PHI, line):
                 incoming = []
                 for arm in phi[2].split(", "):

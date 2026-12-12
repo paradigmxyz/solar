@@ -1,0 +1,42 @@
+//@ compile-flags: -Ogas -Zevm-ir-pipeline=block-layout -Zdump=disasm-runtime
+//@ filecheck:
+//@ normalize-stdout-test: "(?s).+" -> ""
+//@ run-call: store(uint256)(uint256) 0 => 7
+//@ run-call: store(uint256)(uint256) 1 => 9
+
+@module SharedStoreJoin
+
+// The second store already falls through to the shared join.
+// CHECK-LABEL: ; === SharedStoreJoin (runtime) ===
+// CHECK: SSTORE
+// CHECK-NEXT: PUSH
+// CHECK-NEXT: JUMP
+// CHECK: SSTORE
+// CHECK-NEXT: ; bb
+// CHECK-NEXT: JUMPDEST
+// CHECK-NEXT: PUSH0
+// CHECK-NEXT: SLOAD
+bb0:
+  push 4
+  calldataload
+  push bb2
+  jumpi
+  jump bb1
+bb1:
+  push 7
+  push 0
+  sstore
+  jump bb3
+bb2:
+  push 9
+  push 0
+  sstore
+  jump bb3
+bb3:
+  push 0
+  sload
+  push 0
+  mstore
+  push 32
+  push 0
+  return

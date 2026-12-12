@@ -28,7 +28,10 @@
 //! are priced with their actual label PUSH widths, fallthroughs and landing instructions. Ties keep
 //! the call-site weighting. Deferred data and indexed tables stay with the ordinary estimate, and
 //! a bounded width calculation abandons the alternative if it does not converge.
-//! Other trace edges and gas-mode placement keep their order.
+//! In gas mode, an existing hot fallthrough from a storage write keeps its
+//! place at a shared join. Giving that slot to a different predecessor trades
+//! one jump for another and can put the charge before another SSTORE's gas
+//! sentry, even when the same path used to pay a jump later.
 //!
 //! A branch's `PUSH; JUMPI` target is no trace edge, so a layout can place it next to the branch
 //! behind a `JUMP`. The pass then turns such a branch around, as `jumpi-fallthrough` describes.
@@ -91,11 +94,14 @@ pub(super) fn order_blocks(gcx: Gcx<'_>, module: &mut Module) -> bool {
     let target = est.target.priced_for(module.code_follows);
     let [preferred, alternate] = if module.optimization.is_size() {
         shared_return_predecessors(module, &target)
+    } else if module.optimization.is_gas() {
+        [shared_store_fallthroughs(module), FxHashMap::default()]
     } else {
         Default::default()
     };
     let mut order = build_layout_order(est, module, &has_predecessor, &preferred);
-    if alternate != preferred
+    if module.optimization.is_size()
+        && alternate != preferred
         && let Some(size) = encoded_layout_size(module, &order, &target)
     {
         let other = build_layout_order(est, module, &has_predecessor, &alternate);
@@ -501,6 +507,36 @@ pub(super) fn triangle_arm(module: &Module, arm: BlockId, join: BlockId) -> bool
 
 fn is_cold_terminal_block(block: &Block) -> bool {
     block.metadata.hotness.is_cold() && is_terminal_block(block)
+}
+
+/// Retains the input fallthrough where an adjacent storage-writing block shares its successor.
+/// A join that itself writes storage keeps its input order: reserving it for another
+/// predecessor would move a jump before that write's gas sentry.
+fn shared_store_fallthroughs(module: &Module) -> FxHashMap<BlockId, BlockId> {
+    let mut preferred = FxHashMap::default();
+    for (predecessor, successor) in module.blocks.indices().zip(module.blocks.indices().skip(1)) {
+        let block = &module.blocks[predecessor];
+        if jump_target(block) == Some(successor)
+            && !block.metadata.hotness.is_cold()
+            && block.instructions.iter().any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
+            && !module.blocks[successor]
+                .instructions
+                .iter()
+                .any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))
+        {
+            preferred.insert(successor, predecessor);
+        }
+    }
+    if preferred.is_empty() {
+        return preferred;
+    }
+
+    let mut incoming = index_vec![0usize; module.blocks.len()];
+    for block in &module.blocks {
+        visit_successors(block, |successor| incoming[successor] += 1);
+    }
+    preferred.retain(|successor, _| incoming[*successor] > 1);
+    preferred
 }
 
 /// Selects each shared return tail's unique highest-weight predecessor, once with call sites

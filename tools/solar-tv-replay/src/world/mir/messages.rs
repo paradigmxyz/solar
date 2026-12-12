@@ -30,6 +30,7 @@ pub(super) struct Native<'a> {
     engine: Evm<'static, BaseEvmTypes>,
     owner: Address,
     creation_index: usize,
+    builtin_index: usize,
     unsupported: Rc<RefCell<Option<&'static str>>>,
     checkpoint: StateCheckpoint,
     child_gas_spent: u64,
@@ -136,6 +137,7 @@ impl<'a> Native<'a> {
             checkpoint,
             owner,
             creation_index: 0,
+            builtin_index: 0,
             child_gas_spent: 0,
             message_gas: Vec::new(),
             unsupported,
@@ -232,7 +234,6 @@ impl<'a> Native<'a> {
             .input
             .message_gas
             .as_ref()
-            .filter(|budgets| !budgets.is_empty())
             .map(|budgets| {
                 budgets
                     .get(self.message_gas.len())
@@ -571,7 +572,7 @@ impl<'a> Native<'a> {
         } else {
             Vec::new()
         };
-        let boundary_budgets = keep_transient.then_some([self.creation_index, 0]);
+        let boundary_budgets = keep_transient.then_some([self.creation_index, self.builtin_index]);
         let creation_index = if keep_transient { self.creation_index } else { 0 };
         Ok(json!({
             "accounts": accounts,
@@ -594,5 +595,11 @@ impl<'a> Native<'a> {
         EvmHost::selfdestruct(&mut self.engine, &self.owner, &beneficiary, false)
             .map(|_| ())
             .map_err(|_| "native MIR selfdestruct failed")
+    }
+
+    pub(super) fn builtin_gas(&mut self) -> Option<U256> {
+        let budget = *self.input.builtin_gas.get(self.builtin_index)?;
+        self.builtin_index += 1;
+        Some(U256::from(budget))
     }
 }

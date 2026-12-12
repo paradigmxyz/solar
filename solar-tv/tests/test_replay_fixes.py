@@ -37,13 +37,20 @@ class ReplayFixTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "verified\n")
 
-    def test_region_flag_writes_an_unsupported_report(self):
+    def test_priced_region_writes_an_unsupported_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pair.evmir"
             path.write_text("@module R\nbb0:\n  stop\n")
             report = Path(tmp) / "result.json"
             result = self.run_cli(
-                "evmir", path, path, "--region", "bb0", "--report", report
+                "evmir",
+                path,
+                path,
+                "--region",
+                "bb0",
+                "--gas=exact",
+                "--report",
+                report,
             )
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(json.loads(report.read_text())["status"], "unsupported")
@@ -66,16 +73,19 @@ class ReplayFixTests(unittest.TestCase):
 
     def test_require_error_payload_is_not_an_empty_revert(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "require.mir"
-            path.write_text(
-                "@module R\nfn @f(arg0: i256) -> i256 {\nbb0:\n"
-                "  v0 = eq arg0, 0\n"
-                "  icall require<empty_string>, v0\n"
-                "  ret arg0\n}\n"
+            before, after = (Path(tmp) / f"{side}.mir" for side in ("before", "after"))
+            header = "@module R\nfn @f() -> i256 {\nbb0:\n"
+            before.write_text(
+                header + "  icall require<empty_string>, false\n  ret 0\n}\n"
             )
-            result = self.run_cli("mir", path, path, "--function=f")
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("Error(string) payload is not modeled", result.stderr)
+            after.write_text(header + "  revert 0, 0\n}\n")
+            report = Path(tmp) / "result.json"
+            result = self.run_cli("mir", before, after, "--report", report)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            witness = json.loads(report.read_text())["witness"]
+            self.assertEqual(witness["lean"], witness["rust"])
+            self.assertTrue(witness["lean"][0].startswith("revert(data="))
+            self.assertEqual(witness["lean"][1], "revert(empty)")
 
     def test_untaken_jumpi_before_stop_halts(self):
         with tempfile.TemporaryDirectory() as tmp:

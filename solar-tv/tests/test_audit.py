@@ -39,7 +39,7 @@ class AuditTests(unittest.TestCase):
             str(self.path),
         ]
 
-    def test_legacy_funded_calls_keeps_unsupported_captures(self):
+    def test_funded_calls_keeps_unsupported_captures(self):
         rejected = {
             "id": "unsupported-window",
             "paths": (Path("before.evmir"), Path("after.evmir")),
@@ -53,7 +53,9 @@ class AuditTests(unittest.TestCase):
             patch.object(evaluate, "inputs", return_value={}),
             patch.object(evaluate, "compile_input", return_value=("unchanged", 0)),
             patch.object(evaluate, "captures", return_value=[rejected]),
-            patch.object(evaluate, "check_entry") as check_entry,
+            patch.object(
+                evaluate, "check_entry", return_value={"status": "unsupported"}
+            ) as check_entry,
         ):
             result = evaluate.evaluate_case(
                 {"name": "sample", "sha256": "sample"},
@@ -64,7 +66,14 @@ class AuditTests(unittest.TestCase):
                 1,
                 funded_calls=True,
             )
-        check_entry.assert_not_called()
+        check_entry.assert_called_once_with(
+            SOLAR,
+            rejected,
+            self.path.parent / "evaluation/funded-call-000.json",
+            1,
+            "--funded-call",
+            "bb0",
+        )
         (check,) = result["checks"]
         self.assertEqual(check["status"], "unsupported")
         self.assertEqual(check["default_status"], "unsupported")
@@ -308,7 +317,9 @@ class AuditTests(unittest.TestCase):
                 sys.executable,
                 "-c",
                 """
+import json
 from pathlib import Path
+from unittest.mock import patch
 from validator import audit
 
 initial = audit.semantics()
@@ -317,6 +328,27 @@ from validator import mir
 assert callable(mir.translate)
 assert audit.semantics(loaded=True) == initial
 assert audit.semantics() != initial
+
+from validator import indexed_tables
+
+Path("layout.json").write_text(json.dumps({
+    "version": 1, "module": "Table", "artifact": "runtime",
+    "evm_version": "cancun", "code_end": 1,
+}))
+Path("source.evmir").write_text("@module Table")
+Path("bytecode.hex").write_text("00")
+with (
+    patch.object(indexed_tables, "source_model"),
+    patch.object(indexed_tables.native, "catalog", return_value={"evmir": []}),
+    patch.object(indexed_tables, "validate_layout",
+                 return_value=[({"pc": 0, "jumps": 1, "block": 0, "mask_pc": None},
+                                [0], ([(0, 0)], [0]), None, ())]),
+    patch.object(indexed_tables.encoded_table, "check", return_value={"status": "verified"}),
+):
+    assert indexed_tables.main(["layout.json", "--report", "receipt.json"]) == 2
+receipt = json.loads(Path("receipt.json").read_text())
+assert receipt["status"] == "unsupported"
+assert receipt["diagnostic"] == "semantics changed during this check"
 """,
             ],
             cwd=folder,
