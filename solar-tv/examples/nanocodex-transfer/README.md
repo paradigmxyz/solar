@@ -14,10 +14,11 @@ the data hash of slot 3, with the scratch store preserved. Lean and the
 independent Rust MIR interpreter agree on the archived mismatch.
 
 The candidate is rebuilt and runs the actual `lower-mapping-slots` pass on
-the original fixture and on a second fixture with an arbitrary 256-bit
-index. Lean checks the unpriced semantic effects in the fixed Cancun world,
-including the returned word and scratch memory. The independent Rust
-interpreter reruns the concrete case. The compiler check covers those
+the original fixture, a zero-stride fixture with an arbitrary 256-bit
+index, and a fixture with stride 3 and index 7. Lean checks the unpriced
+semantic effects in the fixed Cancun world, including the returned word
+and scratch memory. The independent Rust interpreter reruns both concrete
+fixtures. The compiler check covers those
 direct MIR functions under the assumptions recorded in the proof reports.
 
 ## Standalone Rust search
@@ -29,15 +30,14 @@ six, six representative byte values, and all 256 needles. The partition
 must lie in bounds, with smaller bytes before it and greater or equal bytes
 from it onward.
 
-The candidate runs in a child process that never sees the input buffer. It
-reads bytes through a probe service owned by a trusted supervisor, which
-rejects out-of-range requests, counts every read, and computes the verdict
-from the reference and the partition invariant. A candidate that prints a
-forged answer or exits early cannot change the supervisor's result.
+The separately built supervisor sends the input length and needle to the
+sandboxed worker. The worker reads bytes through the supervisor's probe
+service. The supervisor rejects out-of-range requests, counts every read,
+and computes the verdict from the reference and the partition invariant.
 
-For the held-out cost measurement, test all 256 needles on a sorted
-4,096-byte buffer. Count input probes for the accepted patch and the linear
-reference. The runner repeats the measurement and compares the counts.
+For the held-out cost measurement, test all 256 needles on each of four
+seeded, sorted 4,096-byte buffers. The runner repeats the measurement with
+the recorded seed and compares the probe counts with the linear reference.
 The search guarantee covers the enumerated inputs and the held-out fixture.
 Probe count measures work without depending on a wall-clock timer.
 
@@ -76,7 +76,7 @@ uv run --locked python solar-tv/tools/nanocodex_transfer.py prepare \
   --output "$run" --lowering-compiler "$build/debug/solar" \
   --checker-compiler target/debug/solar --replay target/debug/solar-tv-replay
 uv run --locked python solar-tv/tools/nanocodex_transfer.py propose \
-  --output "$run" --adapter target/nanocodex-m2/build/debug/solar-tv-propose
+  --output "$run" --adapter target/nanocodex-m2/adapter-setup/solar-tv-propose
 uv run --locked python solar-tv/tools/nanocodex_transfer.py verify \
   --output "$run" --checker-compiler target/debug/solar \
   --replay target/debug/solar-tv-replay

@@ -4,15 +4,14 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
-import signal
 import subprocess
 import time
 import tomllib
 from pathlib import Path
 
-from tools.mint_failure_bundle import BUNDLE_FILES, REVISION, TOOLCHAIN, read_bundle
-from validator import sandbox
+from tools.mint_failure_bundle import BUNDLE_FILES, REVISION, TOOLCHAIN, bundle_snapshot
+
+from tools import candidate_process
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYOUT = "crates/codegen/src/backend/evm/ir/passes/block_layout.rs"
@@ -32,9 +31,20 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def git(directory, *args):
-    result = subprocess.run(
-        ["git", "-C", directory, *args], capture_output=True, check=False
+def git(directory, *args, input=None):
+    result = candidate_process.run(
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "-C",
+            directory,
+            *args,
+        ],
+        120,
+        input=input,
     )
     if result.returncode:
         diagnostic = (result.stderr + result.stdout).decode(errors="replace").strip()
@@ -43,28 +53,17 @@ def git(directory, *args):
 
 
 def run_logged(args, directory, log, timeout, *, env=None, stdin=None, stdout=None):
-    args = sandbox.wrap(args)
-    with (
-        log.open("wb") as diagnostics,
-        subprocess.Popen(
+    with log.open("xb") as diagnostics:
+        result = candidate_process.run(
             args,
+            timeout,
             cwd=directory,
             env=env,
-            stdin=stdin if stdin is not None else subprocess.DEVNULL,
+            stdin=stdin,
             stdout=stdout if stdout is not None else diagnostics,
             stderr=diagnostics,
-            start_new_session=True,
-        ) as job,
-    ):
-        try:
-            return job.wait(timeout=timeout)
-        finally:
-            if job.poll() is None:
-                try:
-                    os.killpg(job.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                job.wait()
+        )
+    return result.returncode
 
 
 def build_adapter(sdk, run):
@@ -89,33 +88,26 @@ def build_adapter(sdk, run):
     )
     manifest.write_text(metadata)
     (run / "Cargo.lock").write_bytes((sdk / "Cargo.lock").read_bytes())
-    target = ROOT / "target/nanocodex-m2/build"
+    target = run / "build"
     status = run_logged(
         ["cargo", f"+{TOOLCHAIN}", "build", "-j1", "--target-dir", target],
         run,
         run / "build.log",
         900,
-        env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0"},
+        env={"CARGO_PROFILE_DEV_DEBUG": "0"},
     )
     if status:
         raise ValueError(f"NanoCodex SDK adapter build exited with {status}")
     binary = target / "debug/solar-tv-propose"
     private = run / "solar-tv-propose"
-    shutil.copyfile(binary, private)
-    return private
+    return candidate_process.snapshot_executable(binary, private)
 
 
-def make_prompt(bundle, source):
-    manifest = read_bundle(bundle)
-    evidence = {}
-    for name in ("bundle.json", *BUNDLE_FILES):
-        path = bundle / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"{name} must be a regular bundle file")
-        data = path.read_bytes()
-        if name in manifest["files"] and digest(data) != manifest["files"][name]:
-            raise ValueError(f"{name} changed after validation")
-        evidence[name] = data.hex() if name.endswith(".bin") else data.decode()
+def make_prompt(files, source):
+    evidence = {
+        name: files[name].hex() if name.endswith(".bin") else files[name].decode()
+        for name in ("bundle.json", *BUNDLE_FILES)
+    }
     return f"""The attached data is a replay-confirmed Solar block layout regression.
 Propose a small general repair to the archived {LAYOUT}.
 Preserve the gas boundary checked by the proof, including the SSTORE stipend check.
@@ -171,7 +163,7 @@ def request_patch(
     started = time.monotonic()
     with (
         (run / "prompt.txt").open("rb") as input_file,
-        response.open("wb") as output_file,
+        response.open("xb") as output_file,
     ):
         status = run_logged(
             [binary, model, auth_file],
@@ -202,11 +194,28 @@ def stage_patch(run, source, source_path):
     }
 
 
-def main():
-    if not os.environ.get("NANOCODEX_SANDBOX"):
-        raise SystemExit(
-            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
+def clone_checkout(checkout, revision):
+    git(ROOT, "clone", "--shared", "--no-checkout", ROOT, checkout)
+    git(checkout, "checkout", "--detach", revision)
+
+
+def apply_checked_patch(checkout, source_path, patch):
+    # Apply only the allowed file in a fresh checkout. Compare the entire
+    # resulting diff so an omitted file, mode change or extra hunk is refused.
+    git(checkout, "apply", f"--include={source_path}", "-", input=patch)
+    status = git(checkout, "status", "--porcelain", "--untracked-files=all")
+    diff = git(checkout, "diff", "HEAD", "--no-ext-diff", "--no-textconv")
+    if (
+        status.decode().splitlines() != [f" M {source_path}"]
+        or diff != patch
+        or git(checkout, "diff", "HEAD", "--summary")
+    ):
+        raise ValueError(
+            "isolated checkout must contain exactly the proposed source change"
         )
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--nanocodex", type=Path, required=True)
@@ -222,6 +231,10 @@ def main():
         help="Seconds for the single proposal attempt",
     )
     args = parser.parse_args()
+    try:
+        candidate_process.prefix()
+    except ValueError as error:
+        parser.error(str(error))
     bundle, sdk, run = (
         path.resolve() for path in (args.bundle, args.nanocodex, args.output)
     )
@@ -243,20 +256,20 @@ def main():
     }
     started = time.monotonic()
     try:
-        manifest = read_bundle(bundle)
+        manifest, files = bundle_snapshot(bundle)
         if (
             manifest["kind"] != "mint-layout-regression"
             or manifest["source_revision"] != REVISION
         ):
             raise ValueError("expected the pinned mint layout failure")
-        receipt["bundle_sha256"] = digest((bundle / "bundle.json").read_bytes())
+        receipt["bundle_sha256"] = digest(files["bundle.json"])
         if git(sdk, "status", "--porcelain", "--untracked-files=no"):
             raise ValueError("expected an unmodified NanoCodex checkout")
         receipt["nanocodex_revision"] = git(sdk, "rev-parse", "HEAD").decode().strip()
-        git(ROOT, "worktree", "add", "--detach", checkout, REVISION)
+        clone_checkout(checkout, REVISION)
         source = (checkout / LAYOUT).read_text()
         prompt = run / "prompt.txt"
-        prompt.write_text(make_prompt(bundle, source))
+        prompt.write_text(make_prompt(files, source))
         receipt["prompt_sha256"] = digest(prompt.read_bytes())
         binary = build_adapter(sdk, run)
         receipt["adapter_sha256"] = digest(binary.read_bytes())

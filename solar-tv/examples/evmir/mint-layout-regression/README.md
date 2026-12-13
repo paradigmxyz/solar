@@ -70,7 +70,8 @@ NanoCodex proposal command.
 
 Use a local NanoCodex checkout and a signed-in Codex provider. The command
 builds a text-only SDK adapter with Rust 1.100.0 and starts one model
-attempt, with a 180-second deadline by default. Use a fresh output directory.
+attempt, with a 180-second deadline by default. Use a fresh output directory
+and configure the proposal profile. [NanoCodex setup](../../../docs/nanocodex-quickstart.md#set-up-the-checker-and-archived-compiler)
 
 ```sh
 PYTHONPATH=solar-tv uv run --locked python solar-tv/tools/nanocodex_proposal.py \
@@ -95,8 +96,8 @@ proposal status. A proposal receipt records a patch prepared for review.
 
 Use the clean archived checker and the pinned Rust replay binary from the
 bundle. Build the modified compiler in its detached checkout with a separate
-target directory. The verifier runs one job at a time and uses a 40-minute
-budget by default.
+target directory. Set `NANOCODEX_SANDBOX` to the verification profile. The
+verifier runs one job at a time and uses a 40-minute budget by default.
 
 ```sh
 archive="$PWD/target/nanocodex-m1"
@@ -110,10 +111,14 @@ PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv" \
 ```
 
 The verifier checks the patch, archived tools, and standard-JSON inputs
-against their fingerprints. It recaptures the physical-entry layout pair
-and binds both assembled runtimes to the strict `erc20_layout_refines`
-certificate for each ABI selector. The replay compares the candidate with
-the archived pre-pass image at the four saved mint gas budgets.
+against their fingerprints. It takes the baseline IR from the archived
+bundle and the after IR from the candidate's physical-entry layout capture.
+The archived compiler assembles both proof inputs. The strict
+`erc20_layout_refines` certificate binds their exact runtimes for each ABI
+selector. The replay compares them at the four saved mint gas budgets.
+The candidate's recaptured pre-pass IR is saved alongside the proof inputs.
+Regenerate earlier receipts that used it as the proof baseline. Passing the
+saved replay budgets is only one part of the gas-refinement check.
 
 The verdict records the proof assumptions, both runtime fingerprints,
 and the full Rust observations at the mint and burn boundaries. A second
@@ -140,13 +145,13 @@ export PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv"
 uv run --locked python solar-tv/tools/nanocodex_swarm.py propose \
   --bundle "$archive/mint-layout-failure" \
   --baseline "$single/mint-layout-proposal" \
-  --adapter "$single/build/debug/solar-tv-propose" \
+  --adapter "$single/mint-layout-proposal/solar-tv-propose" \
   --output "$batch"
 uv run --locked python solar-tv/tools/nanocodex_swarm.py compare \
   --bundle "$archive/mint-layout-failure" \
   --baseline "$single/mint-layout-proposal" \
   --baseline-verdict "$verified/m3-verdict.json" \
-  --baseline-compiler "$verified/build/debug/solar" \
+  --baseline-compiler "$verified/candidate-solar" \
   --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
   --output "$batch"
 ```
@@ -156,8 +161,9 @@ single-proposal command. Run comparison with `--report-dir` to recheck the
 same saved responses in a new directory.
 
 The comparison rebuilds and checks each candidate serially. It uses the
-validated single-agent run as the baseline, including its rejection
-controls. A cached proof can be reused when both capture and byte images,
+validated single-agent run for the relative size ranking and checks the
+held-out behavior against a separate build by the pinned original compiler.
+A cached proof can be reused when both capture and byte images,
 the fixture, the checker, and the replay runner match. Rust then replays
 every saved sample for the candidate.
 
@@ -165,10 +171,9 @@ The held-out benchmark is the total deployed runtime bytes of the pinned
 Morpho Blue contract at the corpus's Cancun settings. Each passing
 candidate compiles it twice and must produce identical outputs. Smaller
 runtimes rank higher and equal byte counts share a rank. The benchmark
-measures size on Morpho Blue, and every measured runtime must also replay
-Morpho's five ABI entries with the pinned storage and returns, so a size
-win from a miscompiled layout is rejected instead of ranked. The
-correctness gate proves the selected ERC20Mock entries. The comparison
+measures size on Morpho Blue. Each measured runtime must match the pinned
+ABI and replay observations for the five tested Morpho entries. The
+Lean correctness gate proves the selected ERC20Mock entries. The comparison
 records both timings and the difference from the single-agent binary for
 review.
 

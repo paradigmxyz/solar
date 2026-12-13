@@ -1,6 +1,7 @@
 """Package the archived ERC20Mock layout regression for the NanoCodex pilot."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 from validator import audit, evaluate, heap_entry, world
 from validator.check import run as run_checker
 from validator.common import Inconclusive, Unsupported
+
+from tools import candidate_process
 
 REVISION = "315627af25dc165f18d425baad6abddfc4281d06"
 TOOLCHAIN = "1.100.0"
@@ -39,11 +42,14 @@ BUNDLE_FILES = (
 )
 
 
-def run(args, timeout):
-    from validator import sandbox
-
+def run(args, timeout, *, candidate=False):
+    if candidate:
+        result = candidate_process.run(args, timeout)
+        return subprocess.CompletedProcess(
+            args, result.returncode, result.stdout.decode(), result.stderr.decode()
+        )
     return subprocess.run(
-        sandbox.wrap(args),
+        args,
         text=True,
         capture_output=True,
         check=False,
@@ -51,22 +57,29 @@ def run(args, timeout):
     )
 
 
-def output(args, timeout):
-    process = run(args, timeout)
+def output(args, timeout, *, candidate=False):
+    process = run(args, timeout, candidate=candidate)
     if process.returncode:
         raise ValueError(process.stderr or process.stdout or f"failed: {args[0]}")
     return process.stdout.strip()
 
 
 def fingerprint(path):
-    return evaluate.digest(path.read_bytes())
+    with candidate_process.open_regular(path) as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def pinned_checkout(checkout, timeout):
-    git = ["git", "-C", checkout]
-    if output([*git, "rev-parse", "HEAD"], timeout) != REVISION:
+    git = ["git", "-c", "core.fsmonitor=false", "-C", checkout]
+    confined = "NANOCODEX_SANDBOX" in os.environ
+    if output([*git, "rev-parse", "HEAD"], timeout, candidate=confined) != REVISION:
         raise ValueError(f"expected archived revision {REVISION}")
-    if output([*git, "status", "--porcelain"], timeout):
+    if output([*git, "status", "--porcelain"], timeout, candidate=confined) or any(
+        line[:1] == "S" or line[:1].islower()
+        for line in output(
+            [*git, "ls-files", "-v"], timeout, candidate=confined
+        ).splitlines()
+    ):
         raise ValueError("expected a clean archived checkout")
     if evaluate.TV != checkout / "solar-tv":
         raise ValueError("set PYTHONPATH to the archived checkout's solar-tv directory")
@@ -90,7 +103,35 @@ def tools(checkout, compiler, replay, timeout):
     }
 
 
-def capture(directory, compiler, timeout):
+def compile_input(compiler, inputs, directory, *, capture=False, timeout, candidate):
+    if not candidate:
+        return evaluate.compile_input(
+            compiler, inputs, directory, capture=capture, timeout=timeout
+        )[0]
+    command = [compiler, "--standard-json", "-j1"]
+    if capture:
+        command.extend((f"-Zsolar-tv={directory}", "-Zsolar-tv-capture"))
+    result = candidate_process.run(command, timeout, input=evaluate.stable(inputs))
+    with (directory / ("capture.stderr" if capture else "baseline.stderr")).open(
+        "xb"
+    ) as log:
+        log.write(result.stderr)
+    if result.returncode:
+        raise ValueError(f"candidate compiler exited with {result.returncode}")
+    value = json.loads(result.stdout)
+    contracts = value.get("contracts")
+    if not contracts or any(
+        error["severity"] == "error" for error in value.get("errors", [])
+    ):
+        raise ValueError("candidate compiler did not produce valid contract outputs")
+    with (directory / ("capture.json" if capture else "baseline.json")).open(
+        "xb"
+    ) as receipt:
+        receipt.write(result.stdout)
+    return evaluate.digest(evaluate.stable(contracts))
+
+
+def capture(directory, compiler, timeout, *, candidate=False):
     manifest = evaluate.TV / "evaluation.json"
     (case,) = [
         row
@@ -100,12 +141,33 @@ def capture(directory, compiler, timeout):
     inputs = evaluate.inputs(case)
     with tempfile.TemporaryDirectory(dir=directory) as temporary:
         folder = Path(temporary)
-        baseline, _ = evaluate.compile_input(compiler, inputs, folder, timeout=timeout)
-        captured, _ = evaluate.compile_input(
-            compiler, inputs, folder, capture=True, timeout=timeout
+        baseline = compile_input(
+            compiler, inputs, folder, timeout=timeout, candidate=candidate
+        )
+        captured = compile_input(
+            compiler, inputs, folder, capture=True, timeout=timeout, candidate=candidate
         )
         if baseline != captured:
             raise ValueError("capture changed the ABI or emitted bytes")
+        if candidate:
+            # A sandbox-writable directory supplies only ordinary capture files.
+            captures = folder / "captures"
+            if captures.is_symlink() or not captures.is_dir():
+                raise ValueError("expected an ordinary capture directory")
+            for path in captures.iterdir():
+                if path.is_symlink() or not path.is_dir():
+                    raise ValueError("expected ordinary capture directories")
+                stream = path / "regions.jsonl"
+                if not stream.exists() and not stream.is_symlink():
+                    continue
+                with candidate_process.open_regular(stream) as records:
+                    layers = {json.loads(line)["layer"] for line in records}
+                if not layers <= {"mir", "evmir"}:
+                    raise ValueError("unexpected capture layer")
+                for layer in layers:
+                    for side in ("before", "after"):
+                        with candidate_process.open_regular(path / f"{side}.{layer}"):
+                            pass
         rows = [
             row
             for row in evaluate.captures(folder)
@@ -240,8 +302,9 @@ def classify(symbolic, concrete, replay):
     }
 
 
-def read_bundle(directory):
-    manifest = json.loads((directory / "bundle.json").read_text())
+def bundle_snapshot(directory):
+    files = {"bundle.json": candidate_process.read_regular(directory / "bundle.json")}
+    manifest = json.loads(files["bundle.json"])
     if (
         type(manifest.get("version")) is not int
         or manifest["version"] != 1
@@ -252,11 +315,21 @@ def read_bundle(directory):
         }
     ):
         raise ValueError("expected a version 1 replay-confirmed repair bundle")
+    files.update(
+        {
+            name: candidate_process.read_regular(directory / name)
+            for name in BUNDLE_FILES
+        }
+    )
     if manifest.get("files") != {
-        name: fingerprint(directory / name) for name in BUNDLE_FILES
+        name: evaluate.digest(files[name]) for name in BUNDLE_FILES
     }:
         raise ValueError("saved bundle artifacts do not match their fingerprints")
-    return manifest
+    return manifest, files
+
+
+def read_bundle(directory):
+    return bundle_snapshot(directory)[0]
 
 
 def main():

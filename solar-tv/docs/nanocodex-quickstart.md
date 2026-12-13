@@ -12,6 +12,16 @@ Run the commands from the Solar repository root with Rust 1.100.0, uv,
 Python 3.14, and the pinned Lean toolchain. Reuse the binaries if you
 already built them.
 
+Set `NANOCODEX_SANDBOX` to an operator-configured command prefix before
+running either pilot. The prefix receives the executable and its arguments.
+For local verification, use a profile that denies network access, withholds
+credentials and access to trusted processes, and limits writes to the
+candidate checkout, build, and capture directories. Keep the archived tools,
+supervisor, and verification outputs outside those writable directories.
+The same variable can point to a provider profile for the trusted adapter
+when requesting new proposals. That profile needs access to the selected
+auth file and provider network endpoint.
+
 ```sh
 export PYTHONPATH="$PWD/solar-tv" CARGO_BUILD_JOBS=1 LEAN_NUM_THREADS=1
 cargo +1.100.0 build --locked -j1 -p solar-compiler -p solar-tv-replay
@@ -46,12 +56,12 @@ from tools.nanocodex_proposal import ROOT, build_adapter
 
 sdk = Path(sys.argv[1]).resolve(strict=True)
 build_dir = ROOT / "target/nanocodex-m2/adapter-setup"
-build_dir.mkdir(parents=True, exist_ok=True)
+build_dir.mkdir(parents=True)
 print(build_adapter(sdk, build_dir))
 PY
 ```
 
-The binary is `target/nanocodex-m2/build/debug/solar-tv-propose`.
+The helper prints the executable snapshot in the adapter setup directory.
 You can skip this build when using saved replies.
 
 ## Run both M5 pilots
@@ -86,7 +96,7 @@ credentials are in `~/.nanocode/auth.json`, omit `--auth-file`.
 
 ```sh
 uv run --locked python "$runner" propose --output "$run" \
-  --adapter target/nanocodex-m2/build/debug/solar-tv-propose \
+  --adapter target/nanocodex-m2/adapter-setup/solar-tv-propose \
   --auth-file "$HOME/.codex/auth.json"
 ```
 
@@ -102,3 +112,6 @@ The `compiler/` and `search/` directories each contain the proposed diff
 and the verification evidence. The reproduced compiler proof covers the
 specified MIR functions in the pinned world. The standalone checker
 covers the bounded inputs in the fixture and the held-out probe workload.
+The verifier applies the receipt's patch to a fresh checkout. The separately
+built search supervisor selects a seeded workload and counts the worker's
+probes. The receipt includes the seed so the measurement can be repeated.

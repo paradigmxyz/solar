@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from validator import audit, caller_replay, evaluate
 from validator.common import Inconclusive, Unsupported
 
+from tools import candidate_process
 from tools import mint_failure_bundle as mint
 from tools import nanocodex_proposal as proposal
 from tools import nanocodex_verify as verifier
@@ -57,20 +58,19 @@ def propose(args):
     bundle, baseline, adapter = (
         path.resolve() for path in (args.bundle, args.baseline, args.adapter)
     )
-    manifest = mint.read_bundle(bundle)
+    manifest, files = mint.bundle_snapshot(bundle)
     single = verifier.read(baseline / "receipt.json")
     source = proposal.git(
         proposal.ROOT, "show", f"{mint.REVISION}:{proposal.LAYOUT}"
     ).decode()
-    prompt = proposal.make_prompt(bundle, source)
+    prompt = proposal.make_prompt(files, source)
     if (
         manifest["kind"] != "mint-layout-regression"
         or manifest["source_revision"] != mint.REVISION
         or single["status"] != "proposal"
         or single["base_revision"] != mint.REVISION
         or single["compiler_path"] != proposal.LAYOUT
-        or single["bundle_sha256"] != mint.fingerprint(bundle / "bundle.json")
-        or single["adapter_sha256"] != mint.fingerprint(adapter)
+        or single["bundle_sha256"] != proposal.digest(files["bundle.json"])
         or single["prompt_sha256"] != proposal.digest(prompt.encode())
     ):
         raise ValueError(
@@ -78,15 +78,15 @@ def propose(args):
         )
 
     run.mkdir(mode=0o700, parents=True)
+    adapter = candidate_process.snapshot_executable(adapter, run / "solar-tv-propose")
+    if single["adapter_sha256"] != mint.fingerprint(adapter):
+        raise ValueError("the adapter snapshot differs from the single run")
     folders = []
     for number in range(1, args.attempts + 1):
         folder = run / f"proposal-{number}"
         folder.mkdir()
         checkout = folder / "checkout"
-        proposal.git(
-            proposal.ROOT, "clone", "--shared", "--no-checkout", proposal.ROOT, checkout
-        )
-        proposal.git(checkout, "checkout", "--detach", mint.REVISION)
+        proposal.clone_checkout(checkout, mint.REVISION)
         (folder / "prompt.txt").write_text(prompt)
         folders.append(folder)
 
@@ -137,7 +137,7 @@ def held_out_input():
     return case, evaluate.inputs(case)
 
 
-def benchmark(directory, compiler, case, inputs, remaining):
+def benchmark(directory, compiler, case, inputs, remaining, *, candidate):
     started = time.monotonic()
     directory.mkdir()
     audit.write(directory / "input.json", inputs)
@@ -145,8 +145,8 @@ def benchmark(directory, compiler, case, inputs, remaining):
     for attempt in ("first", "repeat"):
         run = directory / attempt
         run.mkdir()
-        fingerprint, _ = evaluate.compile_input(
-            compiler, inputs, run, timeout=remaining()
+        fingerprint = mint.compile_input(
+            compiler, inputs, run, timeout=remaining(), candidate=candidate
         )
         artifact = verifier.read(run / "baseline.json")["contracts"][case["source"]][
             case["contract"]
@@ -172,20 +172,62 @@ def benchmark(directory, compiler, case, inputs, remaining):
     }
 
 
-def held_out(directory, compiler, case, inputs, remaining, harness, replay, timeout):
-    """Measure the held-out size and prove the runtime still behaves correctly."""
-    result = benchmark(directory, compiler, case, inputs, remaining)
+def held_out_observations(directory, runtime, receipts):
+    observations = {}
+    for name in receipts:
+        rows = verifier.read(directory / f"{name}.json")
+        observed = []
+        for outcome, data, _, refund, accounts, logs in rows:
+            compared = []
+            for address, nonce, balance, code, storage in accounts:
+                # The tested address starts with its own compiled runtime.
+                if int(address) == caller_replay.MORPHO and bytes(code) == runtime:
+                    code = "tested-runtime"
+                compared.append([address, nonce, balance, code, storage])
+            observed.append([outcome, data, refund, compared, logs])
+        observations[name] = observed
+    return observations
+
+
+def held_out(
+    directory,
+    compiler,
+    case,
+    inputs,
+    remaining,
+    harness,
+    replay,
+    timeout,
+    *,
+    reference=None,
+):
+    """Measure size only after comparing the held-out runtime on the replay cases."""
+    result = benchmark(
+        directory, compiler, case, inputs, remaining, candidate=reference is not None
+    )
     runtime = (directory / "first" / "runtime.bin").read_bytes()
     receipts = caller_replay.replay(
         runtime, directory / "abi", str(harness), str(replay), timeout
     )
-    return result, receipts
+    artifact = verifier.read(directory / "first/baseline.json")["contracts"][
+        case["source"]
+    ][case["contract"]]
+    comparison = {
+        "abi": artifact["abi"],
+        "observations": held_out_observations(directory / "abi", runtime, receipts),
+    }
+    if reference is not None and comparison != reference:
+        raise ValueError(
+            "held-out ABI or runtime replay differs from the pinned baseline"
+        )
+    result["observations_sha256"] = evaluate.digest(evaluate.stable(comparison))
+    return result, receipts, comparison
 
 
 def baseline_proofs(args, bundle, archive, old, replay):
     baseline = args.baseline.resolve()
-    prior, receipt = verifier.check_pins(
-        bundle, baseline, baseline / "checkout", archive, old, replay, args.timeout
+    prior, receipt, _, _ = verifier.check_pins(
+        bundle, baseline, archive, old, replay, args.timeout
     )
     path = args.baseline_verdict.resolve()
     record = verifier.read(path)
@@ -213,6 +255,10 @@ def baseline_proofs(args, bundle, archive, old, replay):
         if (
             check["report_sha256"] != mint.fingerprint(report)
             or check["fixture_sha256"] != mint.fingerprint(case / "world.json")
+            or any(
+                mint.fingerprint(case / name) != prior["files"][name]
+                for name in ("before.evmir", "before.bin")
+            )
             or check["replay"]
             != verifier.check_proof(verifier.read(report), case, entry)
         ):
@@ -239,7 +285,7 @@ def rank(rows):
     ]
 
 
-def check_candidate(args, folder, output, receipt, cache, case, inputs):
+def check_candidate(args, folder, output, receipt, cache, case, inputs, reference):
     started = time.monotonic()
     output.mkdir()
     row = {
@@ -267,7 +313,7 @@ def check_candidate(args, folder, output, receipt, cache, case, inputs):
             )
             compiler = verifier.verify_candidate(config, output, row, remaining, cache)
             row["stage"] = "benchmark"
-            row["benchmark"], row["held_out"] = held_out(
+            row["benchmark"], row["held_out"], _ = held_out(
                 output / "held-out",
                 compiler,
                 case,
@@ -276,6 +322,7 @@ def check_candidate(args, folder, output, receipt, cache, case, inputs):
                 args.bin_dir.resolve() / "solar",
                 args.bin_dir.resolve() / "solar-tv-replay",
                 args.timeout,
+                reference=reference,
             )
             remaining()
             row.update(status="accepted", stage="complete")
@@ -321,9 +368,9 @@ def compare(args):
     output = (args.report_dir or run / "comparison").resolve()
     output.mkdir()
     case, inputs = held_out_input()
-    measure, baseline_held_out = held_out(
-        output / "single-agent",
-        args.baseline_compiler.resolve(),
+    reference_measure, _, reference = held_out(
+        output / "pinned-baseline",
+        old,
         case,
         inputs,
         lambda: args.timeout,
@@ -331,11 +378,27 @@ def compare(args):
         replay,
         args.timeout,
     )
+    baseline_compiler = candidate_process.snapshot_executable(
+        args.baseline_compiler, output / "single-agent-solar"
+    )
+    if mint.fingerprint(baseline_compiler) != baseline["candidate_compiler"]["sha256"]:
+        raise ValueError("the baseline compiler snapshot differs from its verdict")
+    measure, baseline_held_out, _ = held_out(
+        output / "single-agent",
+        baseline_compiler,
+        case,
+        inputs,
+        lambda: args.timeout,
+        old,
+        replay,
+        args.timeout,
+        reference=reference,
+    )
     rows = {}
     for name, receipt in receipts.items():
         print(f"Checking {name}", flush=True)
         rows[name] = check_candidate(
-            args, run / name, output / name, receipt, cache, case, inputs
+            args, run / name, output / name, receipt, cache, case, inputs, reference
         )
     shortlist = rank(rows)
     baseline_cost = measure[METRIC]
@@ -346,6 +409,7 @@ def compare(args):
         "status": "complete" if shortlist else "no-accepted-proposals",
         "metric": METRIC,
         "held_out_case": case,
+        "pinned_baseline": reference_measure,
         "proposal_batch_sha256": mint.fingerprint(run / "proposals.json"),
         "proposal_wall_seconds": batch["proposal_wall_seconds"],
         "single_agent": {
@@ -374,10 +438,6 @@ def compare(args):
 
 
 def main():
-    if not os.environ.get("NANOCODEX_SANDBOX"):
-        raise SystemExit(
-            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
-        )
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser(
@@ -408,6 +468,10 @@ def main():
     )
     check.add_argument("--budget", type=int, default=1800, help="Seconds per candidate")
     args = parser.parse_args()
+    try:
+        candidate_process.prefix()
+    except ValueError as error:
+        parser.error(str(error))
     if (proposal.ROOT / "target").resolve() not in args.output.resolve().parents:
         parser.error("--output must be under target/")
     if args.command == "propose":

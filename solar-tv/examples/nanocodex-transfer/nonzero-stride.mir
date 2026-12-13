@@ -1,6 +1,6 @@
 @module NonzeroStride
-fn @f(arg0: i256) -> i256 {
+fn @f() -> i256 {
 bb0:
-    v0 = storage_array_element_slot 3, arg0, 1
+    v0 = storage_array_element_slot 3, 7, 3
     ret v0
 }

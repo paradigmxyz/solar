@@ -6,57 +6,15 @@
 //! computes the verdict itself. A candidate that prints a forged answer or
 //! exits early cannot change the supervisor's result.
 
-mod lower_bound;
-
 use std::{
     env,
-    io::{BufRead, BufReader, Write},
+    ffi::OsString,
+    io::{BufRead, BufReader, Read, Write},
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio},
 };
 
-pub use input::Probe;
-
-mod input {
-    use std::{
-        io::{BufRead, Write},
-        marker::PhantomData,
-    };
-
-    pub struct Probe<'a> {
-        len: usize,
-        marker: PhantomData<&'a [u8]>,
-    }
-
-    impl<'a> Probe<'a> {
-        pub fn new(len: usize) -> Self {
-            Self {
-                len,
-                marker: PhantomData,
-            }
-        }
-
-        pub fn len(&self) -> usize {
-            self.len
-        }
-
-        /// Ask the supervisor for one byte. The supervisor counts the request.
-        pub fn at(&mut self, index: usize) -> u8 {
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            writeln!(out, "R {index}").unwrap();
-            out.flush().unwrap();
-            let mut line = String::new();
-            std::io::stdin().lock().read_line(&mut line).unwrap();
-            line.trim().parse().unwrap()
-        }
-    }
-}
-
 fn reference(input: &[u8], needle: u8) -> usize {
-    input
-        .iter()
-        .position(|&byte| byte >= needle)
-        .unwrap_or(input.len())
+    input.iter().position(|&byte| byte >= needle).unwrap_or(input.len())
 }
 
 fn valid(input: &[u8], needle: u8, result: usize) -> bool {
@@ -72,9 +30,9 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    fn new() -> Self {
-        let mut child = Command::new(env::current_exe().unwrap())
-            .arg("--worker")
+    fn new(worker: &[OsString]) -> Self {
+        let mut child = Command::new(&worker[0])
+            .args(&worker[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -82,11 +40,7 @@ impl Supervisor {
             .expect("spawn candidate worker");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Self {
-            child,
-            stdin,
-            stdout,
-        }
+        Self { child, stdin, stdout }
     }
 
     /// Run one case in the worker and return its answer and trusted read count.
@@ -97,8 +51,11 @@ impl Supervisor {
         let mut answer = None;
         loop {
             let mut line = String::new();
-            if self.stdout.read_line(&mut line).ok()? == 0 {
+            if (&mut self.stdout).take(64).read_line(&mut line).ok()? == 0 {
                 break;
+            }
+            if !line.ends_with('\n') {
+                return None;
             }
             let line = line.trim();
             if let Some(index) = line.strip_prefix("R ") {
@@ -112,6 +69,8 @@ impl Supervisor {
             } else if let Some(value) = line.strip_prefix("A ") {
                 answer = value.parse().ok();
                 break;
+            } else {
+                return None;
             }
         }
         Some((answer?, reads))
@@ -156,80 +115,68 @@ fn enumerate(
     }
 }
 
-fn worker() -> ExitCode {
-    let stdin = std::io::stdin();
-    loop {
-        let mut line = String::new();
-        if stdin.lock().read_line(&mut line).unwrap() == 0 {
-            return ExitCode::SUCCESS;
-        }
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("C ") else {
-            continue;
-        };
-        let mut parts = rest.split_whitespace();
-        let len: usize = parts.next().unwrap().parse().unwrap();
-        let needle: u8 = parts.next().unwrap().parse().unwrap();
-        let answer = lower_bound::lower_bound(&mut Probe::new(len), needle);
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        writeln!(out, "A {answer}").unwrap();
-        out.flush().unwrap();
-    }
-}
-
 fn main() -> ExitCode {
-    match env::args().nth(1).as_deref() {
-        Some("--worker") => worker(),
-        Some("replay") => {
+    let mut args = env::args().skip(1);
+    let Some(mode) = args.next() else { return ExitCode::FAILURE };
+    let seed = args.next().and_then(|value| value.parse::<u64>().ok());
+    let worker: Vec<_> = args.map(OsString::from).collect();
+    if worker.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    match mode.as_str() {
+        "replay" => {
             let input = [1, 4];
             let needle = 4;
             let expected = reference(&input, needle);
-            let Some((actual, _)) = Supervisor::new().case(&input, needle) else {
+            let Some((actual, _)) = Supervisor::new(&worker).case(&input, needle) else {
                 return ExitCode::FAILURE;
             };
             let ok = actual == expected && valid(&input, needle, actual);
             println!(
                 r#"{{"input":[1,4],"needle":4,"reference":{expected},"candidate":{actual},"invariant":{ok}}}"#
             );
-            if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
-        Some("check") => {
-            let mut supervisor = Supervisor::new();
+        "check" => {
+            let mut supervisor = Supervisor::new(&worker);
             let mut cases = 0;
             let mut ok = true;
             enumerate(&mut supervisor, &mut Vec::new(), 0, &mut cases, &mut ok);
-            println!(
-                r#"{{"cases":{cases},"reference_equal":{ok},"partition_valid":{ok}}}"#
-            );
-            if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            println!(r#"{{"cases":{cases},"reference_equal":{ok},"partition_valid":{ok}}}"#);
+            if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
-        Some("measure") => {
-            let input: Vec<_> = (0..4096).map(|index| (index / 16) as u8).collect();
-            let mut supervisor = Supervisor::new();
+        "measure" => {
+            let Some(mut seed) = seed else {
+                return ExitCode::FAILURE;
+            };
+            let initial_seed = seed;
+            let mut supervisor = Supervisor::new(&worker);
             let mut actual = 0;
             let mut linear = 0;
-            let mut ok = true;
-            for needle in 0..=u8::MAX {
-                match check_case(&mut supervisor, &input, needle) {
-                    Some((true, reads)) => actual += reads,
-                    _ => ok = false,
+            const LENGTH: usize = 4096;
+            const INPUTS: usize = 4;
+            for _ in 0..INPUTS {
+                let mut input: Vec<_> = (0..LENGTH)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        (seed >> 32) as u8
+                    })
+                    .collect();
+                input.sort_unstable();
+                for needle in 0..=u8::MAX {
+                    let Some((true, reads)) = check_case(&mut supervisor, &input, needle) else {
+                        return ExitCode::FAILURE;
+                    };
+                    if needle != 0 && reads == 0 {
+                        return ExitCode::FAILURE;
+                    }
+                    actual += reads;
+                    linear += (reference(&input, needle) + 1).min(input.len());
                 }
-                linear += reference(&input, needle) + 1;
-            }
-            if !ok {
-                return ExitCode::FAILURE;
             }
             println!(
-                r#"{{"input_length":4096,"queries":256,"candidate_probes":{actual},"linear_reference_probes":{linear}}}"#
+                r#"{{"seed":{initial_seed},"inputs":{INPUTS},"input_length":{LENGTH},"queries":{},"candidate_probes":{actual},"linear_reference_probes":{linear}}}"#,
+                INPUTS * 256,
             );
             ExitCode::SUCCESS
         }

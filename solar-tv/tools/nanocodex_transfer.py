@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import time
@@ -12,6 +13,7 @@ from validator import audit, evaluate, native, world
 from validator.check import run
 from validator.common import Inconclusive, Program, Unsupported
 
+from tools import candidate_process
 from tools import mint_failure_bundle as mint
 from tools import nanocodex_proposal as proposal
 from tools import nanocodex_verify as verifier
@@ -23,6 +25,14 @@ SOURCES = {
     "compiler": "crates/codegen/src/mir/transform/lower_mapping_slots.rs",
     "search": "lower_bound.rs",
 }
+COMPILER_FILES = (
+    "zero-stride.mir",
+    "symbolic-stride.mir",
+    "nonzero-stride.mir",
+    "broken.mir",
+    "world.json",
+    "initial.json",
+)
 FAILURES = (
     OSError,
     ValueError,
@@ -35,13 +45,10 @@ FAILURES = (
 
 
 def fingerprints(directory, names):
-    values = {}
-    for name in names:
-        path = directory / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"{name} must be a regular case file")
-        values[name] = mint.fingerprint(path)
-    return values
+    return {
+        name: proposal.digest(candidate_process.read_regular(directory / name))
+        for name in names
+    }
 
 
 def checker_pins(args):
@@ -53,7 +60,7 @@ def checker_pins(args):
     }
 
 
-def lower(directory, compiler, fixture, stem, timeout):
+def lower(directory, compiler, fixture, stem, timeout, *, candidate=False):
     after = directory / f"{stem}.mir"
     output = mint.output(
         [
@@ -65,6 +72,7 @@ def lower(directory, compiler, fixture, stem, timeout):
             f"--evm-version={mint.FORK}",
         ],
         timeout,
+        candidate=candidate,
     )
     module = output.find("@module")
     if module < 0:
@@ -115,49 +123,60 @@ def check_mir(args, directory, world_path, before, after, stem):
 
 
 def search_binary(directory, checkout, timeout):
-    binary = directory / "search"
-    status = proposal.run_logged(
-        [
-            "rustup",
-            "run",
-            mint.TOOLCHAIN,
-            "rustc",
-            "--edition=2024",
-            "-F",
-            "unsafe-code",
-            "-O",
-            checkout / "search_harness.rs",
-            "-o",
-            binary,
-        ],
-        checkout,
-        directory / "build.log",
-        timeout,
-    )
-    if status:
-        raise ValueError(f"standalone Rust build exited with {status}")
-    return binary
+    build = directory / "build"
+    build.mkdir()
+    binaries = []
+    for role, source in (
+        ("supervisor", EXAMPLES / "search_harness.rs"),
+        ("worker", checkout / "search_worker.rs"),
+    ):
+        binary = build / role
+        status = proposal.run_logged(
+            [
+                "rustup",
+                "run",
+                mint.TOOLCHAIN,
+                "rustc",
+                "--edition=2024",
+                "-F",
+                "unsafe-code",
+                "-O",
+                source,
+                "-o",
+                binary,
+            ],
+            checkout,
+            directory / f"build-{role}.log",
+            timeout,
+        )
+        if status:
+            raise ValueError(f"standalone {role} build exited with {status}")
+        binaries.append(candidate_process.snapshot_executable(binary, directory / role))
+    return tuple(binaries)
 
 
-def search_check(directory, binary, mode, timeout):
-    result = mint.run([binary, mode], timeout)
-    (directory / f"{mode}.log").write_text(result.stdout + result.stderr)
+def search_check(directory, binaries, mode, timeout, *, seed=None, repeat=False):
+    supervisor, worker = binaries
+    args = [supervisor, mode, str(seed or 0), *candidate_process.prefix(), worker]
+    suffix = "-repeat" if repeat else ""
+    with (directory / f"{mode}{suffix}.log").open("xb") as log:
+        # The host runs only the pinned supervisor. It launches the worker
+        # through the sandbox and owns the probe counts and the verdict.
+        result = candidate_process.run(args, timeout, confined=False)
+        log.write(result.stdout + result.stderr)
     if result.returncode not in ({0, 1} if mode == "replay" else {0}):
         raise ValueError(f"standalone {mode} exited with {result.returncode}")
     return result.returncode, json.loads(result.stdout)
 
 
 def prepare_compiler(args, case, checkout):
-    proposal.git(
-        proposal.ROOT, "clone", "--shared", "--no-checkout", proposal.ROOT, checkout
-    )
-    proposal.git(checkout, "checkout", "--detach", REVISION)
+    proposal.clone_checkout(checkout, REVISION)
     version = mint.output([args.lowering_compiler, "--version"], args.timeout)
     if f"Commit SHA: {REVISION}" not in version.splitlines():
         raise ValueError(
             "expected the archived compiler immediately before the stride fix"
         )
-    for name in ("zero-stride.mir", "symbolic-stride.mir"):
+    for name in ("zero-stride.mir", "symbolic-stride.mir", "nonzero-stride.mir"):
         shutil.copyfile(EXAMPLES / name, case / name)
     world_path = case / "world.json"
     audit.write(world_path, {"version": 1})
@@ -191,25 +210,16 @@ def prepare_compiler(args, case, checkout):
             "evidence": record["evidence"],
             "observations": [item["values"] for item in observations],
         },
-        "files": fingerprints(
-            case,
-            (
-                "zero-stride.mir",
-                "symbolic-stride.mir",
-                "broken.mir",
-                "world.json",
-                "initial.json",
-            ),
-        ),
+        "files": fingerprints(case, COMPILER_FILES),
     }
 
 
-def prepare_search(args, case, checkout):
+def search_checkout(checkout):
     checkout.mkdir()
-    for name in ("lower_bound.rs", "search_harness.rs"):
+    for name in ("lower_bound.rs", "search_worker.rs"):
         shutil.copyfile(EXAMPLES / name, checkout / name)
     proposal.git(checkout, "init", "-q")
-    proposal.git(checkout, "add", "--", "lower_bound.rs", "search_harness.rs")
+    proposal.git(checkout, "add", "--", "lower_bound.rs", "search_worker.rs")
     proposal.git(
         checkout,
         "-c",
@@ -224,8 +234,12 @@ def prepare_search(args, case, checkout):
         "-qm",
         "Seed search fixture",
     )
-    binary = search_binary(case, checkout, args.timeout)
-    code, observed = search_check(case, binary, "replay", args.timeout)
+
+
+def prepare_search(args, case, checkout):
+    search_checkout(checkout)
+    binaries = search_binary(case, checkout, args.timeout)
+    code, observed = search_check(case, binaries, "replay", args.timeout)
     if code != 1 or observed != {
         "input": [1, 4],
         "needle": 4,
@@ -238,7 +252,8 @@ def prepare_search(args, case, checkout):
         "check": "exhaustive bounded cases against a linear reference and partition invariant",
         "invariant": "On sorted bytes, return an index in [0,len]. Every byte before it is below the needle; every byte at or after it is at least the needle.",
         "metric": "input_probes",
-        "harness_sha256": mint.fingerprint(checkout / "search_harness.rs"),
+        "harness_sha256": mint.fingerprint(EXAMPLES / "search_harness.rs"),
+        "worker_sha256": mint.fingerprint(EXAMPLES / "search_worker.rs"),
         "failure": {
             "status": "counterexample",
             "evidence": "deterministic-rust",
@@ -272,24 +287,25 @@ def prepare(args):
 
 
 def read_case(case, name):
-    record = verifier.read(case / "case.json")
+    record = json.loads(candidate_process.read_regular(case / "case.json"))
+    allowed = set(COMPILER_FILES) if name == "compiler" else {"replay.log"}
+    required = allowed - {"nonzero-stride.mir"}
     if (
         record["version"] != 1
         or record["domain"] != name
         or record["source_path"] != SOURCES[name]
         or record["failure"]["status"] != "counterexample"
+        or not required <= record["files"].keys() <= allowed
         or record["files"] != fingerprints(case, record["files"])
-        or record["checkout_head"]
-        != proposal.git(case / "checkout", "rev-parse", "HEAD").decode().strip()
     ):
-        raise ValueError(f"{name} case or checkout no longer matches its pins")
+        raise ValueError(f"{name} case no longer matches its pins")
     return record
 
 
 def saved_patch(previous, case, name, receipt, source, source_path):
     record = read_case(previous, name)
     old_path = previous / "receipt.json"
-    old = verifier.read(old_path)
+    old = json.loads(candidate_process.read_regular(old_path))
     if (
         old["status"] != "proposal"
         or old["case_sha256"] != mint.fingerprint(previous / "case.json")
@@ -303,9 +319,7 @@ def saved_patch(previous, case, name, receipt, source, source_path):
         )
     for artifact in ("response.txt", "nanocodex.log"):
         path = previous / artifact
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"{artifact} must be a regular saved artifact")
-        shutil.copyfile(path, case / artifact)
+        (case / artifact).write_bytes(candidate_process.read_regular(path))
     staged = proposal.stage_patch(case, source, source_path)
     if staged["patch_sha256"] != old["patch_sha256"]:
         raise ValueError("the saved response did not reproduce its recorded patch")
@@ -319,13 +333,20 @@ def saved_patch(previous, case, name, receipt, source, source_path):
 
 
 def propose(args):
-    adapter_hash = mint.fingerprint(args.adapter) if args.adapter else None
+    adapter = (
+        candidate_process.snapshot_executable(
+            args.adapter, args.output / "solar-tv-propose"
+        )
+        if args.adapter
+        else None
+    )
+    adapter_hash = mint.fingerprint(adapter) if adapter else None
     all_proposed = True
     for name, source_path in SOURCES.items():
         case = args.output / name
         record = read_case(case, name)
         checkout = case / "checkout"
-        source = (checkout / source_path).read_text()
+        source = candidate_process.read_regular(checkout / source_path).decode()
         if (
             proposal.git(checkout, "status", "--porcelain")
             or proposal.digest(source.encode()) != record["source_sha256"]
@@ -342,8 +363,8 @@ def propose(args):
         evidence = record["failure"]["observations"]
         if name == "compiler":
             evidence = {
-                "before": (case / "zero-stride.mir").read_text(),
-                "after": (case / "broken.mir").read_text(),
+                "before": checked_case_bytes(case, record, "zero-stride.mir").decode(),
+                "after": checked_case_bytes(case, record, "broken.mir").decode(),
                 "returned_words_decimal": evidence,
             }
         prompt = (
@@ -379,7 +400,7 @@ def propose(args):
             else:
                 receipt.update(
                     proposal.request_patch(
-                        args.adapter,
+                        adapter,
                         args.model,
                         args.auth_file,
                         case,
@@ -396,12 +417,24 @@ def propose(args):
     return 0 if all_proposed else 1
 
 
+def checked_case_bytes(case, record, name):
+    data = candidate_process.read_regular(case / name)
+    if proposal.digest(data) != record["files"][name]:
+        raise ValueError(f"{name} differs from its case receipt")
+    return data
+
+
 def verify_compiler(args, case, checkout, output, record):
     if record["tools"] != checker_pins(args) or record["source_revision"] != REVISION:
         raise ValueError("the pinned MIR checker or Rust replay changed")
     compiler = verifier.build_compiler(
         checkout, output / "build", output / "build.log", lambda: args.budget
     )
+    compiler = candidate_process.snapshot_executable(
+        compiler, output / "candidate-solar"
+    )
+    if set(record["files"]) != set(COMPILER_FILES):
+        raise ValueError("the compiler case must bind all three stride fixtures")
     world_path = case / "world.json"
     checks = {}
     for name, fixture in (
@@ -410,7 +443,7 @@ def verify_compiler(args, case, checkout, output, record):
         ("nonzero", "nonzero-stride.mir"),
     ):
         before = case / fixture
-        after = lower(output, compiler, before, name, args.timeout)
+        after = lower(output, compiler, before, name, args.timeout, candidate=True)
         if "storage_array_element_slot" in after.read_text():
             raise ValueError(f"{name} lowering left the slot operation")
         proof = check_mir(args, output, world_path, before, after, f"{name}-proof")
@@ -425,43 +458,53 @@ def verify_compiler(args, case, checkout, output, record):
             "report_sha256": mint.fingerprint(output / f"{name}-proof.json"),
         }
     fixture = world.read(world_path, str(args.checker_compiler), None, kind="mir")
-    pair = [
-        Program(
-            ("world-entry", "mir"),
-            [],
-            "",
-            "",
-            world=fixture,
-            canonical_ir=file.read_text(),
-            selector="f",
-            evm_version=mint.FORK,
-        )
-        for file in (case / "zero-stride.mir", output / "concrete.mir")
-    ]
-    replay = native.replay(*pair, [], executable=args.replay, timeout=args.timeout)
-    observations = list(map(json.loads, replay["observations"]))
-    if (
-        observations[0] != observations[1]
-        or observations[1]["values"] != record["failure"]["observations"][0]
+    replays = {}
+    zero = int(record["failure"]["observations"][0][0])
+    for name, source, expected in (
+        ("observations", "zero-stride.mir", zero),
+        ("nonzero_observations", "nonzero-stride.mir", (zero + 7 * 3) % 2**256),
     ):
+        candidate = "concrete.mir" if name == "observations" else "nonzero.mir"
+        pair = [
+            Program(
+                ("world-entry", "mir"),
+                [],
+                "",
+                "",
+                world=fixture,
+                canonical_ir=file.read_text(),
+                selector="f",
+                evm_version=mint.FORK,
+            )
+            for file in (case / source, output / candidate)
+        ]
+        replay = native.replay(*pair, [], executable=args.replay, timeout=args.timeout)
+        observations = list(map(json.loads, replay["observations"]))
+        if observations[0] != observations[1] or observations[1]["values"] != [
+            str(expected)
+        ]:
+            raise ValueError(f"independent Rust MIR replay differs for {source}")
+        replays[name] = observations
+    if record["tools"] != checker_pins(args):
         raise ValueError(
-            "independent Rust MIR replay does not match the original expectation"
+            "the pinned MIR checker or Rust replay changed during verification"
         )
-    audit.write(
-        output / "replay.json", {"status": "matched", "observations": observations}
-    )
+    replay = {"status": "matched", **replays}
+    audit.write(output / "replay.json", replay)
     return {
         "checker": {"status": "verified", "evidence": "kernel-proof", "checks": checks},
-        "replay": {"status": "matched", "observations": observations},
+        "replay": replay,
         "compiler_sha256": mint.fingerprint(compiler),
     }
 
 
 def verify_search(args, case, checkout, output, record):
-    if record["harness_sha256"] != mint.fingerprint(checkout / "search_harness.rs"):
+    if record["harness_sha256"] != mint.fingerprint(
+        EXAMPLES / "search_harness.rs"
+    ) or record["worker_sha256"] != mint.fingerprint(EXAMPLES / "search_worker.rs"):
         raise ValueError("the standalone checker changed")
-    binary = search_binary(output, checkout, args.timeout)
-    code, replay = search_check(output, binary, "replay", args.timeout)
+    binaries = search_binary(output, checkout, args.timeout)
+    code, replay = search_check(output, binaries, "replay", args.timeout)
     if (
         code
         or not replay["invariant"]
@@ -470,15 +513,18 @@ def verify_search(args, case, checkout, output, record):
         raise ValueError(
             "the original search witness still disagrees with the reference"
         )
-    _, checked = search_check(output, binary, "check", args.timeout)
+    _, checked = search_check(output, binaries, "check", args.timeout)
     if (
         not checked["reference_equal"]
         or not checked["partition_valid"]
         or checked["cases"] != 236544
     ):
         raise ValueError("the bounded search checker did not pass all 236544 cases")
-    _, measured = search_check(output, binary, "measure", args.timeout)
-    _, repeated = search_check(output, binary, "measure", args.timeout)
+    seed = secrets.randbits(64)
+    _, measured = search_check(output, binaries, "measure", args.timeout, seed=seed)
+    _, repeated = search_check(
+        output, binaries, "measure", args.timeout, seed=seed, repeat=True
+    )
     if measured != repeated:
         raise ValueError("the input probe count changed on repeat")
     return {
@@ -490,7 +536,8 @@ def verify_search(args, case, checkout, output, record):
             "candidate": measured["candidate_probes"],
             "observations": measured,
         },
-        "binary_sha256": mint.fingerprint(binary),
+        "supervisor_sha256": mint.fingerprint(binaries[0]),
+        "binary_sha256": mint.fingerprint(binaries[1]),
     }
 
 
@@ -504,29 +551,25 @@ def verify(args):
         result = {"status": "rejected"}
         try:
             record = read_case(case, name)
-            receipt = verifier.read(case / "receipt.json")
-            checkout = case / "checkout"
+            receipt = json.loads(candidate_process.read_regular(case / "receipt.json"))
+            checkout = output / "source"
             source_path = SOURCES[name]
-            patch = case / "proposal.patch"
+            patch = candidate_process.read_regular(case / "proposal.patch")
             if (
                 receipt["status"] != "proposal"
                 or receipt["case_sha256"] != mint.fingerprint(case / "case.json")
-                or receipt["patch_sha256"] != mint.fingerprint(patch)
-                or proposal.git(checkout, "status", "--porcelain").decode().splitlines()
-                != [f" M {source_path}"]
-                or proposal.git(
-                    checkout,
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--",
-                    source_path,
-                )
-                != patch.read_bytes()
+                or receipt["patch_sha256"] != proposal.digest(patch)
             ):
                 raise ValueError(
                     "isolated checkout does not contain exactly the proposed source patch"
                 )
+            if name == "compiler":
+                proposal.clone_checkout(checkout, REVISION)
+            else:
+                search_checkout(checkout)
+            if mint.fingerprint(checkout / source_path) != record["source_sha256"]:
+                raise ValueError("fresh source does not match the recorded base")
+            proposal.apply_checked_patch(checkout, source_path, patch)
             result.update(
                 case_sha256=receipt["case_sha256"], patch_sha256=receipt["patch_sha256"]
             )
@@ -543,10 +586,6 @@ def verify(args):
 
 
 def main():
-    if not os.environ.get("NANOCODEX_SANDBOX"):
-        raise SystemExit(
-            "run NanoCodex under a sandbox and set NANOCODEX_SANDBOX to its command prefix"
-        )
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     stages = {
@@ -580,6 +619,10 @@ def main():
         "--budget", type=int, default=900, help="Compiler build wall-clock budget"
     )
     args = parser.parse_args()
+    try:
+        candidate_process.prefix()
+    except ValueError as error:
+        parser.error(str(error))
     if args.timeout <= 0 or getattr(args, "budget", 1) <= 0:
         parser.error("timeouts must be positive")
     if (proposal.ROOT / "target").resolve() not in args.output.parents:
