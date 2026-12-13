@@ -92,6 +92,49 @@ output directory. The run also saves the prompt, raw response, adapter
 build log, and `receipt.json` with the inputs, tool fingerprints, and
 proposal status. A proposal receipt records a patch prepared for review.
 
+## Stage the reviewed correction
+
+The saved proposal preserved every existing unconditional fallthrough.
+That changed earlier layout rounds and increased revert-path gas despite
+preserving the saved successful mint calls. The reviewed correction
+reserves only gas-mode fallthroughs from storage-writing blocks into
+shared joins and preserves the entry trace before a storage write. It
+ports the narrower layout rule to the archived compiler revision.
+
+Stage the checked-in response in a fresh directory using the archived
+bundle and the verification profile. This uses the saved edits locally.
+
+```sh
+archive="$PWD/target/nanocodex-m1"
+proposal="$PWD/target/nanocodex-m3/repaired-proposal"
+export PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv"
+uv run --locked python - "$archive/mint-layout-failure" "$proposal" <<'PY_STAGE'
+from pathlib import Path
+import sys
+
+from tools import mint_failure_bundle as mint, nanocodex_proposal as proposal
+from validator import audit
+
+bundle, run = (Path(arg).resolve() for arg in sys.argv[1:])
+_, files = mint.bundle_snapshot(bundle)
+run.mkdir(parents=True, mode=0o700)
+checkout = run / "checkout"
+proposal.clone_checkout(checkout, mint.REVISION)
+source = (checkout / proposal.LAYOUT).read_text()
+fixture = Path("solar-tv/examples/evmir/mint-layout-regression/repaired-response.json")
+(run / "response.txt").write_bytes(fixture.read_bytes())
+staged = proposal.stage_patch(run, source, proposal.LAYOUT)
+audit.write(run / "receipt.json", {
+    "version": 1,
+    "base_revision": mint.REVISION,
+    "compiler_path": proposal.LAYOUT,
+    "bundle_sha256": proposal.digest(files["bundle.json"]),
+    "supersedes_patch_sha256": "c3227338e1c0033a516aa7c9af7246f6039aa183e698b230afa7e68f53818405",
+    **staged,
+})
+PY_STAGE
+```
+
 ## Verify a proposal
 
 Use the clean archived checker and the pinned Rust replay binary from the
@@ -105,7 +148,7 @@ PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv" \
   uv run --locked python solar-tv/tools/nanocodex_verify.py \
   --bundle "$archive/mint-layout-failure" \
   --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
-  --proposal target/nanocodex-m2/mint-layout-proposal \
+  --proposal target/nanocodex-m3/repaired-proposal \
   --build-dir target/nanocodex-m3/build \
   --output target/nanocodex-m3/checked
 ```
@@ -121,7 +164,9 @@ Regenerate earlier receipts that used it as the proof baseline. Passing the
 saved replay budgets is only one part of the gas-refinement check.
 
 The verdict records the proof assumptions, both runtime fingerprints,
-and the full Rust observations at the mint and burn boundaries. A second
+and the full Rust observations at the mint and burn boundaries. The
+zero-address replay also compares out-of-gas and revert at 160 and 161 gas
+for mint and 226 and 227 gas for burn in the archived fixture. A second
 compiler build exercises a source patch that leaves the faulty layout
 algorithm in place. The other controls substitute an unpriced proof policy,
 raise the fixed witness budget, and replay the old broken target image

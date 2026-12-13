@@ -233,6 +233,39 @@ def check_broken_patch(
     }
 
 
+def replay_refines(before, after):
+    return before[0] == "out-of-gas" or (
+        before[:2] == after[:2] and before[3:] == after[3:] and before[2] <= after[2]
+    )
+
+
+def check_zero_address_replay(case, entry, images, fixture, replay, timeout, remaining):
+    # These are entry gas boundaries for the pinned pre-pass ERC20Mock image.
+    boundary = {"mint": 161, "burn": 227}[entry]
+    calldata = fixture["calldata"]
+    zero = {**fixture, "calldata": [*calldata[:4], *([0] * 32), *calldata[36:]]}
+    samples = []
+    for budget, expected in ((boundary - 1, "out-of-gas"), (boundary, "revert")):
+        before, after = (
+            heap_entry.observe(
+                image,
+                {**zero, "gas": budget},
+                mint.FORK,
+                replay,
+                min(timeout, remaining()),
+            )
+            for image in images
+        )
+        if before[0] != expected or not replay_refines(before, after):
+            raise ValueError(f"{entry} zero-address replay differs at {budget} gas")
+        samples.append({"gas": budget, "observations": [before, after]})
+    path = case / "zero-address-replay.json"
+    audit.write(
+        path, {"calldata": "0x" + bytes(zero["calldata"]).hex(), "samples": samples}
+    )
+    return mint.fingerprint(path)
+
+
 def check_mint_replay(captured, files, images, compiler, replay, timeout, remaining):
     boundaries = mint.replay_images(
         captured, images, compiler, replay, min(timeout, remaining())
@@ -240,9 +273,7 @@ def check_mint_replay(captured, files, images, compiler, replay, timeout, remain
     archived = json.loads(files["rust-replay.json"])["observations"]
     for gas, observations in boundaries["observations"].items():
         before, after = archived[gas][0], observations[1]
-        if before[0] != "out-of-gas" and (
-            before[:2] != after[:2] or before[3:] != after[3:] or before[2] > after[2]
-        ):
+        if not replay_refines(before, after):
             raise ValueError(
                 f"mint candidate differs from the archived pre-pass replay at {gas} gas"
             )
@@ -430,6 +461,9 @@ def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
             "fixture_sha256": mint.fingerprint(case / "world.json"),
             "assumptions": report["assumptions"],
             "replay": witness,
+            "zero_address_replay_sha256": check_zero_address_replay(
+                case, entry, images, fixture, replay, timeout, remaining
+            ),
             **({"proof_reused_from": str(cached)} if cached is not None else {}),
         }
     check_pins(bundle, proposal, archive, old, replay, timeout)
