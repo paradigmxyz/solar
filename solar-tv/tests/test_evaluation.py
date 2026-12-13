@@ -1,18 +1,71 @@
 """Unchecked capture, output identity and reproducible non-cherry-picked samples."""
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from unittest.mock import patch
 
 from test_cli import ROOT, SOLAR
 
 sys.path.insert(0, str(ROOT))
-from validator import evaluate
+from validator import call_budget, evaluate, native
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_call_budget_reports_failure_statuses(self):
+        for error, expected in (
+            (evaluate.Unsupported("unexpected helper"), "unsupported"),
+            (subprocess.TimeoutExpired("lean", 1), "timeout"),
+            (FileNotFoundError("missing compiler"), "error"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as work:
+                bundle = Path(work) / "bundle"
+                with patch.object(call_budget, "capture", side_effect=error):
+                    code = call_budget.main(
+                        ["--output", str(bundle), "--replay", sys.executable]
+                    )
+                process = subprocess.CompletedProcess(["call-budget"], code, "", "")
+                self.assertEqual(
+                    evaluate.call_budget_record(process, bundle, "unused")["status"],
+                    expected,
+                )
+                (bundle / "result.json").unlink()
+                self.assertEqual(
+                    evaluate.call_budget_record(process, bundle, "unused")["status"],
+                    "error",
+                )
+
+    def test_evaluator_binds_relative_replay_before_changing_cwd(self):
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            folder = Path(work)
+            executable = folder / "replay"
+            executable.write_bytes(b"replay in the invocation directory")
+            output = folder / "report"
+            args = ["evaluate", "--solar", sys.executable, "--output", str(output)]
+
+            def bound_replay(*args, **kwargs):
+                with chdir(evaluate.ROOT):
+                    self.assertEqual(native.default(sys.executable), str(executable))
+                return {"checks": [], "pass_coverage": []}
+
+            with (
+                patch.dict(
+                    os.environ, {"SOLAR_TV_REPLAY": "./replay", "SOLAR_TV_GAS": ""}
+                ),
+                patch.object(sys, "argv", args),
+                patch.object(evaluate, "evaluate_case", side_effect=bound_replay),
+            ):
+                self.assertEqual(evaluate.main(), 0)
+            report = json.loads((output / "results.json").read_text())
+            self.assertEqual(
+                report["replay_sha256"], evaluate.digest(executable.read_bytes())
+            )
+
     def test_sampling_is_stable_and_includes_both_layers(self):
         rows = [
             {"layer": layer, "pass": pass_name, "id": f"{layer}-{pass_name}-{i}"}

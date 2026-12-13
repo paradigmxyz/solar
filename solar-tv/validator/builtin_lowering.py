@@ -630,7 +630,10 @@ def prove(code, timeout, module="SolarTV", proof_path=None):
     from .check import PRELUDE, ROOT, build_model, run
 
     built = build_model(timeout, module)
-    require(built.returncode == 0, built.stdout + built.stderr)
+    if built.returncode:
+        raise OSError(
+            "builtin expansion model build failed\n" + built.stdout + built.stderr
+        )
     with tempfile.TemporaryDirectory(prefix="solar-tv-builtins-") as folder:
         proof = proof_path or Path(folder) / "Pair.lean"
         proof.write_text(

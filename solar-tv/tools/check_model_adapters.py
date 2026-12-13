@@ -1,11 +1,9 @@
 """Check the pinned solidity-lean and EthLib adapters for the ABI fixtures."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -738,13 +736,6 @@ def at_pin(repo, pin):
     )
 
 
-def snapshot_executable(source, destination):
-    shutil.copyfile(source, destination)
-    destination.chmod(0o500)
-    with destination.open("rb") as snapshot:
-        return hashlib.file_digest(snapshot, "sha256").hexdigest()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("solar", "replay", "solidity-lean", "output", "backend-cache"):
@@ -767,8 +758,8 @@ def main():
         suffix = ".exe" if os.name == "nt" else ""
         solar = directory / f"solar{suffix}"
         replay = directory / f"solar-tv-replay{suffix}"
-        compiler_sha256 = snapshot_executable(args.solar, solar)
-        replay_sha256 = snapshot_executable(args.replay, replay)
+        compiler_sha256 = native.snapshot_executable(args.solar, solar)
+        replay_sha256 = native.snapshot_executable(args.replay, replay)
         args.solar = solar
         args.replay = replay
         check_adapters(args, compiler_sha256, replay_sha256)

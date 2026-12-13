@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,9 +36,14 @@ def stable(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
-def inputs(case):
+def deployed_runtime(compiled, case):
+    artifact = compiled["contracts"][case["source"]][case["contract"]]
+    return bytes.fromhex(artifact["evm"]["deployedBytecode"]["object"])
+
+
+def inputs(case, *, source_bytes=None):
     path = ROOT / case.get("archive", case["source"])
-    data = path.read_bytes()
+    data = path.read_bytes() if source_bytes is None else source_bytes
     if digest(data) != case["sha256"]:
         raise ValueError(f"source fingerprint changed: {path}")
     if "archive" in case:
@@ -222,6 +228,25 @@ def checked_status(process, record):
     return status
 
 
+def call_budget_record(process, bundle, baseline):
+    report = bundle / "result.json"
+    try:
+        record = json.loads(report.read_text())
+        if checked_status(process, record) != "verified":
+            return record
+        if record["compiler_output_sha256"] != baseline:
+            raise ValueError("final CALL proof used a different compiler output")
+        record = json.loads((bundle / "mir.json").read_text())
+        checked_status(process, record)
+        return record
+    except (OSError, ValueError, KeyError, AttributeError) as error:
+        return {
+            "version": 1,
+            "status": "error",
+            "diagnostic": f"invalid call-budget result (exit {process.returncode}): {error}\n{process.stderr}",
+        }
+
+
 def check_entry(solar, row, target, timeout, mode="--entry-trace", *arguments):
     log = target.with_suffix(".log")
     try:
@@ -299,6 +324,7 @@ def evaluate_case(
     valid_heap=False,
     funded_calls=False,
     source=None,
+    expected_runtime_sha256=None,
 ):
     folder.mkdir()
     if source is None:
@@ -308,6 +334,11 @@ def evaluate_case(
     captured, capture_seconds = compile_input(solar, source, folder, capture=True)
     if baseline != captured:
         raise ValueError("capture changed compiler output")
+    if expected_runtime_sha256 is not None:
+        compiled = json.loads((folder / "baseline.json").read_text())
+        runtime = deployed_runtime(compiled, case)
+        if digest(runtime) != expected_runtime_sha256:
+            raise ValueError("pass capture runtime differs from replayed runtime")
     rows = captures(folder)
     if not rows:
         raise ValueError("no changed pass pairs captured")
@@ -461,30 +492,11 @@ def evaluate_case(
                     process.stdout + process.stderr
                 )
                 if exact_call:
-                    if process.returncode == 0:
-                        artifact = json.loads((bundle / "result.json").read_text())
-                        if artifact["compiler_output_sha256"] != baseline:
-                            raise ValueError(
-                                "final CALL proof used a different compiler output"
-                            )
-                        record = json.loads((bundle / "mir.json").read_text())
-                    else:
-                        status = "unsupported"
-                        diagnostic = process.stderr
-                        if (bundle / "result.json").is_file():
-                            result = json.loads((bundle / "result.json").read_text())
-                            status = result.get("status", status)
-                            diagnostic = result.get("diagnostic", diagnostic)
-                        if status not in audit.STATUSES:
-                            status = "error"
-                        record = {
-                            "version": 1,
-                            "status": status,
-                            "diagnostic": diagnostic,
-                        }
+                    record = call_budget_record(process, bundle, baseline)
                     audit.write(target, record)
                 record = json.loads(target.read_text())
-                checked_status(process, record)
+                if not exact_call or record["status"] != "error":
+                    checked_status(process, record)
             except subprocess.TimeoutExpired as error:
                 (folder / f"check-{index:03}.log").write_text(str(error))
                 record = {
@@ -549,24 +561,10 @@ def evaluate_case(
             and record["status"] in {"unsupported", "timeout", "inconclusive"}
         ):
             target = folder / f"schedule-{index:03}.json"
-            flags = (
-                ()
-                if region["stack_height"] is None
-                else (
-                    "--region",
-                    region["name"],
-                    "--stack-height",
-                    str(region["stack_height"]),
-                )
-            )
-            record = check_entry(
-                solar,
-                row,
-                target,
-                timeout,
-                f"--stack-schedule={region['name']}",
-                *flags,
-            )
+            flags = [f"--stack-schedule={region['name']}"]
+            if region["stack_height"] is not None:
+                flags += ["--stack-height", str(region["stack_height"])]
+            record = check_entry(solar, row, target, timeout, *flags)
         if prune:
             # The module checker receives no region selector. All captures
             # of this exact pair and mode share its whole-module result.
@@ -643,6 +641,11 @@ def evaluate_case(
         ("archive_sha256" if "archive" in case else "source_sha256"): case["sha256"],
         "input_sha256": digest(stable(source)),
         "output_sha256": baseline,
+        **(
+            {"runtime_sha256": expected_runtime_sha256}
+            if expected_runtime_sha256 is not None
+            else {}
+        ),
         "output_identical": True,
         "baseline_seconds": baseline_seconds,
         "capture_seconds": capture_seconds,
@@ -750,11 +753,14 @@ def main():
     ):
         parser.error("case names must be unique path-safe identifiers")
     solar = str(args.solar.resolve())
+    configured = native.default(solar)
+    replay = Path(shutil.which(configured) or configured).resolve()
+    os.environ["SOLAR_TV_REPLAY"] = str(replay)
     args.output.mkdir(parents=True)
     report = {
         "version": 1,
         "compiler_sha256": digest(Path(solar).read_bytes()),
-        "replay_sha256": digest(Path(native.default(solar)).read_bytes()),
+        "replay_sha256": digest(replay.read_bytes()),
         "compiler_version": subprocess.check_output(
             [solar, "--version"], text=True
         ).strip(),

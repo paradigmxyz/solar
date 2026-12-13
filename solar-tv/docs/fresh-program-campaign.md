@@ -6,6 +6,8 @@ OpenZeppelin 5.6.1 `ERC20Mock` source and mutates the amount expressions in
 `mint` and `burn`. The import closure comes from the pinned archive. The
 campaign uses the existing `compiler-diff` standard-JSON runner to retain
 all inputs, compiler attempts, and compile replay commands.
+The campaign saves a fingerprinted copy of each executable under `tools/`.
+The compiler runner enforces a 30-second limit on each compile.
 
 The replay starts each sequence with the same accounts and installs each
 emitted runtime at the same address. It executes each call in the pinned
@@ -21,6 +23,9 @@ from each lane, selected by source hash, and checks eight pass captures
 per program. Those checks cover the input domains and assumptions stated
 in each Lean report. Capture must preserve the ABI and both emitted
 bytecode images. Runtime mismatches also enter the pass sampling lane.
+Pass triage reuses the saved compiler request and checks that its deployed
+bytecode matches the runtime replay, for each affected optimization mode.
+Unavailable replays and failed triage attempts retain their own statuses.
 Use the first saved differing call to investigate the runtime difference
 and the pass reports to see whether Lean can localize it.
 
@@ -68,7 +73,7 @@ prestate at the differing call.
 PYTHONPATH=solar-tv uv run --locked --all-packages python \
   solar-tv/tools/check_fuzz_campaign.py \
   --solar target/debug/solar --replay target/debug/solar-tv-replay \
-  --replay-step "$out/verified/solsmith-0000/world-0-1.json"
+  --replay-step "$out/verified/cases/solsmith-0000/world-0-1.json"
 ```
 
 Use the compiler attempt's `input.json` and the saved world for source

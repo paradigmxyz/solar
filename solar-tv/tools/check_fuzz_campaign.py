@@ -4,12 +4,11 @@ import argparse
 import json
 import os
 import shlex
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from validator import evaluate, heap_entry, world
-from validator.check import run
+from validator import evaluate, heap_entry, native, world
 from validator.common import Unsupported
 
 ROOT = evaluate.ROOT
@@ -51,9 +50,10 @@ def mismatched_modes(row):
     modes = {
         mode.removeprefix("solar-")
         for sequence in row.get("sequences", [])
-        for mode in sequence.get("differences", [])
+        for step in sequence["history"]
+        for mode in step.get("differences", [])
     }
-    return modes or set(MODES)
+    return modes
 
 
 def erc20_case():
@@ -65,18 +65,15 @@ def erc20_case():
 
 def sources(args):
     for path in sorted(args.solsmith.glob("*.sol")):
+        content = path.read_bytes()
         case = {
             "name": f"solsmith-{path.stem}",
             "lane": "solsmith",
             "source": path.name,
             "contract": "FandangoRuntime",
-            "sha256": evaluate.digest(path.read_bytes()),
+            "sha256": evaluate.digest(content),
         }
-        request = evaluate.inputs({**case, "source": str(path)})
-        request["sources"] = {path.name: request["sources"].pop(str(path))}
-        request["settings"]["outputSelection"] = {
-            path.name: request["settings"]["outputSelection"].pop(str(path))
-        }
+        request = evaluate.inputs(case, source_bytes=content)
         yield case, request, path
     for path in sorted(args.fandango.glob("*.sol")):
         case = {
@@ -85,7 +82,7 @@ def sources(args):
             "lane": "fandango",
         }
         request = evaluate.inputs(case)
-        request["sources"][case["source"]] = {"content": path.read_text()}
+        request["sources"][case["source"]] = {"content": path.read_bytes().decode()}
         yield case, request, path
 
 
@@ -100,21 +97,19 @@ def compile_campaign(args, inputs):
         "--version",
         VERSION,
     ]
-    for mode, (enabled, runs) in MODES.items():
+    for mode in MODES:
         directory = args.output / mode
         db = corpus.connect(directory / VERSION)
         ids = {}
         for case, request, path in inputs:
             target = f"{case['source']}:{case['contract']}"
-            request = {
-                **request,
-                "settings": {
-                    **request["settings"],
-                    "optimizer": {"enabled": enabled, "runs": runs},
-                },
-            }
             ids[case["name"]] = cli.import_input(
-                db, path, target, VERSION, request=request, quiet=True
+                db,
+                path,
+                target,
+                VERSION,
+                request=mode_request(request, mode),
+                quiet=True,
             )
         db.close()
         compilers = {"solar": args.solar}
@@ -135,7 +130,11 @@ def compile_campaign(args, inputs):
                 "--compiler",
                 name + "=" + shlex.join([str(compiler), "--standard-json", *flags]),
             ]
-        result = run(command, ROOT, 300)
+        # compiler-diff owns and reaps each compiler's independent 30-second
+        # job. Keep its process alive to enforce that deadline.
+        result = subprocess.run(
+            command, cwd=ROOT, capture_output=True, text=True, check=False
+        )
         (directory / "compile.log").write_text(result.stdout + result.stderr)
         save(directory / "command.json", command)
         db = corpus.connect(directory / VERSION)
@@ -148,7 +147,8 @@ def compile_campaign(args, inputs):
                 ).fetchone()
                 if row is None:
                     raise RuntimeError(
-                        f"compiler job missing for {name}, {compiler}, {mode}"
+                        f"compiler job missing for {name}, {compiler}, {mode}. "
+                        f"See {directory / 'compile.log'}"
                     )
                 label = f"solar-{mode}" if compiler == "solar" else "solc"
                 attempts.setdefault(name, {})[label] = (row[0], Path(row[1]))
@@ -216,9 +216,16 @@ def replay_sequence(args, directory, images, sequence, index):
         )
         try:
             result = observe_step(args, fixture_file, images)
-        except Unsupported as error:
-            history.append({"status": "unsupported", "error": str(error)})
-            return {"status": "unsupported", "step": step, "history": history}
+        except (Unsupported, subprocess.TimeoutExpired, OSError) as error:
+            status = (
+                "unsupported"
+                if isinstance(error, Unsupported)
+                else "timeout"
+                if isinstance(error, subprocess.TimeoutExpired)
+                else "error"
+            )
+            history.append({"status": status, "error": str(error)})
+            return {"status": status, "step": step, "history": history}
         history.append(result)
         if result["differences"]:
             return {"status": "mismatch", "step": step, "history": history}
@@ -239,15 +246,17 @@ def replay_sequence(args, directory, images, sequence, index):
 def compare_runtime(args, inputs, attempts):
     harness, token = sequences(args.cast)
     reports = []
-    for case, request, path in inputs:
+    for case, request, _ in inputs:
         directory = args.output / "cases" / case["name"]
         directory.mkdir(parents=True)
-        shutil.copyfile(path, directory / "source.sol")
+        content = request["sources"][case["source"]]["content"].encode()
+        (directory / "source.sol").write_bytes(content)
         modes = attempts[case["name"]]
         report = {
             "name": case["name"],
             "lane": case.get("lane"),
-            "source_sha256": evaluate.digest(evaluate.stable(request)),
+            "source_sha256": evaluate.digest(content),
+            "input_sha256": evaluate.digest(evaluate.stable(request)),
             "attempts": {mode: str(folder) for mode, (_, folder) in modes.items()},
             "compile": {mode: status for mode, (status, _) in modes.items()},
         }
@@ -257,8 +266,7 @@ def compare_runtime(args, inputs, attempts):
             images = {}
             for mode, (_, folder) in modes.items():
                 output = load(folder / "stdout.txt")
-                artifact = output["contracts"][case["source"]][case["contract"]]
-                image = bytes.fromhex(artifact["evm"]["deployedBytecode"]["object"])
+                image = evaluate.deployed_runtime(output, case)
                 (directory / f"{mode}.hex").write_text(image.hex() + "\n")
                 images[mode] = image
             report["runtime_sha256"] = {
@@ -270,15 +278,41 @@ def compare_runtime(args, inputs, attempts):
                     token if "archive" in case else harness
                 )
             ]
-            report["status"] = (
-                "mismatch"
-                if any(row["status"] != "equal" for row in report["sequences"])
-                else "equal"
+            statuses = {row["status"] for row in report["sequences"]}
+            report["status"] = next(
+                (
+                    status
+                    for status in ("mismatch", "error", "timeout", "unsupported")
+                    if status in statuses
+                ),
+                "equal",
             )
         save(directory / "report.json", report)
         print(case["name"], report["status"], flush=True)
         reports.append(report)
     return reports
+
+
+def triage_case(args, case, row, mode):
+    label = f"solar-{mode}"
+    folder = args.output / "tv" / row["name"] / mode
+    try:
+        request = load(Path(row["attempts"][label]) / "input.json")
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        checks = evaluate.evaluate_case(
+            case,
+            str(args.solar),
+            folder,
+            BUDGET,
+            7,
+            8,
+            source=request,
+            expected_runtime_sha256=row["runtime_sha256"][label],
+        )
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        status = "timeout" if isinstance(error, subprocess.TimeoutExpired) else "error"
+        checks = {"status": status, "diagnostic": str(error)}
+    return {"case": row["name"], "mode": mode, **checks}
 
 
 def main():
@@ -310,24 +344,22 @@ def main():
         return int(bool(result["differences"]))
     if not all((args.solsmith, args.fandango, args.solc, args.output)):
         parser.error("a campaign needs --solsmith, --fandango, --solc and --output")
+    if not args.runtime_only and os.environ.get("SOLAR_TV_GAS"):
+        parser.error("unset SOLAR_TV_GAS for the pinned sufficient-gas evaluation")
+    inputs = list(sources(args))
+    if {case["lane"] for case, _, _ in inputs} != {"solsmith", "fandango"}:
+        parser.error("both source lanes need at least one Solidity program")
     args.output.mkdir(parents=True)
+    binaries = args.output / "tools"
+    binaries.mkdir()
+    fingerprints = {}
+    for name in ("solar", "solc", "replay"):
+        original = getattr(args, name)
+        snapshot = binaries / f"{name}{'.exe' if os.name == 'nt' else ''}"
+        fingerprints[name] = native.snapshot_executable(original, snapshot)
+        setattr(args, name, snapshot)
     os.environ["LEAN_NUM_THREADS"] = "1"
     os.environ["SOLAR_TV_REPLAY"] = str(args.replay)
-    inputs = list(sources(args))
-    if not any("archive" in case for case, _, _ in inputs) or not any(
-        "archive" not in case for case, _, _ in inputs
-    ):
-        parser.error("both source lanes need at least one Solidity program")
-    if os.environ.get("SOLAR_TV_GAS") in {"exact", "refine"}:
-        parser.error("SOLAR_TV_GAS would override the sampled gas policy")
-    fingerprints = {
-        name: evaluate.digest(path.read_bytes())
-        for name, path in (
-            ("solar", args.solar),
-            ("solc", args.solc),
-            ("replay", args.replay),
-        )
-    }
     runtime = compare_runtime(args, inputs, compile_campaign(args, inputs))
     report = {
         "fork": FORK,
@@ -339,14 +371,7 @@ def main():
     save(summary, report)
     failed = any(row["status"] != "equal" for row in runtime)
     if not args.runtime_only:
-        by_name = {case["name"]: (case, request) for case, request, _ in inputs}
-        for name, path in (
-            ("solar", args.solar),
-            ("solc", args.solc),
-            ("replay", args.replay),
-        ):
-            if evaluate.digest(path.read_bytes()) != fingerprints[name]:
-                raise SystemExit(f"{name} binary changed during the campaign")
+        by_name = {case["name"]: case for case, _, _ in inputs}
         selected = [row for row in runtime if row["status"] == "mismatch"]
         for lane in ("solsmith", "fandango"):
             passing = [
@@ -364,23 +389,19 @@ def main():
             selected.extend(distinct[:2])
         report["solar_tv"] = []
         for row in selected:
-            case, request = by_name[row["name"]]
+            case = by_name[row["name"]]
             modes = mismatched_modes(row) if row["status"] == "mismatch" else {"gas"}
             for mode in sorted(modes):
-                checks = evaluate.evaluate_case(
-                    case,
-                    str(args.solar),
-                    args.output / "tv" / row["name"] / mode,
-                    BUDGET,
-                    7,
-                    8,
-                    source=mode_request(request, mode),
-                )
+                checks = triage_case(args, case, row, mode)
                 report["solar_tv"].append(checks)
                 save(summary, report)
-                failed = failed or any(
-                    check["status"] in {"counterexample", "error"}
-                    for check in checks["checks"]
+                failed = (
+                    failed
+                    or checks.get("status") in {"timeout", "error"}
+                    or any(
+                        check["status"] in {"counterexample", "error"}
+                        for check in checks.get("checks", [])
+                    )
                 )
     return int(failed)
 

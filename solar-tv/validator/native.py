@@ -1,5 +1,6 @@
 """Replay original IR through the independent Rust interpreters."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -179,6 +180,13 @@ def default(solar: str) -> str:
     return str(Path(solar).parent / f"solar-tv-replay{suffix}")
 
 
+def snapshot_executable(source: Path, destination: Path) -> str:
+    shutil.copyfile(source, destination)
+    destination.chmod(0o500)
+    with destination.open("rb") as snapshot:
+        return hashlib.file_digest(snapshot, "sha256").hexdigest()
+
+
 @lru_cache(maxsize=4)
 def catalog(executable: str, timeout: int) -> dict:
     binary = shutil.which(executable)
@@ -193,6 +201,10 @@ def catalog(executable: str, timeout: int) -> dict:
         check=False,
         timeout=timeout,
     )
+    if result.returncode:
+        raise OSError(
+            f"Rust operation catalog failed (exit {result.returncode}): {result.stderr}"
+        )
     try:
         value = json.loads(result.stdout)
     except ValueError as error:
@@ -200,8 +212,7 @@ def catalog(executable: str, timeout: int) -> dict:
             "invalid operation catalog from Rust replay helper"
         ) from error
     if (
-        result.returncode
-        or not isinstance(value, dict)
+        not isinstance(value, dict)
         or value.get("version") != 1
         or not isinstance(value.get("evmir"), list)
     ):
