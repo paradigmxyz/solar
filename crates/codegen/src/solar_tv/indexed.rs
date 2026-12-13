@@ -122,7 +122,7 @@ impl Capture {
         if let Some(response) = response {
             match (output.status.code(), response["status"].as_str()) {
                 (Some(0), Some("verified")) => return Ok(()),
-                (Some(2), Some("unsupported" | "timeout")) => {
+                (Some(2), Some("inconclusive" | "unsupported" | "timeout")) => {
                     gcx.dcx()
                         .warn(format!(
                             "solar-tv: indexed table check for `{}` is inconclusive",

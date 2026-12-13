@@ -6,7 +6,7 @@ namespace ChangingRecursion
 def word (n : Nat) : Word := BitVec.ofNat 256 n
 
 def result : Nat → Word
-  | 0 => 7
+  | 0 => baseWord
   | n+1 => result n + word (n+1)
 
 def scalar (value : Word) : MIR.State.Value := .scalar ⟨256,value⟩
@@ -40,7 +40,7 @@ def Activation.continuation (a : Activation) : MIR.State.Continuation :=
 
 def entered (env : World.Environment) (journal : Journal) (a : Activation) : Cut :=
   ⟨⟨{function := 1}, a.continuation :: a.older, frame journal [scalar (word a.n)]⟩,
-    physical env 7 (a.ret :: word a.n :: a.tail)⟩
+    physical env helperPC (a.ret :: word a.n :: a.tail)⟩
 
 def returned (env : World.Environment) (journal : Journal) (a : Activation) : Cut :=
   let caller := {frame journal a.callerFrame.arguments with
@@ -49,7 +49,7 @@ def returned (env : World.Environment) (journal : Journal) (a : Activation) : Cu
 
 def descend (journal : Journal) (a : Activation) (positive : 0 < a.n) : Activation where
   n := a.n-1
-  ret := 35
+  ret := recursiveAddress
   tail := a.ret :: word a.n :: a.tail
   cursor := {function := 1, block := 1, next := 2, entered := true, predecessor := some 0}
   callerFrame := {frame journal [scalar (word a.n)] with
@@ -159,19 +159,27 @@ private theorem checkedBody (env : World.Environment) (journal : Journal) (a : A
   · have checked : Segment (mirCfg env) functions cfg (entered env journal a)
         (returned env journal a) ⟨5,9,36⟩ := by
       refine ⟨baseMir env journal a zero,?_⟩
-      simpa [Base.frame7,physical,entered,returned,frame,memory0,zero,result,word] using
+      simpa [Base.initialFrame,physical,entered,returned,frame,memory0,zero,result,word,helperPC] using
         Base.group0 env journal (fun _ => 0) a.ret a.tail capacity a.valid
     simpa [costs,zero] using
       (Body.straight (contract := contract env journal) (parentRank := a.n) checked)
   · have positive : 0 < a.n := Nat.pos_of_ne_zero zero
     let child := descend journal a positive
-    have smaller : child.n < a.n := by change a.n-1 < a.n; omega
+    have guard : MIR.compare .ne (word a.n) 0#256 = 1 := by
+      simpa [MIR.compare] using nonzero a positive
+    have ranked := DiscoveredRank.decreases (word a.n) guard
+    have nextWord : MIR.eval .sub (word a.n) 1 = word (a.n-1) := decrement a positive
+    rw [nextWord] at ranked
+    have fits : a.n < 2^256 := by have := a.depth; omega
+    have childFits : a.n-1 < 2^256 := by omega
+    have smaller : child.n < a.n := by
+      simpa [child, descend, word, Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt childFits] using ranked
     have enter : Segment (mirCfg env) functions cfg (entered env journal a)
         (entered env journal child) ⟨6,11,41⟩ := by
       refine ⟨descendMir env journal a positive,?_⟩
       have path := Descend.group0 env journal (fun _ => word a.n) a.ret a.tail capacity (nonzero a positive)
-      change MeteredPrefix cfg journal (physical env 7 (a.ret :: word a.n :: a.tail)) journal
-        (physical env 7 (35 :: Evm.sub (word a.n) 1 :: a.ret :: word a.n :: a.tail)) 11 41 at path
+      change MeteredPrefix cfg journal (physical env helperPC (a.ret :: word a.n :: a.tail)) journal
+        (physical env helperPC (recursiveAddress :: Evm.sub (word a.n) 1 :: a.ret :: word a.n :: a.tail)) 11 41 at path
       rw [decrement a positive] at path
       exact path
     have resume : Segment (mirCfg env) functions cfg (returned env journal child)
@@ -180,7 +188,7 @@ private theorem checkedBody (env : World.Environment) (journal : Journal) (a : A
       let args := fun index : Nat => if index = 0 then word a.n else result (a.n-1)
       have order : Evm.add (word a.n) (result (a.n-1)) = result a.n := by
         simpa [Evm.add,BitVec.add_comm] using addReturned a positive
-      simpa [Resume.frame35,physical,returned,frame,child,descend,memory0,args,order] using
+      simpa [Resume.initialFrame,physical,returned,frame,child,descend,memory0,args,order] using
         Resume.group0 env journal args a.ret a.tail capacity a.valid
     have composed := Body.call (contract := contract env journal) (child := child)
       (parentRank := a.n) smaller enter (Body.straight resume)
@@ -198,7 +206,7 @@ def startCut (env : World.Environment) (journal : Journal) : Cut :=
 
 def rootActivation (journal : Journal) (n : Nat) (depth : n+1 < 128) : Activation where
   n := n
-  ret := 18
+  ret := outerAddress
   tail := []
   cursor := {function := entry,next := 2,entered := true}
   callerFrame := {frame journal [] with locals := [(1,scalar (word n))]}
@@ -228,7 +236,7 @@ private theorem rootEntry (env : World.Environment) (journal : Journal) (n : Nat
         entered, rootActivation, Activation.continuation, List.mapM, List.mapM.loop,
         Bind.bind, Except.bind, Pure.pure, Except.pure] <;> rfl
     exact .done _
-  · simpa [RootEnter.frame0,physical,startCut,entered,rootActivation,frame,memory0,input] using
+  · simpa [RootEnter.initialFrame,physical,startCut,entered,rootActivation,frame,memory0,input,helperPC] using
       RootEnter.group0 env journal (fun _ => 0) 0 0
 
 def outputMemory (value : Word) : List Byte := RootFinish.memory1 (fun _ => value) 0
@@ -249,7 +257,7 @@ private theorem outputWord (value : Word) : outputBytes value = wordBytes value 
       (by simp [pad,wordBytes_length])
 
 def evmReturn (env : World.Environment) (value : Word) : Frame :=
-  {physical env 24 [0,32] with memory := outputMemory value}
+  {physical env haltPC [0,32] with memory := outputMemory value}
 
 private theorem evmHalt (env : World.Environment) (journal : Journal) (value : Word) (gas : Nat) :
     instruction cfg journal {evmReturn env value with gas} =
@@ -258,9 +266,9 @@ private theorem evmHalt (env : World.Environment) (journal : Journal) (value : W
   have decoded := code.instruction_eq cfg journal {evmReturn env value with gas}
   change instruction cfg journal {evmReturn env value with gas} =
     instructionWithImage cfg journal {evmReturn env value with gas} code.size 0xf3
-      (code.immediate 24) (fun target => (code.jumps 0).contains target.toNat) at decoded
+      (code.immediate haltPC) (fun target => (code.jumps 0).contains target.toNat) at decoded
   rw [decoded]
-  simp [evmReturn,physical,instructionWithImage,imageSize,schema,fork,pureOp,withMemory,
+  simp [evmReturn,physical,haltPC,instructionWithImage,imageSize,schema,fork,pureOp,withMemory,
     memoryCharge,memoryWords,requiredWords,expandOutput,Bind.bind,Except.bind,outputBytes] <;> rfl
 
 def stored (journal : Journal) (n : Nat) (depth : n+1 < 128) : MIR.State.Machine :=
@@ -316,7 +324,7 @@ theorem entryAgreement (env : World.Environment) (journal : Journal) (n : Nat)
     rfl
   · have finish : MeteredPrefix cfg journal (returned env journal a).physical
         journal (evmReturn env (result n)) 5 14 := by
-      simpa [RootFinish.frame18,physical,returned,a,rootActivation,memory0,evmReturn,outputMemory] using
+      simpa [RootFinish.initialFrame,physical,returned,a,rootActivation,memory0,evmReturn,outputMemory,haltPC] using
         RootFinish.group0 env journal (fun _ => result n) 0 0
     have paid : MeteredPrefix cfg journal (physical env 0 []) journal
         (evmReturn env (result n)) (19+17*n) (69+62*n) := by

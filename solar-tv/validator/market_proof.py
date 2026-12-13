@@ -13,6 +13,7 @@ SLOT = "(marketSlot env)"
 VALUE = "(marketValue env journal)"
 LOADED = "loaded"
 MASKED = "(Evm.and (BitVec.ofNat 256 (2^128-1)) loaded)"
+SHIFTED = "(Evm.shl 128 loaded)"
 FLAG = "(marketGuardFlag loaded)"
 
 
@@ -158,6 +159,10 @@ def plan_guard(runtime, pc, read_stack, catalog):
             depth = opcode - 0x8F
             stack[0], stack[depth] = stack[depth], stack[0]
         elif opcode == 0x16 and stack[:2] == [2**128 - 1, LOADED]:
+            stack[:2] = [MASKED]
+        elif opcode == 0x1B and stack[:2] == [128, LOADED]:
+            stack[:2] = [SHIFTED]
+        elif opcode == 0x1C and stack[:2] == [128, SHIFTED]:
             stack[:2] = [MASKED]
         elif opcode == 0x15 and stack[0] == MASKED:
             stack[0] = FLAG
@@ -457,7 +462,10 @@ def marketGuardCut {binders} : ByteCut :=
         if last:
             out += "    by_cases missing : marketMissing loaded <;>\n"
             facts.extend(("missing", "marketGuardFlag"))
-        finish = "exact maskGuard loaded" if inst.opcode == 0x15 else "rfl"
+        finish = {
+            0x15: "exact maskGuard loaded",
+            0x1C: "first | rfl | exact marketShiftMask loaded",
+        }.get(inst.opcode, "rfl")
         out += f"""    simp [decoderFrame,EVM.State.instructionWithImage,dispatch_size,
       EVM.State.next,EVM.step,EVM.Context.ofEnvironment,EVM.State.pureOp,
       Fork.atLeast,Fork.ordinal,{",".join(facts)}] <;> {finish}

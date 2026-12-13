@@ -393,6 +393,34 @@ bb88:
             stops.append(json.loads(replay["observations"][0])[0])
         self.assertEqual(stops, ["exception", "success"])
 
+    def test_live_audit_accepts_an_inconclusive_entry_check(self):
+        path = self.directory / "table.evmir"
+        path.write_text(
+            "@module Table\nbb0 [stack=0]:\n"
+            "  push 0\n  calldataload\n  push 1\n  and\n"
+            "  indexed_jump bb1, bb2\nbb1:\n  stop\nbb2:\n  invalid\n"
+        )
+        checker = self.directory / "checker"
+        checker.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "from unittest.mock import patch\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from validator import indexed_tables\n"
+            "with patch.object(indexed_tables.encoded_table, 'check_entry',\n"
+            "                  return_value={'status': 'unproven', 'cuts': []}):\n"
+            "    sys.exit(indexed_tables.main(sys.argv[2:]))\n"
+        )
+        checker.chmod(0o755)
+        layout, _ = self.compile_with_audit(
+            path, "-Ogas", "-Zevm-ir-pipeline=none", checker=str(checker)
+        )
+        result = json.loads((layout.parent / "result.json").read_text())
+        self.assertEqual(result["status"], "inconclusive")
+        (table,) = result["tables"]
+        self.assertEqual(table["status"], "verified")
+        self.assertEqual(table["entry_coverage"]["status"], "unproven")
+
     def test_real_solidity_switch_emits_a_replayable_bundle(self):
         layout, runtime = self.compile_with_audit(SWITCH, "-Osize", capture=True)
         self.assertFalse((layout.parent / "result.json").exists())
@@ -488,7 +516,8 @@ bb88:
         for broken in (redirected, extended):
             (layout.parent / "bytecode.hex").write_text(broken.hex())
             result, record = self.check_bundle(layout)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(record["status"], "inconclusive")
             table = record["tables"][0]
             self.assertEqual(table["status"], "verified")
             self.assertEqual(table["selector_scope"], "from-guard-cut")
@@ -544,7 +573,8 @@ bb88:
         )
         (layout.parent / "bytecode.hex").write_text(broken.hex())
         result, record = self.check_bundle(layout)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(record["status"], "inconclusive")
         (table,) = record["tables"]
         self.assertEqual(table["status"], "verified")
         self.assertEqual(table["selector_scope"], "from-guard-cut")

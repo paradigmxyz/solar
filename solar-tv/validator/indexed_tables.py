@@ -232,6 +232,15 @@ def check(manifest, replay, timeout):
             table["entry_coverage"] = coverage
             if coverage["status"] == "verified":
                 table["selector_scope"] = "from-physical-entry"
+            elif record["status"] == "verified":
+                record.update(
+                    status="inconclusive"
+                    if coverage["status"] == "unproven"
+                    else coverage["status"],
+                    diagnostic=coverage.get(
+                        "diagnostic", "indexed entry coverage is unproven"
+                    ),
+                )
     if record["semantics"] != audit.semantics():
         raise Unsupported("semantics changed during this check")
     return record
@@ -269,4 +278,10 @@ def main(argv):
         print("verified")
         return 0
     print(result["diagnostic"], file=sys.stderr)
-    return {"counterexample": 1, "unsupported": 2, "timeout": 2, "error": 3}[status]
+    return {
+        "counterexample": 1,
+        "inconclusive": 2,
+        "unsupported": 2,
+        "timeout": 2,
+        "error": 3,
+    }[status]

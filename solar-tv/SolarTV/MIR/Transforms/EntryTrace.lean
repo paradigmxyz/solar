@@ -135,7 +135,9 @@ elab "export_hashes " step:term ", " start:term ", " inspect:term ", " f:num : c
     let invoke ← mkAppM ``hashInputs #[← instantiateMVars step, ← instantiateMVars inspect,
       mkNatLit f.getNat, ← instantiateMVars start, toExpr ([] : List (List Byte))]
     let result ← unsafe evalExpr (Except String (List (List Byte))) (← inferType invoke) invoke
-    let .ok hashes := result | throwError "hash proposal failed"
+    let hashes ← match result with
+      | .ok hashes => pure hashes
+      | .error reason => throwError "hash proposal failed: {reason}"
     let pairs := hashes.map fun bytes => (bytes.map BitVec.toNat, toString (Keccak.hash bytes).toNat)
     IO.println (toJson pairs).compress
 

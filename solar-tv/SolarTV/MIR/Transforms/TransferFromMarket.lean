@@ -33,6 +33,20 @@ theorem marketMask (loaded : Word) :
   exact (Nat.mod_eq_of_lt
     (Nat.lt_trans (Nat.mod_lt _ (by decide : 0 < 2^128)) (by decide : 2^128 < 2^256))).symm
 
+theorem marketShiftMask (loaded : Word) :
+    Evm.shr 128 (Evm.shl 128 loaded) = Evm.and (BitVec.ofNat 256 (2^128-1)) loaded := by
+  rw [marketMask]
+  apply BitVec.eq_of_toNat_eq
+  change ((loaded <<< (128 : Nat)) >>> (128 : Nat)).toNat =
+    ((loaded.setWidth 128).setWidth 256).toNat
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow,
+    BitVec.toNat_setWidth, BitVec.toNat_setWidth,
+    show 2^256 = 2^128 * 2^128 by decide +kernel, Nat.mul_mod_mul_right,
+    Nat.mul_div_cancel _ (by decide +kernel)]
+  exact (Nat.mod_eq_of_lt
+    (Nat.lt_trans (Nat.mod_lt _ (by decide : 0 < 2^128))
+      (by decide : 2^128 < 2^128 * 2^128))).symm
+
 theorem marketWidenedZero (loaded : Word) :
     (loaded.setWidth 128).setWidth 256 = 0 ↔ marketMissing loaded := by
   unfold marketMissing

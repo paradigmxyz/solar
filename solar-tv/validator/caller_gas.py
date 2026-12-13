@@ -1,6 +1,7 @@
-"""Derive exact Morpho gas from ABI entry through callbacks and early exits."""
+"""Derive gas budgets from emitted caller paths."""
 
 import json
+from dataclasses import dataclass
 
 from . import entry_proof, world
 from .callers import SELECTORS, require
@@ -8,6 +9,54 @@ from .check import build_model
 
 MODULE = "SolarTV.EVMIR.State.GasTrace"
 NAME = "MorphoCallerGas"
+
+
+@dataclass(frozen=True)
+class ReachedDebit:
+    pc: int
+    opcode: int
+    before: int
+    after: int
+
+
+def cancun_path_to_message(directory, image, catalog, state, timeout):
+    """Propose the ordered PC trace through the first message or creation."""
+    warm_slots = ", ".join(
+        f"({address}, {slot.removeprefix('$')})"
+        for address, slot in state.get("warm_slots", [])
+    )
+    source = f"""import {MODULE}
+import SolarTV.MIR.Transforms.PricedEntry
+import Lean.Data.Json
+open SolarTV EvmRules Execution EVM.State Lean
+
+def env : World.Environment := {world.environment_expression(state)}
+def cfg : Config :=
+  {{fork := .cancun, opcodes := {world.opcode_rows(catalog, "cancun")},
+    root := env.address, block := {world.context_expression(state)}}}
+def accounts : List Account := {world.accounts_expression(state, image)}
+def journal : Journal := ⟨accounts,accounts,[{",".join(world.warm_addresses(state, "cancun"))}],[{warm_slots}],[],0⟩
+def runtime : List Byte := {list(image)}
+def start : Frame := {{environment := env, code := runtime, gas := {state["gas"]}}}
+
+#eval do
+  let isMessage := fun (frame : Frame) =>
+    MIR.PricedEntry.messageOp (frame.code[frame.pc]?.getD 0).toNat
+  let .ok trace := GasTrace.toCut cfg isMessage 256 journal start |
+    throw (IO.userError "cannot discover the caller path")
+  let .reached _ _ frame _ := trace.exit |
+    throw (IO.userError "missing reached message")
+  let opcode := (frame.code[frame.pc]?.getD 0).toNat
+  IO.println <| Json.compress <| toJson
+    ((trace.debits.map fun (d : GasTrace.Debit) => [d.pc,d.opcode.toNat,d.before,d.after]) ++
+      [[frame.pc,opcode,frame.gas,frame.gas]])
+"""
+    result = entry_proof.lean(directory, "DiscoverCallerPath", source, timeout)
+    (directory / "DiscoverCallerPath.log").write_text(result.stdout + result.stderr)
+    return [
+        ReachedDebit(*row)
+        for row in json.loads(entry_proof.success(result, "caller path discovery"))
+    ]
 
 
 def source(helper, config):
