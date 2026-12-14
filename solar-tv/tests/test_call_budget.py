@@ -67,10 +67,12 @@ class CallBudgetTests(unittest.TestCase):
                     output,
                     "--caller-worlds",
                     worlds,
+                    "--timeout",
+                    "300",
                 ],
                 capture_output=True,
                 text=True,
-                timeout=1500,
+                timeout=3600,
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

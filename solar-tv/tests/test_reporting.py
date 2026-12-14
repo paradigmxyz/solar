@@ -122,7 +122,9 @@ class ReportingTests(unittest.TestCase):
         before = Path("before's.mir").resolve()
         after = Path("after.mir").resolve()
         with patch.object(report.sys, "platform", "win32"):
-            command = report.replay_command("mir", before, after, "solar path", 17)
+            command = report.replay_command(
+                "mir", before, after, "solar path", 17, gas="sufficient"
+            )
         argv = [
             sys.executable,
             CLI,
