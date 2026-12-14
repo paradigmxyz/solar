@@ -252,6 +252,13 @@ pub(crate) fn run<'a>(
             let _ = write!(summary, ", {} undetermined", st.undetermined);
         }
         if st.violations.is_empty() {
+            if st.returned > 0 && !st.post_checked.is_empty() && st.post_checked.contains(&0) {
+                println!(
+                    "- {label}: not tested: postcondition undetermined on all returned samples ({summary})"
+                );
+                totals.untested += 1;
+                continue;
+            }
             totals.held += 1;
             println!("{} {label}: {summary}", crate::mark(true));
             if st.held == 0 {
@@ -259,6 +266,12 @@ pub(crate) fn run<'a>(
                 sess.dcx.warn(w).emit();
             } else if st.returned == 0 && !t.spec_fn.ensures.is_empty() {
                 let w = format!("{label}: no sample returned normally: the ensures went unchecked");
+                sess.dcx.warn(w).emit();
+            } else if st.post_undetermined > 0 {
+                let w = format!(
+                    "{label}: postconditions undetermined on {} sample checks",
+                    st.post_undetermined
+                );
                 sess.dcx.warn(w).emit();
             }
             continue;
@@ -1135,6 +1148,8 @@ struct Stats<'p, 'a> {
     returned: usize,
     succeeds: usize,
     undetermined: usize,
+    post_undetermined: usize,
+    post_checked: Vec<usize>,
     violations: Vec<Violation<'p, 'a>>,
 }
 
@@ -1185,7 +1200,7 @@ fn check_target<'p, 'a>(
         v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
     };
     let mut rng = Rng(seed);
-    let mut st = Stats::default();
+    let mut st = Stats { post_checked: vec![0; post_specs.len()], ..Stats::default() };
     let nctor = t
         .host
         .funcs
@@ -1256,16 +1271,22 @@ fn check_target<'p, 'a>(
             }
             s.join(", ")
         };
-        if !succ_specs.is_empty() && all(&eval(&mut v, &sample, &succ_specs)?) == Some(true) {
-            st.succeeds += 1;
-            if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
-                let data = if out.is_empty() {
-                    String::new()
-                } else {
-                    format!(" with 0x{}", hex::encode(&out))
-                };
-                let cex = format!("{}; reverted{data}", inputs());
-                st.violations.push(Violation { what: REVERTS, spec: succ_specs[0], cex });
+        if !succ_specs.is_empty() {
+            match all(&eval(&mut v, &sample, &succ_specs)?) {
+                Some(true) => {
+                    st.succeeds += 1;
+                    if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
+                        let data = if out.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" with 0x{}", hex::encode(&out))
+                        };
+                        let cex = format!("{}; reverted{data}", inputs());
+                        st.violations.push(Violation { what: REVERTS, spec: succ_specs[0], cex });
+                    }
+                }
+                Some(false) => {}
+                None => st.undetermined += 1,
             }
         }
         if !ok {
@@ -1283,8 +1304,20 @@ fn check_target<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), rets: &ret_terms, ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
-        for ((sp, what), r) in post_specs.iter().zip(&ens) {
-            if *r != Some(false) || st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
+        for (j, ((sp, what), r)) in post_specs.iter().zip(&ens).enumerate() {
+            match r {
+                Some(true) => {
+                    st.post_checked[j] += 1;
+                    continue;
+                }
+                None => {
+                    st.undetermined += 1;
+                    st.post_undetermined += 1;
+                    continue;
+                }
+                Some(false) => {}
+            }
+            if st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
                 continue;
             }
             let rs: Vec<String> = f

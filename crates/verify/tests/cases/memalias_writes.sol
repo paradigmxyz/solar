@@ -99,11 +99,21 @@ contract MemAliasWrites is IHealth {
         return ps[0].lltv;
     }
 
-    // expect: aliased memory is not modelled
-    function bad_asm_names(P[] memory ps) public pure returns (uint256 r) {
+    // read-only assembly writing only a scalar does not write through the alias
+    function ok_asm_reads(P[] memory ps) public pure returns (uint256 r) {
         require(ps.length > 0);
         P memory p = ps[0];
         assembly {
+            r := mload(p)
+        }
+    }
+
+    // expect: aliased memory is not modelled
+    function bad_asm_writes(P[] memory ps) public pure returns (uint256 r) {
+        require(ps.length > 0);
+        P memory p = ps[0];
+        assembly {
+            mstore(p, 5)
             r := mload(p)
         }
     }

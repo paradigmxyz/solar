@@ -1442,6 +1442,47 @@ fn nested_lib_calls() {
     check("tests/cases/nested_lib_calls.sol")
 }
 
+#[test]
+fn interface_and_views() {
+    check("tests/cases/interface_and_views.sol")
+}
+
+#[test]
+fn decode_and_asm() {
+    check("tests/cases/decode_and_asm.sol")
+}
+
+/// `--spec-check` must not leak Z3 declarations across samples (producing `internal: z3` errors)
+/// and must never report an undetermined postcondition as held.
+#[test]
+fn spec_check_undetermined_and_reset() {
+    if z3_missing() {
+        return;
+    }
+    let run = run_verifier(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "16",
+        "tests/cases/speccheck_errors.sol",
+    ]);
+    let ctx = format!("--- stdout ---\n{}\n--- stderr ---\n{}", run.stdout, run.stderr);
+    assert!(!run.stderr.contains("internal: z3"), "unexpected z3 error\n{ctx}");
+    assert_eq!(run.code, Some(1), "{ctx}");
+    let verdicts = spec_check_verdicts(&run.stdout);
+    assert_eq!(verdicts.get("ok_spec_fn_call"), Some(&true), "{ctx}");
+    assert_eq!(verdicts.get("bad_spec_fn_call"), Some(&false), "{ctx}");
+    assert!(
+        !verdicts.contains_key("undetermined_wrong_hash"),
+        "undetermined postcondition must not be reported held\n{ctx}"
+    );
+    assert!(
+        run.stdout.contains("undetermined_wrong_hash")
+            && run.stdout.contains("not tested: postcondition undetermined"),
+        "{ctx}"
+    );
+    assert!(run.stdout.contains("spec-check results:: 1 held, 1 violated, 1 not tested"), "{ctx}");
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

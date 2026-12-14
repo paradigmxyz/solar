@@ -5378,7 +5378,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                     {
                         return Ok(v.clone());
                     }
-                    return Err((e.span, "`result` needs exactly one return value (name multiple returns and use the names)".into()));
+                    return Err((e.span, "`result` needs exactly one return value (name multiple returns or use `result0`, `result1`, ...)".into()));
+                }
+                if self.spec
+                    && let Some(idx) =
+                        n.strip_prefix("result").and_then(|s| s.parse::<usize>().ok())
+                    && let Some(r) = self.rets.get(idx)
+                    && let Some(v) = self.env.get(r)
+                {
+                    return Ok(v.clone());
                 }
                 let c = self.c;
                 if let Some(v) = self.eval_const(c, n, e.span) {
@@ -6084,13 +6092,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
-    fn fn_selector(&self, owner: &'p Contract<'a>, name: &str) -> Option<u32> {
-        let matches: Vec<&Func<'a>> = owner
-            .funcs
-            .iter()
-            .filter(|f| f.name == name && f.is_entry() && !f.item.kind.is_constructor())
-            .collect();
-        let [f] = matches[..] else { return None };
+    fn func_abi_selector(&self, owner: &'p Contract<'a>, f: &'p Func<'a>) -> Option<u32> {
         let scope = self.prog.contract(&f.contract).or(Some(owner));
         let mut parts = Vec::with_capacity(f.item.header.parameters.len());
         for p in f.item.header.parameters.iter() {
@@ -6099,6 +6101,31 @@ impl<'p, 'a> Vc<'p, 'a> {
         let sig = format!("{}({})", f.name, parts.join(","));
         let h = alloy_primitives::keccak256(sig.as_bytes());
         Some(u32::from_be_bytes([h[0], h[1], h[2], h[3]]))
+    }
+
+    fn fn_selector(&self, owner: &'p Contract<'a>, name: &str) -> Option<u32> {
+        let matches: Vec<&Func<'a>> = owner
+            .funcs
+            .iter()
+            .filter(|f| f.name == name && f.is_entry() && !f.item.kind.is_constructor())
+            .collect();
+        let [f] = matches[..] else { return None };
+        self.func_abi_selector(owner, f)
+    }
+
+    fn interface_id(&self, owner: &'p Contract<'a>) -> Option<u32> {
+        if !owner.kind.is_interface() {
+            return None;
+        }
+        let mut id = 0u32;
+        for f in owner.funcs.iter().filter(|f| {
+            f.contract == owner.name
+                && f.is_entry()
+                && matches!(f.item.kind, ast::FunctionKind::Function)
+        }) {
+            id ^= self.func_abi_selector(owner, f)?;
+        }
+        Some(id)
     }
 
     fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str) -> R<Val> {
@@ -6174,6 +6201,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ast::TypeKind::Custom(p) => p.last().as_str().to_string(),
                     _ => "?".into(),
                 };
+                if let Some(id) = self.contract_named(&n).and_then(|o| self.interface_id(o)) {
+                    return Ok(Self::val(Ty::Bytes(32), id.to_string()));
+                }
                 return Ok(self.named_const(&format!("iid.{n}"), &Ty::Bytes(32)));
             }
             if m == "name" || m == "creationCode" || m == "runtimeCode" {
@@ -6612,83 +6642,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let mut out = vec![];
                             let n_tys = tys.len();
                             for te in tys {
-                                let ty = match &te.kind {
-                                    ExprKind::Type(t) => self.ty_of_decl(t),
-                                    ExprKind::Ident(i)
-                                        if self
-                                            .prog
-                                            .resolve_struct(Some(self.c), None, i.as_str())
-                                            .is_some() =>
-                                    {
-                                        let sn = self
-                                            .prog
-                                            .resolve_struct(Some(self.c), None, i.as_str())
-                                            .unwrap();
-                                        Ty::Struct(sn.into())
-                                    }
-                                    ExprKind::Ident(i)
-                                        if self.contract_named(i.as_str()).is_some() =>
-                                    {
-                                        Ty::Contract(i.as_str().into())
-                                    }
-                                    ExprKind::Ident(i)
-                                        if self
-                                            .prog
-                                            .resolve_enum(Some(self.c), None, i.as_str())
-                                            .is_some() =>
-                                    {
-                                        let (en, k) = self
-                                            .prog
-                                            .resolve_enum(Some(self.c), None, i.as_str())
-                                            .unwrap();
-                                        Ty::Enum(en.into(), k)
-                                    }
-                                    ExprKind::Ident(i)
-                                        if self
-                                            .prog
-                                            .resolve_udvt(Some(self.c), None, i.as_str())
-                                            .is_some() =>
-                                    {
-                                        self.prog
-                                            .resolve_udvt(Some(self.c), None, i.as_str())
-                                            .unwrap()
-                                            .1
-                                            .clone()
-                                    }
-                                    ExprKind::Member(b, m)
-                                        if matches!(&b.peel_parens().kind, ExprKind::Ident(_)) =>
-                                    {
-                                        let ExprKind::Ident(q) = &b.peel_parens().kind else {
-                                            unreachable!()
-                                        };
-                                        let q = q.as_str();
-                                        let m = m.as_str();
-                                        if let Some(sn) =
-                                            self.prog.resolve_struct(Some(self.c), Some(q), m)
-                                        {
-                                            Ty::Struct(sn.into())
-                                        } else if let Some((en, k)) =
-                                            self.prog.resolve_enum(Some(self.c), Some(q), m)
-                                        {
-                                            Ty::Enum(en.into(), k)
-                                        } else if let Some((_, u)) =
-                                            self.prog.resolve_udvt(Some(self.c), Some(q), m)
-                                        {
-                                            u.clone()
-                                        } else {
-                                            return Err((
-                                                te.span,
-                                                "unsupported type in abi.decode".into(),
-                                            ));
-                                        }
-                                    }
-                                    _ => {
-                                        return Err((
-                                            te.span,
-                                            "unsupported type in abi.decode".into(),
-                                        ));
-                                    }
-                                };
+                                let ty = self.decode_ty(te)?;
                                 if let Ty::Struct(sn) = &ty {
                                     let prefix = format!("S_{sn}.{}.{n_tys}", out.len());
                                     let t = self.decode_struct(sn, &prefix, decode_src.as_deref());
@@ -6701,7 +6655,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     | Ty::Int(_)
                                     | Ty::Addr
                                     | Ty::Contract(_)
-                                    | Ty::Enum(..),
+                                    | Ty::Enum(..)
+                                    | Ty::Opaque,
                                 ) = (&decode_src, &ty)
                                 {
                                     // decoding is a function of the bytes (as keccak256 is): the
@@ -6745,6 +6700,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                         && let Some(fields) = self.prog.struct_fields(sn).cloned()
                     {
                         return Ok(vec![self.mk_struct(sn, &fields, args, e.span)?]);
+                    }
+                    if let Some((canon, k)) = self.prog.resolve_enum(Some(self.c), Some(bn), m) {
+                        let v = self.eval(argv[0])?;
+                        let ty = Ty::Enum(canon.into(), k);
+                        self.panic_unless(
+                            &ty.range(&v.t).unwrap(),
+                            "enum conversion out of range",
+                            e.span,
+                        );
+                        return Ok(vec![Self::val(ty, v.t)]);
                     }
                     if let Some((_, uty)) = self.prog.resolve_udvt(Some(self.c), None, bn)
                         && (m == "wrap" || m == "unwrap")
@@ -6911,9 +6876,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         for a in &argv {
                             avals.push(self.eval(a)?);
                         }
-                        let target = self.prog.contract(cn).and_then(|c| {
-                            c.funcs.iter().find(|f| f.name == m && f.params.len() == argv.len())
-                        });
+                        let target = self.prog.contract(cn).and_then(|c| pick(&c.funcs, m, &avals));
                         let (rets, st) = match target {
                             Some(f) => {
                                 (f.rets.iter().map(|(_, t)| t.clone()).collect(), f.is_static())
@@ -7430,12 +7393,39 @@ impl<'p, 'a> Vc<'p, 'a> {
                 });
             });
         }
+        let mut scalar_names = FxHashSet::default();
+        for (n, _) in f.params.iter().chain(&f.rets) {
+            if !mem.contains_key(n) {
+                scalar_names.insert(n.clone());
+            }
+        }
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(id) = v.name
+                        && !mem.contains_key(id.as_str())
+                    {
+                        scalar_names.insert(id.as_str().into());
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|x| x.as_ref().unspan()) {
+                        if let Some(id) = v.name
+                            && !mem.contains_key(id.as_str())
+                        {
+                            scalar_names.insert(id.as_str().into());
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
         for (a, b, span) in pairs {
             if a == b {
                 continue;
             }
             for n in [&a, &b] {
-                if self.name_written(body, n, span) {
+                if self.name_written(body, n, span, &scalar_names) {
                     return Err((
                         span,
                         format!(
@@ -7449,12 +7439,18 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// Is the object `n` names written in `body`? A write is an assignment to a field or
-    /// element rooted at `n` (also `++`, `--` and `delete` of one), assembly that names `n`,
-    /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
-    /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
-    /// external call (which ABI-copies its arguments) and a builtin write nothing.
-    /// The assignment at `except` (the one that made the alias) does not count.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
+    /// element rooted at `n` (also `++`, `--` and `delete` of one), assembly that names `n` and
+    /// may write through memory, or an internal call whose callee writes the memory parameter `n`
+    /// is passed as. Rebinding `n` itself writes no object, and a value read out of `n` (`n.f` of
+    /// a value type), an external call (which ABI-copies its arguments) and a builtin write
+    /// nothing. The assignment at `except` (the one that made the alias) does not count.
+    fn name_written(
+        &self,
+        body: &'a ast::Block<'a>,
+        n: &str,
+        except: Span,
+        scalar_names: &FxHashSet<String>,
+    ) -> bool {
         let mut hit = false;
         // an access path into `n`, not `n` itself
         let into = |l: &'a Expr<'a>| {
@@ -7464,7 +7460,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 if let StmtKind::Assembly(a) = &s.kind {
-                    hit |= yul::asm_names(&a.block).contains(n);
+                    hit |= yul::asm_names(&a.block).contains(n)
+                        && yul::asm_may_write_through(&a.block, scalar_names);
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
@@ -8786,16 +8783,22 @@ impl<'p, 'a> Vc<'p, 'a> {
         args: &[Val],
         out: &mut [Val],
     ) {
-        let scalar = |ty: &Ty| {
-            matches!(
-                ty,
-                Ty::Uint(_) | Ty::Bytes(_) | Ty::Int(_) | Ty::Bool | Ty::Addr | Ty::Contract(_)
-            )
+        let view_ty = |ty: &Ty| match ty {
+            Ty::Uint(_)
+            | Ty::Bytes(_)
+            | Ty::Int(_)
+            | Ty::Bool
+            | Ty::Addr
+            | Ty::Contract(_)
+            | Ty::Enum(..)
+            | Ty::Opaque => true,
+            Ty::Struct(sn) => self.prog.struct_fields(sn).is_some(),
+            _ => false,
         };
         if !self.bound.is_empty()
-            || !scalar(&target.ty)
-            || !args.iter().all(|a| scalar(&a.ty))
-            || !out.iter().all(|o| scalar(&o.ty))
+            || !view_ty(&target.ty)
+            || !args.iter().all(|a| view_ty(&a.ty))
+            || !out.iter().all(|o| view_ty(&o.ty))
         {
             return;
         }
@@ -9372,6 +9375,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                             k.starts_with("@host.")
                                 && *k != "@host.__time"
                                 && !self.host.frame_ghosts.iter().any(|g| k[6..] == *g)
+                                && !self
+                                    .host
+                                    .state
+                                    .iter()
+                                    .any(|s| (s.immutable || s.constant) && k[6..] == s.name)
                         })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
@@ -10076,48 +10084,87 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// Whether internal function f is, or can call back into, the function being verified.
-    /// Transitive calls are matched by name over every contract's functions and the modifiers they
-    /// use, which can only find more paths.
+    /// Transitive internal/base/library calls are followed while external contract-instance calls
+    /// (which are havocked rather than unfolded) are excluded.
     fn reaches_current(&self, f: &'p Func<'a>) -> bool {
         let Some((cc, cf)) = self.cur_fn.clone() else { return false };
-        (f.contract == cc && f.name == cf)
-            || self.calls_reach(self.fn_stmts(f), &cf, &mut FxHashSet::default())
+        if f.contract == cc && f.name == cf {
+            return true;
+        }
+        let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+        self.calls_reach(owner, self.fn_stmts(f), &cc, &cf, &mut FxHashSet::default())
     }
 
     fn calls_reach(
         &self,
+        owner: &'p Contract<'a>,
         stmts: Vec<&'a Stmt<'a>>,
-        target: &str,
-        seen: &mut FxHashSet<String>,
+        target_cc: &str,
+        target_cf: &str,
+        seen: &mut FxHashSet<(String, String)>,
     ) -> bool {
-        let mut calls: Vec<String> = vec![];
+        // Each reachable internal/base/library callee candidate as (contract, fn_name).
+        let mut cands: Vec<(&'p Contract<'a>, String)> = vec![];
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
-                        if let ExprKind::Call(c, _) = &x.kind {
-                            match &c.kind {
-                                ExprKind::Ident(i) => calls.push(i.as_str().to_string()),
-                                ExprKind::Member(_, m) => calls.push(m.as_str().to_string()),
-                                _ => {}
+                        let ExprKind::Call(c, _) = &x.kind else { return };
+                        match &c.kind {
+                            ExprKind::Ident(i) => {
+                                let name = i.as_str().to_string();
+                                cands.push((owner, name.clone()));
+                                if let Some(free) = self.prog.contract(FREE) {
+                                    cands.push((free, name));
+                                }
                             }
+                            ExprKind::Member(b, m) => {
+                                let name = m.as_str().to_string();
+                                if let ExprKind::Ident(bn) = &b.peel_parens().kind {
+                                    let bn = bn.as_str();
+                                    if bn == "super" {
+                                        cands.push((owner, name));
+                                        return;
+                                    }
+                                    if let Some(con) = self.prog.contract(bn)
+                                        && matches!(
+                                            con.kind,
+                                            ast::ContractKind::Contract
+                                                | ast::ContractKind::AbstractContract
+                                                | ast::ContractKind::Library
+                                        )
+                                    {
+                                        cands.push((con, name));
+                                        return;
+                                    }
+                                }
+                                // `expr.m(...)` on a value can only be an internal call via
+                                // `using Lib for T`, never an unfolded contract method.
+                                for lib in &self.prog.contracts {
+                                    if lib.kind == ast::ContractKind::Library
+                                        && lib.funcs.iter().any(|g| g.name == name)
+                                    {
+                                        cands.push((lib, name.clone()));
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     })
                 });
             });
         }
-        if calls.iter().any(|n| n == target) {
-            return true;
-        }
-        for n in calls {
-            if !seen.insert(n.clone()) {
-                continue;
-            }
-            for c in &self.prog.contracts {
-                for g in c.funcs.iter().chain(c.overridden.iter()).filter(|g| g.name == n) {
-                    if self.calls_reach(self.fn_stmts(g), target, seen) {
-                        return true;
-                    }
+        for (con, name) in cands {
+            for g in con.funcs.iter().chain(con.overridden.iter()).filter(|g| g.name == name) {
+                if g.contract == target_cc && g.name == target_cf {
+                    return true;
+                }
+                if !seen.insert((g.contract.clone(), g.name.clone())) {
+                    continue;
+                }
+                let next_owner = self.prog.contract(&g.contract).unwrap_or(con);
+                if self.calls_reach(next_owner, self.fn_stmts(g), target_cc, target_cf, seen) {
+                    return true;
                 }
             }
         }
@@ -10202,9 +10249,60 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok((!cap.is_empty()).then_some(cap))
     }
 
-    /// Decodes a struct value from `abi.decode`, modelling scalar fields (and nested structs) as
-    /// deterministic uninterpreted functions of `decode_src` so specs and code agree on repeated
-    /// decodes of the same bytes.
+    /// Resolves a type expression inside `abi.decode(data, (...))`, including array types such as
+    /// `Struct[]` and `Lib.Struct[]`.
+    fn decode_ty(&self, te: &'a Expr<'a>) -> R<Ty> {
+        match &te.peel_parens().kind {
+            ExprKind::Type(t) => Ok(self.ty_of_decl(t)),
+            ExprKind::Index(inner, IndexKind::Index(len_opt)) => {
+                let el = self.decode_ty(inner)?;
+                let sz = len_opt.as_deref().and_then(|e| match &e.peel_parens().kind {
+                    ExprKind::Lit(lit, _) => {
+                        if let ast::LitKind::Number(n) = &lit.kind {
+                            u64::try_from(*n).ok()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                });
+                Ok(Ty::Arr(Box::new(el), sz))
+            }
+            ExprKind::Ident(i) => {
+                let s = i.as_str();
+                if let Some(sn) = self.prog.resolve_struct(Some(self.c), None, s) {
+                    Ok(Ty::Struct(sn.into()))
+                } else if self.contract_named(s).is_some() {
+                    Ok(Ty::Contract(s.into()))
+                } else if let Some((en, k)) = self.prog.resolve_enum(Some(self.c), None, s) {
+                    Ok(Ty::Enum(en.into(), k))
+                } else if let Some((_, u)) = self.prog.resolve_udvt(Some(self.c), None, s) {
+                    Ok(u.clone())
+                } else {
+                    Err((te.span, "unsupported type in abi.decode".into()))
+                }
+            }
+            ExprKind::Member(b, m) if matches!(&b.peel_parens().kind, ExprKind::Ident(_)) => {
+                let ExprKind::Ident(q) = &b.peel_parens().kind else { unreachable!() };
+                let q = q.as_str();
+                let m = m.as_str();
+                if let Some(sn) = self.prog.resolve_struct(Some(self.c), Some(q), m) {
+                    Ok(Ty::Struct(sn.into()))
+                } else if let Some((en, k)) = self.prog.resolve_enum(Some(self.c), Some(q), m) {
+                    Ok(Ty::Enum(en.into(), k))
+                } else if let Some((_, u)) = self.prog.resolve_udvt(Some(self.c), Some(q), m) {
+                    Ok(u.clone())
+                } else {
+                    Err((te.span, "unsupported type in abi.decode".into()))
+                }
+            }
+            _ => Err((te.span, "unsupported type in abi.decode".into())),
+        }
+    }
+
+    /// Decodes a struct value from `abi.decode`, modelling scalar fields (and nested structs and
+    /// opaque bytes/string fields) as deterministic uninterpreted functions of `decode_src` so
+    /// specs and code agree on repeated decodes of the same bytes.
     fn decode_struct(&mut self, sn: &str, prefix: &str, decode_src: Option<&str>) -> String {
         let fields = self.prog.struct_fields(sn).cloned().unwrap_or_default();
         let mut ts = vec![];
@@ -10220,7 +10318,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 | Ty::Int(_)
                 | Ty::Addr
                 | Ty::Contract(_)
-                | Ty::Enum(..),
+                | Ty::Enum(..)
+                | Ty::Opaque,
             ) = (decode_src, fty)
             {
                 let fn_name = format!("|sv_decode.{prefix}.{f}|");

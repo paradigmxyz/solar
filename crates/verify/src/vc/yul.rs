@@ -1335,13 +1335,19 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ty::Uint(256) | Ty::Bytes(256) => v,
             // any word: a call through it must show it holds a function (`call_ptr`)
             Ty::Fn(_) => v,
-            Ty::Bytes(_) => {
-                // The word holds the bytes first; what code reads of the low bytes it leaves
-                // is not modelled.
-                return unsupported(
-                    span,
-                    format!("assembly assignment to `{n}` of type {}", var.ty.name()),
-                );
+            Ty::Bytes(k) => {
+                let shift = 256 - *k as u32;
+                let p = pow2(shift);
+                let clean = (&l.c % &p).is_zero() && l.ts.values().all(|c| (c % &p).is_zero());
+                if !clean {
+                    // The word holds the bytes first; what code reads of non-zero low bytes
+                    // it leaves is not modelled.
+                    return unsupported(
+                        span,
+                        format!("assembly assignment to `{n}` of type {}", var.ty.name()),
+                    );
+                }
+                self.y_slice(cx, &l, shift, *k as u32).render()
             }
             Ty::Enum(..) => {
                 // the raw word: its range is owed where Solidity reads it (`check_raw_enum`)
@@ -2078,6 +2084,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let l = self.y_lin(other);
                         return one(self.y_slice(cx, &l, 0, n).render());
                     }
+                    if name == "and" && !k.is_negative() {
+                        // a shifted contiguous mask: and(x, (2^n - 1) << s) = ((x >> s) mod 2^n) << s
+                        let s = k.trailing_zeros().unwrap_or(0) as u32;
+                        if s > 0 && s < 256 {
+                            let hi: BigInt = k >> s;
+                            if (hi.clone() & (&hi + 1u32)).is_zero() {
+                                let n = hi.bits() as u32;
+                                if s + n <= 256 {
+                                    let l = self.y_lin(other);
+                                    return one(self
+                                        .y_slice(cx, &l, s, n)
+                                        .scale(&pow2(s))
+                                        .render());
+                                }
+                            }
+                        }
+                    }
                 }
                 if a[0] == a[1] {
                     return one(if name == "xor" { "0".into() } else { a[0].clone() });
@@ -2409,7 +2432,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 one(t)
             }
-            "returndatacopy" | "calldatacopy" | "codecopy" => {
+            "returndatacopy" | "calldatacopy" | "codecopy" | "mcopy" => {
                 want(3)?;
                 if self.spec {
                     return unsupported(
