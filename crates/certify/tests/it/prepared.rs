@@ -131,13 +131,19 @@ while [ "$#" -gt 0 ]; do
     esac
     shift 2
 done
+if [ -n "${BLOCKED_OUTPUT:-}" ] && (printf 'unexpected write\n' > "$BLOCKED_OUTPUT") 2>/dev/null; then
+    exit 1
+fi
 printf '%s\n' "$REPORT" > "$out"
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(target_os = "macos")]
+    let blocked = s.tmp.path().join("outside-diff-scratch");
     let check = |report: &serde_json::Value| {
-        s.prepare_command()
+        let mut command = s.prepare_command();
+        command
             .arg("--diff-tool")
             .arg(&tool)
             .arg("--diff-solc")
@@ -147,21 +153,22 @@ printf '%s\n' "$REPORT" > "$out"
             .env("EXPECTED_SOURCE", &source)
             .env("EXPECTED_RUNTIME", runtime)
             .env("EXPECTED_SOLC", solc_sha256.to_string())
-            .env("REPORT", report.to_string())
-            .output()
-            .unwrap()
+            .env("REPORT", report.to_string());
+        #[cfg(target_os = "macos")]
+        command.env("BLOCKED_OUTPUT", &blocked);
+        command.output().unwrap()
     };
     let mut changed = report.clone();
     changed["solar_runtime_sha256"] = serde_json::json!(hash(b"different bytes"));
     let refused = check(&changed);
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("does not attest agreement for the request's inputs")
-    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("does not attest agreement for the request's inputs"), "{stderr}");
     assert!(!run.join("diff.json").exists());
     let agreed = check(&report);
     assert!(agreed.status.success(), "{}", String::from_utf8_lossy(&agreed.stderr));
+    #[cfg(target_os = "macos")]
+    assert!(!blocked.exists());
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(run.join("diff.json")).unwrap()).unwrap();
     assert_eq!(receipt["report"], report);

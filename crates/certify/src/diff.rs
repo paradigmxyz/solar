@@ -72,9 +72,7 @@ impl Report {
     }
 }
 
-fn source_identity(
-    path: &Path,
-) -> Result<(u64, Option<std::time::SystemTime>, Option<u64>)> {
+fn source_identity(path: &Path) -> Result<(u64, Option<std::time::SystemTime>, Option<u64>)> {
     let metadata =
         std::fs::metadata(path).map_err(|e| Error::io("reading the differential source", e))?;
     #[cfg(unix)]
@@ -115,9 +113,12 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
         .map_err(|e| Error::io("creating differential work directory", e))?;
     let report_path = scratch.path().join("report.json");
 
-    let mut command = Command::new(
-        check.tool.canonicalize().map_err(|e| Error::io("locating differential runner", e))?,
-    );
+    let tool =
+        check.tool.canonicalize().map_err(|e| Error::io("locating differential runner", e))?;
+    #[cfg(target_os = "macos")]
+    let mut command = macos_command(&tool, scratch.path())?;
+    #[cfg(not(target_os = "macos"))]
+    let mut command = Command::new(tool);
     command
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
@@ -152,8 +153,13 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
     }
     // The tool elaborates Lean derived from the source. Give it a read-only home and a
     // throwaway writable scratch, so the check cannot write outside the run's work tree.
-    let sandbox = crate::sandbox::SandboxConfig::home_from_env(scratch.path())?;
-    let child = crate::sandbox::spawn(&mut command, &sandbox)?;
+    #[cfg(not(target_os = "macos"))]
+    let child = crate::sandbox::spawn(
+        &mut command,
+        &crate::sandbox::SandboxConfig::home_from_env(scratch.path())?,
+    )?;
+    #[cfg(target_os = "macos")]
+    let child = command.spawn().map_err(|e| Error::io("starting the differential sandbox", e))?;
     let output =
         child.wait_with_output().map_err(|e| Error::io("running the differential check", e))?;
     if util::read(&source)? != source_bytes || source_identity(&source)? != before {
@@ -190,4 +196,30 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
         .map_err(|e| Error::refused(format!("encoding differential receipt: {e}")))?;
     util::write(&receipt_path, format!("{receipt}\n"))?;
     Ok(report.compared)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_command(tool: &Path, scratch: &Path) -> Result<Command> {
+    let scratch =
+        scratch.canonicalize().map_err(|e| Error::io("locating differential work directory", e))?;
+    let mut parameter = std::ffi::OsString::from("CERTIFY_SCRATCH=");
+    parameter.push(&scratch);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .arg("-D")
+        .arg(parameter)
+        .args([
+            "-p",
+            r#"(version 1) (allow default) (deny network*) (deny file-write*)
+               (allow file-write* (subpath (param "CERTIFY_SCRATCH")))"#,
+        ])
+        .arg(tool)
+        .env("TMPDIR", scratch);
+    // The runner uses a scratch HOME, so preserve the location of Elan's installed toolchains.
+    if std::env::var_os("ELAN_HOME").is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        command.env("ELAN_HOME", Path::new(&home).join(".elan"));
+    }
+    Ok(command)
 }
