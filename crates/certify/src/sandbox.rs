@@ -86,6 +86,37 @@ impl SandboxConfig {
         mounts.extend(TEMP_DIRS.iter().map(|t| Mount::Tmpfs(PathBuf::from(t))));
         Self { mounts, pid_namespace: true, cwd: None }
     }
+
+    /// Keep the checkouts and source snapshot read-only. Bind temporary directories
+    /// in place so that a checkout or scratch directory under one stays visible.
+    #[cfg(not(target_os = "macos"))]
+    pub fn differential(lean: &Path, solar: &Path, scratch: &Path, work: &Path) -> Result<Self> {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or_else(|| {
+            Error::refused("HOME is not set, so the sandbox has no home to make read-only")
+        })?;
+        let mut protected = [Path::new(&home), lean, solar, scratch]
+            .into_iter()
+            .chain(TEMP_DIRS.into_iter().map(Path::new).filter(|path| path.is_dir()))
+            .map(|path| {
+                path.canonicalize()
+                    .map_err(|e| Error::io(format!("locating {}", path.display()), e))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Mount a parent before its children, then reopen only the output directory.
+        protected.sort_unstable_by(|a, b| {
+            a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b))
+        });
+        protected.dedup();
+        let mut mounts: Vec<_> = protected
+            .into_iter()
+            .map(|path| Mount::Bind { path, writable: false, hardened: false })
+            .collect();
+        let work = work
+            .canonicalize()
+            .map_err(|e| Error::io("locating writable differential work directory", e))?;
+        mounts.push(Mount::Bind { path: work.clone(), writable: true, hardened: false });
+        Ok(Self { mounts, pid_namespace: true, cwd: Some(work) })
+    }
 }
 
 #[cfg(target_os = "linux")]

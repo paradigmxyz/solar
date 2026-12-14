@@ -445,6 +445,7 @@ pub fn provenance_caveats(
 /// clean build has removed any untrusted artifacts.
 #[allow(clippy::too_many_arguments)]
 fn run_diff(
+    #[cfg(not(target_os = "macos"))] root: &Path,
     dir: &Path,
     args: &RunArgs,
     source: &Path,
@@ -467,6 +468,8 @@ fn run_diff(
             source,
             source_sha256: util::sha256(source_bytes),
             lean_dir,
+            #[cfg(not(target_os = "macos"))]
+            solar_root: root,
             lake: &args.lake,
             lean_memory_mb: memory_mb,
             solar: solar_path,
@@ -636,6 +639,8 @@ pub fn run_prepare(
     };
     let Some(settings) = settings else {
         run_diff(
+            #[cfg(not(target_os = "macos"))]
+            root,
             &dir,
             args,
             &source,
@@ -703,6 +708,8 @@ pub fn run_prepare(
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     let diff_ran = run_diff(
+        #[cfg(not(target_os = "macos"))]
+        root,
         &dir,
         args,
         &source,

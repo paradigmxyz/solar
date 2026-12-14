@@ -124,23 +124,33 @@ test "$1" = check
 shift
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --source) test "$2" = "$EXPECTED_SOURCE" ;;
+        --source) snapshot="$2"; test "$snapshot" != "$EXPECTED_SOURCE"
+                  cmp -s "$snapshot" "$EXPECTED_SOURCE" ;;
         --solar-runtime) test "$2" = "$EXPECTED_RUNTIME" ;;
         --solc-sha256) test "$2" = "$EXPECTED_SOLC" ;;
         --out) out="$2" ;;
     esac
     shift 2
 done
-if [ -n "${BLOCKED_OUTPUT:-}" ] && (printf 'unexpected write\n' > "$BLOCKED_OUTPUT") 2>/dev/null; then
+if (printf 'unexpected write\n' > "$BLOCKED_OUTPUT") 2>/dev/null ||
+   (printf 'unexpected write\n' > "$snapshot") 2>/dev/null; then
     exit 1
 fi
-printf '%s\n' "$REPORT" > "$out"
+python3 - "$snapshot" "$out" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+
+report = json.loads(os.environ["REPORT"])
+report["solidcore_source"] = sys.argv[1]
+Path(sys.argv[2]).write_text(json.dumps(report))
+PY
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    #[cfg(target_os = "macos")]
-    let blocked = s.tmp.path().join("outside-diff-scratch");
+    let blocked = run.join("outside-diff-scratch");
     let check = |report: &serde_json::Value| {
         let mut command = s.prepare_command();
         command
@@ -153,9 +163,8 @@ printf '%s\n' "$REPORT" > "$out"
             .env("EXPECTED_SOURCE", &source)
             .env("EXPECTED_RUNTIME", runtime)
             .env("EXPECTED_SOLC", solc_sha256.to_string())
+            .env("BLOCKED_OUTPUT", &blocked)
             .env("REPORT", report.to_string());
-        #[cfg(target_os = "macos")]
-        command.env("BLOCKED_OUTPUT", &blocked);
         command.output().unwrap()
     };
     let mut changed = report.clone();
@@ -167,10 +176,12 @@ printf '%s\n' "$REPORT" > "$out"
     assert!(!run.join("diff.json").exists());
     let agreed = check(&report);
     assert!(agreed.status.success(), "{}", String::from_utf8_lossy(&agreed.stderr));
-    #[cfg(target_os = "macos")]
     assert!(!blocked.exists());
-    let receipt: serde_json::Value =
+    let mut receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(run.join("diff.json")).unwrap()).unwrap();
+    assert_eq!(receipt["source"], serde_json::json!(&source));
+    assert_ne!(receipt["report"]["solidcore_source"], receipt["source"]);
+    receipt["report"]["solidcore_source"] = serde_json::json!(&source);
     assert_eq!(receipt["report"], report);
     assert_eq!(receipt["tool_sha256"], serde_json::json!(hash(&std::fs::read(tool).unwrap())));
 }
