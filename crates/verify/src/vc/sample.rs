@@ -36,9 +36,40 @@ impl<'p, 'a> Vc<'p, 'a> {
         s: &Sample<'_>,
         specs: &[&'p Spec<'a>],
     ) -> R<Vec<Option<bool>>> {
+        let saved_declared = self.declared_funs.clone();
+        let saved_ranges = self.ranges.clone();
+        let saved_defs = self.defs.clone();
+        let saved_all_defs = self.all_defs.clone();
+        let saved_qfacts = self.qfacts.clone();
+        let saved_pure_axioms = self.pure_axioms.clone();
+        let saved_fn_tags = self.fn_tags.clone();
+        let saved_slot_consts = self.slot_consts.clone();
+        let saved_keccak_in = self.keccak_in.clone();
+        let saved_creation_code = self.creation_code.clone();
+        let saved_quiet_initcode = self.quiet_initcode.clone();
+        let saved_known_code = self.known_code.clone();
+        let saved_zero_checked = self.zero_checked.clone();
+        self.smt.clear_error();
         self.smt.send("(push 1)\n");
         let r = self.eval_sample_inner(f, s, specs);
         self.smt.send("(pop 1)\n");
+        let smt_err = self.smt.take_error();
+        self.declared_funs = saved_declared;
+        self.ranges = saved_ranges;
+        self.defs = saved_defs;
+        self.all_defs = saved_all_defs;
+        self.qfacts = saved_qfacts;
+        self.pure_axioms = saved_pure_axioms;
+        self.fn_tags = saved_fn_tags;
+        self.slot_consts = saved_slot_consts;
+        self.keccak_in = saved_keccak_in;
+        self.creation_code = saved_creation_code;
+        self.quiet_initcode = saved_quiet_initcode;
+        self.known_code = saved_known_code;
+        self.zero_checked = saved_zero_checked;
+        if let Some(err) = smt_err {
+            return Err((f.item.header.span, format!("internal solver error: {err}")));
+        }
         r
     }
 

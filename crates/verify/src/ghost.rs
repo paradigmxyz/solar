@@ -196,7 +196,14 @@ impl<'p, 'a> Cx<'p, 'a> {
             sc.func = Some(format!("{}.{}", c.name, f.name));
             sc.locals = self.locals(f.item, &sc);
             let triggers = f.triggers.iter().flatten();
-            for s in f.requires.iter().chain(&f.ensures).chain(&f.succeeds).chain(triggers) {
+            for s in f
+                .requires
+                .iter()
+                .chain(&f.ensures)
+                .chain(&f.succeeds)
+                .chain(&f.modifies)
+                .chain(triggers)
+            {
                 self.spec(c, s, &sc, Mode::Spec);
             }
             if f.broadcast {
@@ -264,14 +271,16 @@ impl<'p, 'a> Cx<'p, 'a> {
                     }
                 }
                 if let StmtKind::Block(bl) | StmtKind::UncheckedBlock(bl) = &s.kind {
-                    for (_, sp) in prog.block_tail.get(&bl.span).into_iter().flatten() {
-                        self.spec(c, sp, sc, Mode::Spec);
+                    for (tag, sp) in prog.block_tail.get(&bl.span).into_iter().flatten() {
+                        let mode = if tag == "ghost" { Mode::Update } else { Mode::Spec };
+                        self.spec(c, sp, sc, mode);
                     }
                 }
             });
         }
-        for (_, sp) in prog.block_tail.get(&b.span).into_iter().flatten() {
-            self.spec(c, sp, sc, Mode::Spec);
+        for (tag, sp) in prog.block_tail.get(&b.span).into_iter().flatten() {
+            let mode = if tag == "ghost" { Mode::Update } else { Mode::Spec };
+            self.spec(c, sp, sc, mode);
         }
     }
 
@@ -506,10 +515,17 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
             ExprKind::Member(b, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &b.peel_parens().kind
+                    && let ExprKind::Ident(o) = &b2.peel_parens().kind
+                    && matches!(m, "wrap" | "unwrap")
+                    && self.prog.resolve_udvt(Some(c), Some(o.as_str()), un.as_str()).is_some()
+                {
+                    return Callees::Builtin;
+                }
                 if let ExprKind::Ident(l) = &b.peel_parens().kind {
                     let l = l.as_str();
                     if matches!(l, "abi" | "bytes" | "string" | "block" | "msg" | "tx")
-                        || self.prog.udvts.contains_key(l)
+                        || self.prog.resolve_udvt(Some(c), None, l).is_some()
                     {
                         return Callees::Builtin;
                     }

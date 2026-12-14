@@ -53,7 +53,7 @@ contract Vault {
     }
 
     /// @custom:trusted
-    /// @custom:succeeds-if amount <= balances[msg.sender]
+    /// @custom:succeeds-if msg.value == 0 && amount <= balances[msg.sender]
     function bad_withdraw(uint256 amount) external {
         // Reverts on the full balance, which the succeeds-if allows.
         require(amount < balances[msg.sender]);

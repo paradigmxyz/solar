@@ -124,9 +124,9 @@ contract C is Mid {
         /// @custom:assert v == 1
     }
     // expect: is attached to no statement
-    function bad_trailing_ghost(uint256 v) external pure {
+    function bad_trailing_orphan(uint256 v) external pure {
         v = 1;
-        /// @custom:ghost v = 2
+        /// @custom:invariant v == 2
     }
 
     /// @custom:ensures y == 5
@@ -218,6 +218,12 @@ contract D {
     function bad_decode_diff(bytes memory a, bytes memory b) external pure {}
     /// @custom:ensures result <= 255
     function ok_decode_range(bytes memory b) external pure returns (uint256 result) { result = abi.decode(b, (uint8)); }
+    /// decoding a struct is also a function of the bytes: a spec can name the decoded fields
+    /// @custom:ensures last == abi.decode(data, (Send)).amount
+    function ok_decode_struct_same(bytes calldata data) external { _use(abi.decode(data, (Send))); }
+    /// different bytes may decode to different structs
+    /// @custom:ensures abi.decode(a, (Send)).amount == abi.decode(b, (Send)).amount
+    function bad_decode_struct_diff(bytes calldata a, bytes calldata b) external pure {}
 }
 
 contract H {

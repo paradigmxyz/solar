@@ -1,0 +1,16 @@
+killed     MutateBaseline.ok_verifies AOR line 10: `+` -> `-` (by MutateBaseline.ok_verifies)
+killed     MutateBaseline.ok_verifies CRP line 10: `1` -> `0` (by MutateBaseline.ok_verifies)
+killed     MutateBaseline.ok_verifies CRP line 10: `1` -> `2` (by MutateBaseline.ok_verifies)
+skipped    MutateBaseline.bad_counterexample: 3 mutants, baseline does not verify: postcondition not satisfied: result == a + 2
+skipped    MutateBaseline.bad_unsupported: 3 mutants, baseline does not verify: unsupported: unknown function `_derivedStorage`
+skipped    MutateBaseline._scaled: 3 mutants, baseline does not verify: in MutateBaseline.bad_scales: postcondition not satisfied: result == a * 3
+killed     MutateBaseline._shifted AOR line 43: `+` -> `-` (by MutateBaseline.ok_shifts)
+survived   MutateBaseline._shifted CRP line 43: `3` -> `2`
+survived   MutateBaseline._shifted CRP line 43: `3` -> `4`
+survived   MutateBaseline._bounded SDL line 60: `assert(a <= 100);` -> ``
+killed     MutateBaseline._bounded ROR line 60: `<=` -> `<` (by MutateBaseline.ok_inlines)
+survived   MutateBaseline._bounded CRP line 60: `100` -> `101`
+killed     MutateBaseline._bounded CRP line 60: `100` -> `99` (by MutateBaseline.ok_inlines)
+skipped    MutateBaseline.bad_overloaded: 3 mutants, baseline does not verify: postcondition not satisfied: result == a + b + 1 (in one of its 2 overloads, verified together)
+skipped    MutateBaseline.bad_overloaded: 1 mutant, baseline does not verify: postcondition not satisfied: result == a + b + 1 (in one of its 2 overloads, verified together)
+mutation results:: 6 killed, 4 survived, 0 equivalent, 0 undecided, 0 stillborn; score 6/10 = 60%; 13 mutants in 5 functions skipped: baseline does not verify

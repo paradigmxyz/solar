@@ -129,19 +129,14 @@ impl<'s, 'a> Loader<'s, 'a> {
 
     /// Reports names that two files define: resolving names globally would pick one of them.
     fn check_unique_names(&self, units: &[&'a SourceUnit<'a>]) -> Result<(), ()> {
-        let mut defined: FxHashMap<String, (usize, Span, Option<String>)> = FxHashMap::default();
+        // Tuple: `(unit_index, span, constant_text, is_error_event_only_library)`.
+        let mut defined: FxHashMap<String, (usize, Span, Option<String>, bool)> =
+            FxHashMap::default();
         let mut ok = true;
         for (index, unit) in units.iter().enumerate() {
-            // File-level names, and the types contracts declare, which are looked up by bare name
-            // too.
-            let nested = unit.items.iter().flat_map(|item| match &item.kind {
-                ItemKind::Contract(contract) => &contract.body[..],
-                _ => &[],
-            });
-            let types = nested.filter(|item| {
-                matches!(item.kind, ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Udvt(_))
-            });
-            for item in unit.items.iter().chain(types) {
+            // File-level names must be unique across files; types nested inside a contract,
+            // library, or interface are scoped to their enclosing container.
+            for item in unit.items.iter() {
                 let Some(name) = item.name() else { continue };
                 let defines = matches!(
                     item.kind,
@@ -158,11 +153,24 @@ impl<'s, 'a> Loader<'s, 'a> {
                     continue;
                 }
                 let constant = self.constant_text(item);
+                let errors_only_lib = matches!(
+                    &item.kind,
+                    ItemKind::Contract(c)
+                        if c.kind == ast::ContractKind::Library
+                            && c.body.iter().all(|sub| {
+                                matches!(sub.kind, ItemKind::Error(_) | ItemKind::Event(_))
+                            })
+                );
                 match defined.entry(name.as_str().to_string()) {
                     // The same constant, of the same type and value, in two files (Seaport's
                     // constant files repeat words like `OneWord = 0x20`): either one reads alike.
                     std::collections::hash_map::Entry::Occupied(first)
                         if constant.is_some() && first.get().2 == constant => {}
+                    // Two libraries that declare only custom errors and events (e.g. OpenZeppelin's
+                    // `utils/Errors.sol` and a project's own `Errors.sol`) have no functions,
+                    // state, or types to conflict on.
+                    std::collections::hash_map::Entry::Occupied(first)
+                        if errors_only_lib && first.get().3 => {}
                     std::collections::hash_map::Entry::Occupied(first)
                         if first.get().0 != index =>
                     {
@@ -177,7 +185,7 @@ impl<'s, 'a> Loader<'s, 'a> {
                     }
                     std::collections::hash_map::Entry::Occupied(_) => {}
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert((index, name.span, constant));
+                        entry.insert((index, name.span, constant, errors_only_lib));
                     }
                 }
             }

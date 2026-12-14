@@ -36,7 +36,7 @@ contract Checked {
     }
     /// A check on a liveness path is a revert point: succeeds_if blames it.
     // expect: x = 7
-    /// @custom:succeeds-if true
+    /// @custom:succeeds-if msg.value == 0
     function bad_check_reverts(uint256 x) external pure returns (uint256) {
         /// @custom:check x != 7
         uint256 y = x;

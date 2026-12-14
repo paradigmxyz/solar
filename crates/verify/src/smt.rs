@@ -468,6 +468,11 @@ impl Smt {
         self.error = None;
     }
 
+    /// Take any solver error seen since the last clear.
+    pub(crate) fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+
     pub(crate) fn check(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
         match self.check_begin(guard, goal, cex) {
             Ok(r) => r,

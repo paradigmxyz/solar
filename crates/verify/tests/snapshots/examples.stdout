@@ -32,8 +32,8 @@ verification results:: 4 verified, 0 errors
 
 $ solar-verify examples/Vault.sol
 ✔ Vault.constructor (2 obligations)
-✔ Vault.deposit (6 obligations)
-✔ Vault.withdraw (7 obligations)
+✔ Vault.deposit (10 obligations)
+✔ Vault.withdraw (11 obligations)
 verification results:: 3 verified, 0 errors
 
 $ solar-verify examples/struct_slot.sol
