@@ -116,7 +116,9 @@ class MorphoMessageBoundaryTests(unittest.TestCase):
         before = caller_entry.replay(state, pc, self.replay, 30)
         after = caller_entry.replay(state, pc + 1, self.replay, 30)
         before_gas = before["gas"]
-        self.assertGreater(int(before["stack"][0]), before_gas)
+        requested = int(before["stack"][0])
+        self.assertEqual(requested, before["samples"][-1] - 2)
+        self.assertGreaterEqual(requested, before_gas)
         self.assertEqual(before["memory"], after["memory"])
         available = before_gas - 100  # The caller's address is already warm.
         forwarded = available - available // 64

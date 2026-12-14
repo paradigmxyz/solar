@@ -22,7 +22,7 @@ from . import (
     regions,
 )
 from .check import PRELUDE, ROOT, build_model, run
-from .common import Unsupported
+from .common import Inconclusive, Unsupported
 
 FUNCTION = "safeTransferFrom"
 SELECTOR = 0x23B872DD << 224
@@ -368,7 +368,8 @@ def capture(solar, directory, timeout):
         ROOT,
         timeout,
     )
-    require(assembled.returncode == 0, "scheduled assembly failed\n" + assembled.stderr)
+    if assembled.returncode:
+        raise RuntimeError("scheduled assembly failed\n" + assembled.stderr)
     (directory / "scheduled.disasm").write_text(assembled.stdout)
     final = bytes.fromhex(
         value["contracts"][MORPHO_CASE["source"]][MORPHO_CASE["contract"]]["evm"][
@@ -382,7 +383,8 @@ def capture(solar, directory, timeout):
 def prove(scheduled, trace, directory, timeout):
     module = "SolarTV.EVMIR.Transforms.CallBudget"
     model = build_model(timeout, module)
-    require(model.returncode == 0, model.stdout + model.stderr)
+    if model.returncode:
+        raise RuntimeError("CALL model build failed\n" + model.stdout + model.stderr)
     proof = directory / "CallBudget.lean"
     proof.write_text(
         PRELUDE.replace("import SolarTV\n", f"import {module}\n", 1)
@@ -429,10 +431,10 @@ theorem warmReplayBudget :
 """
     )
     result = run(["lake", "env", "lean", proof.resolve()], ROOT, timeout)
-    require(
-        result.returncode == 0,
-        "exact scheduled CALL proof failed\n" + result.stdout + result.stderr,
-    )
+    if result.returncode:
+        raise Inconclusive(
+            "exact scheduled CALL proof failed\n" + result.stdout + result.stderr
+        )
     for theorem in (
         "morphoBudget",
         "morphoFrame",
@@ -581,13 +583,16 @@ bb0:
         ROOT,
         timeout * 4,
     )
-    require(
-        result.returncode == 1,
-        "missing independent CALL replay counterexample\n"
-        + result.stdout
-        + result.stderr,
-    )
     record = json.loads(report.read_text())
+    status = evaluate.checked_status(result, record)
+    if status == "timeout":
+        raise subprocess.TimeoutExpired(result.args, timeout, stderr=result.stderr)
+    if status == "error":
+        raise RuntimeError("CALL replay check failed\n" + result.stderr)
+    if status != "counterexample":
+        raise Inconclusive(
+            "missing independent CALL replay counterexample\n" + result.stderr
+        )
     observed = record["witness"]
     require(
         record["evidence"] == "kernel-and-rust-replay"
@@ -808,6 +813,12 @@ def main(arguments):
     directory = args.output.resolve()
     try:
         directory.mkdir()
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    try:
+        if shutil.which(replay) is None:
+            raise FileNotFoundError(f"Rust replay executable unavailable: {replay}")
         semantics = audit.semantics()
         scheduled, finalized, disassembly, bytecode, final, mir_pair = capture(
             solar, directory, args.timeout
@@ -949,9 +960,27 @@ def main(arguments):
         ValueError,
         KeyError,
         IndexError,
+        RuntimeError,
         subprocess.SubprocessError,
     ) as error:
-        print(f"inconclusive: {error}", file=sys.stderr)
+        status = (
+            "timeout"
+            if isinstance(error, subprocess.TimeoutExpired)
+            else "inconclusive"
+            if isinstance(error, Inconclusive)
+            else "unsupported"
+            if isinstance(error, Unsupported)
+            else "error"
+        )
+        audit.write(
+            directory / "result.json",
+            {
+                "version": 1,
+                "status": status,
+                "diagnostic": str(error),
+            },
+        )
+        print(f"{status}: {error}", file=sys.stderr)
         return 2
     print(f"verified Morpho {FUNCTION} through CALL and five caller exits")
     if check_caller_entry:

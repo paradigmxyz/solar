@@ -384,7 +384,8 @@ def call_site(before, after, *, error=None):
         len(sites) == 1, "expected one paired semantic CALL and returndata operation"
     )
     index, (call, collect) = sites[0]
-    implicit = error is not None
+    implicit = not call["operation"]["gas"]
+    require(error is None or implicit, "final CALL requires implicit semantic gas")
     args = call["operation"]["args"]
     require(len(args) == (2 if implicit else 3), "unexpected semantic CALL arity")
     address, obj = args[:2]
@@ -630,7 +631,10 @@ def prove(code, timeout, module="SolarTV", proof_path=None):
     from .check import PRELUDE, ROOT, build_model, run
 
     built = build_model(timeout, module)
-    require(built.returncode == 0, built.stdout + built.stderr)
+    if built.returncode:
+        raise OSError(
+            "builtin expansion model build failed\n" + built.stdout + built.stderr
+        )
     with tempfile.TemporaryDirectory(prefix="solar-tv-builtins-") as folder:
         proof = proof_path or Path(folder) / "Pair.lean"
         proof.write_text(
@@ -755,7 +759,7 @@ def check(
             if inst["operation"] == opcode("gas")
         ]
         require(
-            len(samples) == (0 if final_call else 1),
+            len(samples) == (0 if gas is None else 1),
             "unexpected extra GAS observer in CALL context",
         )
         kind = "contextual-call-returndata-lowering"
@@ -765,6 +769,16 @@ def check(
             "unpriced caller instructions"
         )
         code = CALL_PROOF
+        if gas is None and not final_call:
+            require(version == "cancun", "implicit CALL proof requires Cancun")
+            module = "SolarTV.MIR.Transforms.FinalCallBudget"
+            boundary = (
+                "identical shared SSA prefix and continuation; the lowered GAS "
+                "sample equals the supplied pre-CALL budget after paying for GAS; "
+                "implicit and sampled requests forward the same EIP-150 cap; "
+                "unpriced caller instructions"
+            )
+            code = IMPLICIT_CALL_PROOF
         if final_call:
             kind = "final-bytecode-caller-continuations"
             boundary = (
@@ -934,6 +948,66 @@ theorem contextual {Observation : Type} (cfg : Config) (fuel : Nat) (frame : Fra
       (lowered cfg)) :=
   congrArg resume (memoryObjectCall cfg fuel frame {address} {input} {gas} target requested object
     ha hi hg bounded)
+#print axioms contextual
+"""
+
+
+IMPLICIT_CALL_PROOF = """
+open SolarTV.MIR.State EvmRules
+open SolarTV.MIR.LowerReturndata SolarTV.MIR.FinalCallBudget
+
+theorem contextual (cfg : Config) (fuel : Nat) (frame : Frame)
+    (target : Word) (object : Scalar) (budget : Nat) (fork : cfg.fork = .cancun)
+    (gasBefore : cfg.layout.gasBefore = some (budget + 2)) (fits : budget < 2^256)
+    (ha : read frame {address} = .ok target)
+    (hi : readValue frame {input} = .ok (.scalar object))
+    (bounded : ∀ opcode args preCall request success postCall work,
+      SolarTV.MIR.LowerAddressCall.loweredMemoryObjectArgs (withBudget cfg frame budget)
+        frame target (BitVec.ofNat 256 budget) object.word = .ok (opcode,args,preCall,request) →
+      external fuel (withBudget cfg frame budget) preCall opcode args request =
+        .ok (some (.returned (success,postCall),work)) →
+      postCall.returnData.length + 63 < 2^256) :
+    let priced := withBudget cfg frame budget
+    let sample := BitVec.ofNat 256 budget
+    layoutOperation priced frame .gasSample [] = .ok (.returned (some sample,frame)) ∧
+    invokeAndCollect priced fuel
+      (messageArguments priced frame (.address 0xf1 false false true false false) [{address},{input}])
+      returnDataBytes =
+    invokeAndCollect priced fuel
+      (SolarTV.MIR.LowerAddressCall.loweredMemoryObjectArgs priced frame target sample object.word)
+      (lowered priced) := by
+  dsimp only
+  constructor
+  · have paid : ¬budget + 2 < 2 := by omega
+    simp [layoutOperation, withBudget, gasBefore, required, Bind.bind, Except.bind, paid]
+  · let priced := withBudget cfg frame budget
+    let sample := BitVec.ofNat 256 budget
+    have covers : budget ≤ sample.toNat := by
+      simp [sample, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits]
+    let raw := SolarTV.MIR.LowerAddressCall.loweredMemoryObjectArgs priced frame target sample object.word
+    unfold invokeAndCollect
+    rw [implicitRequest cfg frame fuel {address} {input} target object sample budget fork ha hi covers]
+    change collectMessage returnDataBytes (invoke priced fuel raw) =
+      collectMessage (lowered priced) (invoke priced fuel raw)
+    unfold invoke collectMessage
+    cases prepared : raw with
+    | error _ => rfl
+    | ok request =>
+      obtain ⟨opcode,args,preCall,gasWord⟩ := request
+      simp only [Except.bind, Bind.bind, Pure.pure, Except.pure]
+      cases invoked : external fuel priced preCall opcode args gasWord with
+      | error _ => rfl
+      | ok result =>
+        cases result with
+        | none => rfl
+        | some completed =>
+          obtain ⟨outcome,work⟩ := completed
+          cases outcome with
+          | invalid | reverted _ => rfl
+          | returned payload =>
+            obtain ⟨success,postCall⟩ := payload
+            dsimp only
+            rw [materialize priced postCall (bounded _ _ _ _ _ _ _ prepared invoked)]
 #print axioms contextual
 """
 
