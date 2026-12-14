@@ -46,6 +46,10 @@ use alloy_primitives as _;
 use tracing as _;
 
 pub fn main() -> ExitCode {
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        unsafe { std::env::set_var("RUST_MIN_STACK", "8388608") };
+    }
+
     signal_handler::install();
     solar_interface::panic_hook::install();
     let _guard = utils::init_logger(utils::LogDestination::Stderr);
