@@ -395,3 +395,28 @@ fn disable_sockets() -> io::Result<()> {
 fn disable_sockets() -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
 }
+
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_filter_refuses_unix_sockets() {
+        // SAFETY: the child performs only async-signal-safe syscalls before exiting.
+        match unsafe { fork() }.unwrap() {
+            ForkResult::Child => unsafe {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                    || disable_sockets().is_err()
+                {
+                    libc::_exit(1);
+                }
+                let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                let blocked = fd == -1 && Errno::last_raw() == libc::EPERM;
+                libc::_exit(if blocked { 0 } else { 2 });
+            },
+            ForkResult::Parent { child } => {
+                assert_eq!(waitpid(child, None).unwrap(), WaitStatus::Exited(child, 0));
+            }
+        }
+    }
+}

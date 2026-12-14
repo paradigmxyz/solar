@@ -49,3 +49,5 @@ extend-glob = ["*.lean"]
 
 [type.lean.extend-identifiers]
 thmDecl = "thmDecl"
+# Hypothesis introduced by the pinned Solidity model's hashLinks tactic.
+hge = "hge"

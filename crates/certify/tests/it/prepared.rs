@@ -193,6 +193,12 @@ PY
     let refused = check(&changed, false);
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
+    #[cfg(target_os = "linux")]
+    if let Err(unavailable) = solar_certify::sandbox::check_userns() {
+        assert!(stderr.contains(&unavailable.to_string()), "{stderr}");
+        assert!(!run.join("diff.json").exists());
+        return;
+    }
     assert!(stderr.contains("does not attest agreement for the request's inputs"), "{stderr}");
     assert!(!run.join("diff.json").exists());
     let refused = check(&report, true);
