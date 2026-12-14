@@ -41,6 +41,8 @@ pub enum Mount {
     },
     /// A fresh tmpfs over `path`, skipped when `path` is not a directory.
     Tmpfs(PathBuf),
+    /// A bind mount that keeps submounts visible and makes the whole tree read-only.
+    ReadOnlyTree(PathBuf),
 }
 
 /// What a sandbox isolates.
@@ -89,7 +91,7 @@ impl SandboxConfig {
 
     /// Keep the checkouts and source snapshot read-only. Bind temporary directories
     /// in place so that a checkout or scratch directory under one stays visible.
-    /// Use with [`spawn_offline`] to prevent access to sockets on those mounts.
+    /// Use with `spawn_offline` to prevent access to sockets on those mounts.
     #[cfg(not(target_os = "macos"))]
     pub fn differential(lean: &Path, solar: &Path, scratch: &Path, work: &Path) -> Result<Self> {
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or_else(|| {
@@ -108,10 +110,7 @@ impl SandboxConfig {
             a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b))
         });
         protected.dedup();
-        let mut mounts: Vec<_> = protected
-            .into_iter()
-            .map(|path| Mount::Bind { path, writable: false, hardened: false })
-            .collect();
+        let mut mounts: Vec<_> = protected.into_iter().map(Mount::ReadOnlyTree).collect();
         let work = work
             .canonicalize()
             .map_err(|e| Error::io("locating writable differential work directory", e))?;

@@ -22,6 +22,7 @@ use std::{
 enum Prepared {
     Bind { path: CString, remount: MsFlags },
     Tmpfs { path: CString },
+    ReadOnlyTree { path: CString },
 }
 
 /// Everything the hook needs, made before the fork.
@@ -46,6 +47,8 @@ fn c_path(path: &Path) -> Result<CString> {
 /// The flags of the mount `path` is on that a remount in a user namespace must keep: the kernel
 /// refuses to clear them there.
 fn locked_flags(path: &CStr) -> Result<MsFlags> {
+    // Linux statvfs reports this flag on musl too, where libc does not export its name.
+    const ST_RELATIME: libc::c_ulong = 4096;
     // SAFETY: statvfs writes only the struct it is given, which is zeroed and large enough.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
@@ -62,13 +65,13 @@ fn locked_flags(path: &CStr) -> Result<MsFlags> {
         (libc::ST_NOEXEC, MsFlags::MS_NOEXEC),
         (libc::ST_NOATIME, MsFlags::MS_NOATIME),
         (libc::ST_NODIRATIME, MsFlags::MS_NODIRATIME),
-        (libc::ST_RELATIME, MsFlags::MS_RELATIME),
+        (ST_RELATIME, MsFlags::MS_RELATIME),
     ] {
         if f & st_flag != 0 {
             out |= ms;
         }
     }
-    if f & (libc::ST_NOATIME | libc::ST_RELATIME) == 0 {
+    if f & (libc::ST_NOATIME | ST_RELATIME) == 0 {
         out |= MsFlags::MS_STRICTATIME;
     }
     Ok(out)
@@ -94,6 +97,9 @@ impl Plan {
                     mounts.push(Prepared::Tmpfs { path: c_path(path)? })
                 }
                 Mount::Tmpfs(_) => {}
+                Mount::ReadOnlyTree(path) => {
+                    mounts.push(Prepared::ReadOnlyTree { path: c_path(path)? });
+                }
             }
         }
         let cwd = match (&cfg.cwd, cmd.get_current_dir()) {
@@ -251,6 +257,37 @@ fn enter(plan: &Plan) -> io::Result<()> {
             Prepared::Tmpfs { path } => {
                 let p = path.as_c_str();
                 mount(Some(c"tmpfs"), p, Some(c"tmpfs"), MsFlags::empty(), None::<&CStr>)?;
+            }
+            Prepared::ReadOnlyTree { path } => {
+                let p = path.as_c_str();
+                // A plain bind is rejected if the directory contains a locked submount.
+                mount(
+                    Some(p),
+                    p,
+                    None::<&CStr>,
+                    MsFlags::MS_BIND | MsFlags::MS_REC,
+                    None::<&CStr>,
+                )?;
+                let attr = libc::mount_attr {
+                    attr_set: libc::MOUNT_ATTR_RDONLY,
+                    attr_clr: 0,
+                    propagation: 0,
+                    userns_fd: 0,
+                };
+                // SAFETY: the kernel reads the initialized attributes and C string.
+                let status = unsafe {
+                    libc::syscall(
+                        libc::SYS_mount_setattr,
+                        libc::AT_FDCWD,
+                        p.as_ptr(),
+                        libc::AT_RECURSIVE,
+                        &raw const attr,
+                        std::mem::size_of_val(&attr),
+                    )
+                };
+                if status != 0 {
+                    return Err(last_error());
+                }
             }
         }
     }
