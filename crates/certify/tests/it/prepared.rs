@@ -132,6 +132,7 @@ while [ "$#" -gt 0 ]; do
     esac
     shift 2
 done
+: > /dev/null
 if (printf 'unexpected write\n' > "$BLOCKED_OUTPUT") 2>/dev/null ||
    (printf 'unexpected write\n' > "$snapshot") 2>/dev/null; then
     exit 1

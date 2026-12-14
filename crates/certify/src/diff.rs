@@ -229,6 +229,7 @@ fn macos_command(tool: &Path, scratch: &Path) -> Result<Command> {
         .args([
             "-p",
             r#"(version 1) (allow default) (deny network*) (deny file-write*)
+               (allow file-write-data (literal "/dev/null"))
                (allow file-write* (subpath (param "CERTIFY_SCRATCH")))"#,
         ])
         .arg(tool);
