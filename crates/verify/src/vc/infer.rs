@@ -139,7 +139,7 @@ pub(super) struct Snapshot<'p, 'a> {
     checks: usize,
     inferred: usize,
     loop_recs: usize,
-    ph: Vec<(&'p crate::prog::Func<'a>, usize, Env)>,
+    ph: Vec<(&'p crate::prog::Func<'a>, usize, super::FrameLocals<'p, 'a>)>,
 }
 
 impl<'p, 'a> Vc<'p, 'a> {

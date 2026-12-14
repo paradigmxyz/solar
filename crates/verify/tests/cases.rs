@@ -1452,6 +1452,26 @@ fn decode_and_asm() {
     check("tests/cases/decode_and_asm.sol")
 }
 
+#[test]
+fn value_sent_and_selectors() {
+    check("tests/cases/value_sent_and_selectors.sol")
+}
+
+#[test]
+fn memalias_recursion() {
+    check("tests/cases/memalias_recursion.sol")
+}
+
+#[test]
+fn modifier_storage_shadow() {
+    check("tests/cases/modifier_storage_shadow.sol")
+}
+
+#[test]
+fn hash_const_disjoint() {
+    check("tests/cases/hash_const_disjoint.sol")
+}
+
 /// `--spec-check` must not leak Z3 declarations across samples (producing `internal: z3` errors)
 /// and must never report an undetermined postcondition as held.
 #[test]

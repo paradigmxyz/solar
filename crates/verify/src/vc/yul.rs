@@ -820,16 +820,32 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     pub(super) fn keccak_solidity(&mut self, argv: &[&'a Expr<'a>]) -> R<Var> {
-        // the hash of a constant byte string (a literal, or a constant holding one) is a constant
+        // the hash of a constant byte string (a literal, or a constant holding one) is a constant;
+        // also record its `sv_keccak(len, val)` provenance so distinct-length hashes (such as a
+        // string-tag slot vs a 64-byte mapping slot or 32-byte array slot) are provably disjoint
+        // purely from `sv_keccak`'s injectivity.
         if let [a] = argv
             && let Some(bytes) = self.const_bytes(a, 0)
         {
             let h = alloy_primitives::keccak256(&bytes);
-            return Ok(Var {
-                ty: Ty::Uint(256),
-                t: BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()).to_string(),
-                len: None,
-            });
+            let h_int = BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice());
+            let h_str = h_int.to_string();
+            if h_int >= pow2(128) && self.declared_funs.insert(format!("sv_keccak_const/{h_str}")) {
+                if self.declared_funs.insert("sv_keccak/2".into()) {
+                    self.smt.send("(declare-fun sv_keccak (Int Int) Int)\n(declare-fun sv_keccak_len (Int) Int)\n(declare-fun sv_keccak_val (Int) Int)\n");
+                    self.ret_bound("sv_keccak", &Ty::Uint(256));
+                }
+                let len = BigInt::from(bytes.len());
+                let val = BigInt::from_bytes_be(num_bigint::Sign::Plus, &bytes);
+                self.smt.send(&format!(
+                    "(assert (= {h_str} (sv_keccak {} {})))\n(assert (and (= (sv_keccak_len {h_str}) {}) (= (sv_keccak_val {h_str}) {})))\n",
+                    num(&len),
+                    num(&val),
+                    num(&len),
+                    num(&val),
+                ));
+            }
+            return Ok(Var { ty: Ty::Uint(256), t: h_str, len: None });
         }
         let (kind, vals) = self.hash_args(argv)?;
         let ty = Ty::Uint(256);
@@ -1309,6 +1325,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             let ptr_name = ptr_seg.as_str().to_string();
             self.aliases.insert(ptr_name.clone(), *sv_expr);
             self.alias_env.remove(&ptr_name);
+            self.alias_owner.remove(&ptr_name);
             return Ok(());
         }
         let n = self.y_path(span, p)?;
@@ -2461,14 +2478,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 // an external call: outside code may reenter (see external_call); value leaves
                 // this contract on success; the output buffer becomes unknown
+                let sel = self.y_call_selector(cx, span, &a[3], &a[4])?;
                 self.y_clobber(cx, span, &a[5], &a[6])?;
                 let ok = self.decl("call_ok", &Ty::Bool);
                 let value =
                     if self.y_konst(&a[2]).is_some_and(|v| v.is_zero()) { "0" } else { &a[2] };
                 self.count_call("__calls", &a[1], Some(value));
+                self.record_selector_call(&a[1], sel);
                 if self.y_konst(&a[2]).is_none_or(|v| !v.is_zero()) {
                     let v = a[2].clone();
                     self.send_value(&v, Some(&ok));
+                    self.record_value_sent(&a[1], &v, Some(&ok));
                 }
                 self.external_call(vec![], false, span)?;
                 one(Self::y_flagt(&ok))
@@ -2484,11 +2504,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // the new contract's constructor is outside code, unless the code deployed is
                 // `type(C).creationCode` of a contract C of the program whose deployment runs
                 // only its own code; the result is an arbitrary address (0 on failure)
-                if self.y_konst(&a[0]).is_none_or(|v| !v.is_zero()) {
+                let create_val = if self.y_konst(&a[0]).is_none_or(|v| !v.is_zero()) {
                     let ok = self.decl("create_ok", &Ty::Bool);
                     let v = a[0].clone();
                     self.send_value(&v, Some(&ok));
-                }
+                    Some((v, ok))
+                } else {
+                    None
+                };
                 let known = self.y_creation_code(cx, c);
                 // initcode that copies out its data and returns it (SSTORE2) runs no other code
                 let quiet_data = known.is_none()
@@ -2503,6 +2526,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
                 let r = self.decl("created", &Ty::Addr);
+                if let Some((v, ok)) = create_val {
+                    self.record_value_sent(&r, &v, Some(&ok));
+                }
                 match known {
                     Some(cn) => self.created(&r, &cn),
                     None => {
@@ -2525,8 +2551,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return unsupported(span, "assembly `delegatecall` inside a spec evaluation");
                 }
                 // runs arbitrary external code in this contract's storage context
+                let sel = self.y_call_selector(cx, span, &a[2], &a[3])?;
                 self.y_clobber(cx, span, &a[4], &a[5])?;
                 self.count_call("__delegatecalls", &a[1], None);
+                self.record_selector_call(&a[1], sel);
                 self.delegate_call(vec![], span)?;
                 let ok = self.decl("delegatecall", &Ty::Bool);
                 one(Self::y_flagt(&ok))
@@ -2538,14 +2566,39 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 // the output buffer becomes unknown; the result is an arbitrary success flag;
                 // the callee cannot mutate state, but can still reenter view entry points
+                let sel = self.y_call_selector(cx, span, &a[2], &a[3])?;
                 self.y_clobber(cx, span, &a[4], &a[5])?;
                 self.count_call("__staticcalls", &a[1], None);
+                self.record_selector_call(&a[1], sel);
                 self.external_call(vec![], true, span)?;
                 let ok = self.decl("staticcall", &Ty::Bool);
                 one(Self::y_flagt(&ok))
             }
             _ => unsupported(span, format!("assembly builtin `{name}` is not supported")),
         }
+    }
+
+    fn y_call_selector(
+        &mut self,
+        cx: &mut Yc<'a>,
+        span: Span,
+        in_off: &str,
+        in_size: &str,
+    ) -> R<super::SelectorKind> {
+        if self.y_konst(in_size).is_some_and(|sz| sz < BigInt::from(4)) {
+            return Ok(super::SelectorKind::None);
+        }
+        if self.has_selector_calls()
+            && let Some(off_bi) = self.y_konst(in_off)
+            && let Some(sz_bi) = self.y_konst(in_size)
+            && sz_bi >= BigInt::from(4)
+            && let Ok(off) = u64::try_from(&off_bi)
+            && (0..4).all(|i| self.env.contains_key(&mkey(off + i)))
+        {
+            let sel = self.mem_read(cx, span, off, 4)?.render();
+            return Ok(super::SelectorKind::Exact(sel));
+        }
+        Ok(super::SelectorKind::Unknown)
     }
 
     // ------------------------------------------------------------------ specs
@@ -2778,6 +2831,7 @@ pub(super) fn asm_effects(
                 }
                 "staticcall" => {
                     out.insert("__staticcalls".into());
+                    out.insert("__selector_calls".into());
                 }
                 // under a held reentrancy lock a call or creation reaches only the entry points
                 // still open, whose writes the caller adds (modset_under_lock)

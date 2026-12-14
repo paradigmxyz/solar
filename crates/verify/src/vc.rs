@@ -71,7 +71,17 @@ fn merge_modsets(dst: &mut FieldModset, src: FieldModset) {
 
 fn is_builtin_state(name: &str) -> bool {
     matches!(name, "__balance" | "__created" | "__code_epoch" | "__time" | "__raw")
-        || crate::prog::CALL_COUNTERS.contains(&name)
+        || crate::prog::CALL_GHOSTS.contains(&name)
+}
+
+/// The 4-byte ABI selector carried by a call's calldata, for `__selector_calls`.
+pub(super) enum SelectorKind {
+    /// Calldata is shorter than 4 bytes (no 4-byte selector invoked).
+    None,
+    /// Known `bytes4` SMT term (unsigned integer in `[0, 2^32)`).
+    Exact(String),
+    /// Arbitrary calldata: may invoke an arbitrary 4-byte selector (bumping it by 1) or none.
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +96,23 @@ struct ModPath {
     segs: Vec<ModSeg>,
     leaf_ty: Ty,
     span: Span,
+}
+
+type MemWrittenKey = (usize, usize, String);
+
+struct MemWrittenFp<'p, 'a> {
+    known: FxHashMap<MemWrittenKey, bool>,
+    nodes: Vec<(MemWrittenKey, &'p Func<'a>, String)>,
+}
+
+#[derive(Clone)]
+pub(super) struct FrameLocals<'p, 'a> {
+    env: Env,
+    aliases: FxHashMap<String, &'a Expr<'a>>,
+    slocals: FxHashMap<String, Ty>,
+    alias_env: FxHashMap<String, Env>,
+    alias_owner: FxHashMap<String, &'p Contract<'a>>,
+    raw_enums: FxHashSet<String>,
 }
 
 /// Active `try` statement context while evaluating its external call or `new` expression.
@@ -177,7 +204,7 @@ pub(crate) struct Vc<'p, 'a> {
     old: Option<Env>,
     frames: Vec<Frame>,
     loops: Vec<LoopCtx>,
-    ph: Vec<(&'p Func<'a>, usize, Env)>,
+    ph: Vec<(&'p Func<'a>, usize, FrameLocals<'p, 'a>)>,
     unchecked: bool,
     spec: bool,
     bound: Vec<String>,
@@ -214,8 +241,10 @@ pub(crate) struct Vc<'p, 'a> {
     lock_modset: std::cell::Cell<bool>,
     /// Calls `loop_targets` found writing a memory reference argument: (callee, argument root).
     mem_call_writes: std::cell::RefCell<Vec<(String, String)>>,
-    /// The (function, parameter) pairs `mem_param_written` is deciding, to stop at cycles.
-    mem_written_stack: std::cell::RefCell<FxHashSet<String>>,
+    /// Cached least-fixpoint results of `mem_param_written`, keyed by `(self.c ptr, func ptr, param)`.
+    mem_written_cache: std::cell::RefCell<FxHashMap<MemWrittenKey, bool>>,
+    /// Active least-fixpoint state while `mem_param_written` iterates over a recursive component.
+    mem_written_fp: std::cell::RefCell<Option<MemWrittenFp<'p, 'a>>>,
     pub split_wins: usize,
     ranges: FxHashMap<String, crate::interval::Interval>,
     defs: FxHashMap<String, String>,
@@ -302,6 +331,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// that runs straight to a halt without calling out (`quiet_initcode`): creating a
     /// contract from them runs no outside code.
     quiet_initcode: FxHashSet<String>,
+    /// Leading 4-byte selector term of opaque `bytes` values produced by `abi.encodeWithSelector`,
+    /// `abi.encodeWithSignature`, or `abi.encodeCall`. Cleared on any in-place `bytes` mutation.
+    abi_selectors: FxHashMap<String, String>,
     /// Addresses this VC created with the code of a contract of the program (`new C`, or
     /// `create2` of `type(C).creationCode`), whose constructors run no outside code: each holds
     /// C's code or, where creation failed, none. Forgotten at any call that may run outside code.
@@ -430,7 +462,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             spec_cond: vec![],
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
-            mem_written_stack: Default::default(),
+            mem_written_cache: Default::default(),
+            mem_written_fp: Default::default(),
             ranges: Default::default(),
             defs: Default::default(),
             warnings: vec![],
@@ -471,6 +504,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             failed_goals: vec![],
             creation_code: FxHashMap::default(),
             quiet_initcode: FxHashSet::default(),
+            abi_selectors: FxHashMap::default(),
             known_code: vec![],
             dt_decls,
         }
@@ -509,6 +543,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.raw_enums.clear();
         self.creation_code.clear();
         self.quiet_initcode.clear();
+        self.abi_selectors.clear();
         self.known_code.clear();
     }
 
@@ -3510,7 +3545,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             for a in args {
                 vals.push(self.eval(a)?);
             }
-            let fn_locals = self.split_locals();
+            let fn_locals = self.split_frame_locals();
             for (p, v) in mdef.header.parameters.iter().zip(vals) {
                 self.env.insert(p.name.map(|n| n.as_str().to_string()).unwrap_or_default(), v);
             }
@@ -3522,8 +3557,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 r?;
             }
             let (_, _, fn_locals) = self.ph.pop().unwrap();
-            self.split_locals();
-            self.env.extend(fn_locals);
+            self.split_frame_locals();
+            self.restore_frame_locals(fn_locals);
             return Ok(());
         }
         if let Some(b) = &f.item.body {
@@ -3804,6 +3839,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let ty = self.ty_of_decl(&v.ty);
                 self.record_local_decl(&name);
                 self.env.remove(&name);
+                self.clear_storage_local(&name);
                 self.slocals.insert(name, ty);
             }
             StmtKind::DeclMulti(vars, _)
@@ -3823,6 +3859,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 };
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
                 self.record_local_decl(&name);
+                self.clear_storage_local(&name);
                 self.bind(&name, ty, val);
             }
             StmtKind::DeclMulti(vars, e) => {
@@ -3832,6 +3869,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let ty = self.ty_of_decl(&v.ty);
                         let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
                         self.record_local_decl(&name);
+                        self.clear_storage_local(&name);
                         self.bind(&name, ty, val);
                     }
                 }
@@ -3971,8 +4009,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             StmtKind::Placeholder => {
                 let (f, i, fn_locals) =
                     self.ph.pop().ok_or((s.span, "placeholder outside modifier".to_string()))?;
-                let mod_locals = self.split_locals();
-                self.env.extend(fn_locals);
+                let mod_locals = self.split_frame_locals();
+                self.restore_frame_locals(fn_locals);
                 self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
                 self.exec_fn_body(f, i)?;
                 let fr = self.frames.pop().unwrap();
@@ -3981,8 +4019,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let (g, e) = self.merge(st);
                 self.guard = g;
                 self.env = e;
-                let fn_locals = self.split_locals();
-                self.env.extend(mod_locals);
+                let fn_locals = self.split_frame_locals();
+                self.restore_frame_locals(mod_locals);
                 self.ph.push((f, i, fn_locals));
             }
             StmtKind::Assembly(a) => self.exec_asm(a, s.span)?,
@@ -4071,6 +4109,35 @@ impl<'p, 'a> Vc<'p, 'a> {
                 (k, v)
             })
             .collect()
+    }
+
+    /// Remove and return all frame-local bindings (locals in `env`, storage pointers/aliases, and
+    /// raw-enum flags) so modifiers and function bodies run in isolated lexical scopes.
+    fn split_frame_locals(&mut self) -> FrameLocals<'p, 'a> {
+        FrameLocals {
+            env: self.split_locals(),
+            aliases: std::mem::take(&mut self.aliases),
+            slocals: std::mem::take(&mut self.slocals),
+            alias_env: std::mem::take(&mut self.alias_env),
+            alias_owner: std::mem::take(&mut self.alias_owner),
+            raw_enums: std::mem::take(&mut self.raw_enums),
+        }
+    }
+
+    fn restore_frame_locals(&mut self, locals: FrameLocals<'p, 'a>) {
+        self.env.extend(locals.env);
+        self.aliases = locals.aliases;
+        self.slocals = locals.slocals;
+        self.alias_env = locals.alias_env;
+        self.alias_owner = locals.alias_owner;
+        self.raw_enums = locals.raw_enums;
+    }
+
+    fn clear_storage_local(&mut self, name: &str) {
+        self.aliases.remove(name);
+        self.slocals.remove(name);
+        self.alias_env.remove(name);
+        self.alias_owner.remove(name);
     }
 
     fn bind(&mut self, name: &str, ty: Ty, val: Val) {
@@ -4315,6 +4382,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     | "concat"
                             ) {
                                 merge_field(out, "__staticcalls".into(), None);
+                                merge_field(out, "__selector_calls".into(), None);
                             }
                         } else if !self.lock_modset.get() {
                             *all = true;
@@ -4689,10 +4757,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         // points don't either
         let mut out: FieldModset = out.into_iter().filter(|(n, _)| !names.contains(n)).collect();
         // outside code changes these whether or not the lock is held: it can force ETH on us
-        // (selfdestruct), and deploy or destroy code anywhere
+        // (selfdestruct), and deploy or destroy code anywhere; and f's own calls still update
+        // this frame's built-in call ghosts.
         if calls_out {
             merge_field(&mut out, "__balance".to_string(), None);
             merge_field(&mut out, "__code_epoch".to_string(), None);
+            for k in crate::prog::CALL_GHOSTS {
+                merge_field(&mut out, k.to_string(), None);
+            }
         }
         // invariants f's own writes can't touch hold afterwards when f calls out: f's proof
         // checks them before each of its calls, the open entry points keep them, and nothing after
@@ -4742,6 +4814,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             let mut out = FieldModset::new();
             if self.calls_out(owner, f.item, &mut FxHashSet::default()) {
                 merge_field(&mut out, "__staticcalls".to_string(), None);
+                merge_field(&mut out, "__selector_calls".to_string(), None);
             }
             // Its `@custom:ghost` updates, and those of the functions it calls, still write
             // ghosts, which a summary of the call must forget as well.
@@ -4925,6 +4998,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     // contents (not tracked) become unknown
                     self.creation_code.clear();
                     self.quiet_initcode.clear();
+                    self.abi_selectors.clear();
                     let t = self.decl("bytes", &Ty::Opaque);
                     return self.assign(base, Self::val(Ty::Opaque, t));
                 }
@@ -5509,10 +5583,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if self.spec {
                     let av = self.under_spec_cond(cv.t.clone(), |s| s.eval(a))?;
                     let bv = self.under_spec_cond(format!("(not {})", cv.t), |s| s.eval(b))?;
+                    let len = match (&av.len, &bv.len) {
+                        (Some(al), Some(bl)) => Some(format!("(ite {} {al} {bl})", cv.t)),
+                        _ => None,
+                    };
                     return Ok(Var {
                         ty: av.ty.clone(),
                         t: format!("(ite {} {} {})", cv.t, av.t, bv.t),
-                        len: None,
+                        len,
                     });
                 }
                 // forked states, merged as an if statement's are (see the tuple form above)
@@ -5530,7 +5608,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.guard = g;
                 self.env = en;
                 let ty = Self::common_ty(&av.ty, &bv.ty);
-                Ok(Var { ty, t: format!("(ite {} {} {})", cv.t, av.t, bv.t), len: None })
+                let len = match (&av.len, &bv.len) {
+                    (Some(al), Some(bl)) => Some(format!("(ite {} {al} {bl})", cv.t)),
+                    _ => None,
+                };
+                Ok(Var { ty, t: format!("(ite {} {} {})", cv.t, av.t, bv.t), len })
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
                 let b = self.eval(base)?;
@@ -6040,6 +6122,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             Ty::Struct(sn) => {
+                if let Some((owner, st)) = self.prog.struct_items.get(sn.as_str()) {
+                    let scope = owner.as_deref().and_then(|o| self.prog.contract(o));
+                    let mut parts = Vec::with_capacity(st.fields.len());
+                    for field in st.fields.iter() {
+                        parts.push(self.abi_ty(scope, &field.ty)?);
+                    }
+                    return Some(format!("({})", parts.join(",")));
+                }
                 let fields = self.prog.struct_fields(sn)?;
                 let mut parts = Vec::with_capacity(fields.len());
                 for (_, fty) in fields {
@@ -6113,6 +6203,51 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.func_abi_selector(owner, f)
     }
 
+    fn resolve_fn_ref<'b>(
+        &'b self,
+        e: &'a Expr<'a>,
+    ) -> Option<(Option<&'p Contract<'a>>, &'b str, &'a str)> {
+        match &e.peel_parens().kind {
+            ExprKind::Member(b2, f) => match &b2.peel_parens().kind {
+                ExprKind::Ident(c) => {
+                    let owner = if c.as_str() == "this" {
+                        Some(self.c)
+                    } else {
+                        self.contract_named(c.as_str()).or_else(|| {
+                            self.env.get(c.as_str()).and_then(|v| match &v.ty {
+                                Ty::Contract(cn) => self.contract_named(cn),
+                                _ => None,
+                            })
+                        })
+                    };
+                    Some((owner, c.as_str(), f.as_str()))
+                }
+                _ => None,
+            },
+            ExprKind::Ident(f) => Some((Some(self.c), self.c.name.as_str(), f.as_str())),
+            _ => None,
+        }
+    }
+
+    fn expr_fn_selector(&self, e: &'a Expr<'a>) -> Option<u32> {
+        let (owner, _, fname) = self.resolve_fn_ref(e)?;
+        owner.and_then(|o| self.fn_selector(o, fname))
+    }
+
+    fn lookup_abi_selector(&self, term: &str) -> Option<String> {
+        let mut cur = term;
+        for _ in 0..8 {
+            if let Some(sel) = self.abi_selectors.get(cur) {
+                return Some(sel.clone());
+            }
+            match self.defs.get(cur) {
+                Some(d) => cur = d.as_str(),
+                None => break,
+            }
+        }
+        None
+    }
+
     fn interface_id(&self, owner: &'p Contract<'a>) -> Option<u32> {
         if !owner.kind.is_interface() {
             return None;
@@ -6132,27 +6267,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         if m == "selector" {
             // Compute the 4-byte keccak256 ABI selector when the target function signature is
             // known unambiguously; otherwise fall back to an opaque constant per named member.
-            let resolved = match &base.kind {
-                ExprKind::Member(b2, f) => match &b2.kind {
-                    ExprKind::Ident(c) => {
-                        let owner = if c.as_str() == "this" {
-                            Some(self.c)
-                        } else {
-                            self.contract_named(c.as_str()).or_else(|| {
-                                self.env.get(c.as_str()).and_then(|v| match &v.ty {
-                                    Ty::Contract(cn) => self.contract_named(cn),
-                                    _ => None,
-                                })
-                            })
-                        };
-                        Some((owner, c.as_str(), f.as_str()))
-                    }
-                    _ => None,
-                },
-                ExprKind::Ident(f) => Some((Some(self.c), self.c.name.as_str(), f.as_str())),
-                _ => None,
-            };
-            if let Some((owner, cname, fname)) = resolved {
+            if let Some((owner, cname, fname)) = self.resolve_fn_ref(base) {
                 if let Some(sel) = owner.and_then(|o| self.fn_selector(o, fname)) {
                     return Ok(Self::val(Ty::Bytes(32), sel.to_string()));
                 }
@@ -6543,6 +6658,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 self.assume(&format!("(not {short})"));
                             }
                         }
+                        let value_sent = value.clone();
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -6559,12 +6675,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // past a failed creation only within a `try`, whose catch runs
                             self.assume(&format!("(not (= {} 0))", r.t));
                             self.created(&r.t, &cn);
+                            if let Some(v) = value_sent {
+                                self.record_value_sent(&r.t, &v, None);
+                            }
                             return Ok(vec![r]);
                         }
                         let r = self.external_call(vec![ty], false, e.span)?;
                         self.assume(&format!("(not (= {} 0))", r[0].t));
                         if self.contract_named(&cn).is_some() {
                             self.created(&r[0].t, &cn);
+                        }
+                        if let Some(v) = value_sent {
+                            self.record_value_sent(&r[0].t, &v, None);
                         }
                         Ok(r)
                     }
@@ -6600,6 +6722,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if bn == "abi" {
                         // the encoded bytes of abi.decode, as a term
                         let mut decode_src: Option<String> = None;
+                        // leading 4-byte selector of abi.encodeWithSelector/Signature/encodeCall
+                        let mut encode_sel: Option<String> = None;
                         for (ai, a) in
                             argv.iter().enumerate().take(if m == "decode" { 1 } else { argv.len() })
                         {
@@ -6616,12 +6740,26 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     }
                                     _ => false,
                                 };
-                            if !fref {
+                            if m == "encodeCall" && ai == 0 {
+                                if let Some(s) = self.expr_fn_selector(a) {
+                                    encode_sel = Some(s.to_string());
+                                }
+                            } else if !fref {
                                 if m == "decode" && ai == 0 {
                                     let v = self.eval(a)?;
                                     if v.ty.sort() == "Int" {
                                         decode_src = Some(v.t);
                                     }
+                                } else if m == "encodeWithSelector" && ai == 0 {
+                                    let v = self.eval(a)?;
+                                    encode_sel = Some(self.cast(Ty::Bytes(32), v).t);
+                                } else if m == "encodeWithSignature" && ai == 0 {
+                                    if let Some(sig) = self.const_bytes(a, 0) {
+                                        let h = alloy_primitives::keccak256(&sig);
+                                        let s = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+                                        encode_sel = Some(s.to_string());
+                                    }
+                                    self.eval_multi(a)?;
                                 } else {
                                     self.eval_multi(a)?;
                                 }
@@ -6684,6 +6822,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                             return Ok(out);
                         }
                         let t = self.decl("abi", &Ty::Opaque);
+                        if let Some(sel) = encode_sel {
+                            self.abi_selectors.insert(t.clone(), sel);
+                        }
                         if m == "encodePacked"
                             && argv
                                 .first()
@@ -6832,13 +6973,38 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     (_, "call" | "delegatecall" | "staticcall") => {
                         let value = self.call_value.take();
-                        for a in &argv {
+                        let mut sel = SelectorKind::Unknown;
+                        for (ai, a) in argv.iter().enumerate() {
                             // `new bytes(n)` only allocates memory: nothing to evaluate
-                            if matches!(&a.kind, ExprKind::Call(c, _) if matches!(c.kind, ExprKind::New(_)))
+                            if let ExprKind::Call(c, nargs) = &a.kind
+                                && matches!(c.kind, ExprKind::New(_))
                             {
+                                if ai == 0
+                                    && let Some(n) = nargs.exprs().next()
+                                    && let ExprKind::Lit(l, _) = &n.peel_parens().kind
+                                    && let LitKind::Number(k) = &l.kind
+                                    && *k < alloy_primitives::U256::from(4u8)
+                                {
+                                    sel = SelectorKind::None;
+                                }
                                 continue;
                             }
-                            self.eval(a)?;
+                            let cbytes = if ai == 0 { self.const_bytes(a, 0) } else { None };
+                            let v = self.eval(a)?;
+                            if ai == 0 {
+                                if let Some(bytes) = cbytes {
+                                    sel = if bytes.len() < 4 {
+                                        SelectorKind::None
+                                    } else {
+                                        let s = u32::from_be_bytes([
+                                            bytes[0], bytes[1], bytes[2], bytes[3],
+                                        ]);
+                                        SelectorKind::Exact(s.to_string())
+                                    };
+                                } else if let Some(s) = self.lookup_abi_selector(&v.t) {
+                                    sel = SelectorKind::Exact(s);
+                                }
+                            }
                         }
                         if self.spec {
                             return Ok(vec![
@@ -6855,8 +7021,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                             _ => "__calls",
                         };
                         self.count_call(counter, &bv.t, value.as_deref());
+                        self.record_selector_call(&bv.t, sel);
                         if let Some(v) = value {
                             self.send_value(&v, Some(&ok));
+                            self.record_value_sent(&bv.t, &v, Some(&ok));
                         }
                         let mut r = if m == "delegatecall" {
                             self.delegate_call(vec![Ty::Bool, Ty::Opaque], e.span)?
@@ -6911,6 +7079,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                             self.iface_requires(f, &avals, e.span)?;
                         }
                         let counter = if st { "__staticcalls" } else { "__calls" };
+                        let call_sel = match (target, self.prog.contract(cn)) {
+                            (Some(f), Some(owner)) => match self.func_abi_selector(owner, f) {
+                                Some(s) => SelectorKind::Exact(s.to_string()),
+                                None => SelectorKind::Unknown,
+                            },
+                            _ => SelectorKind::Unknown,
+                        };
                         let in_try = self.try_ctx.as_ref().is_some_and(|c| c.span == e.span);
                         if in_try {
                             // High-level calls to a codeless target revert outside the `try` (solc
@@ -6951,6 +7126,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // The CALL/STATICCALL itself executes before failing into catch, so
                             // both success and catch paths see the incremented call counters.
                             self.count_call(counter, &bv.t, value_t.as_deref());
+                            self.record_selector_call(&bv.t, call_sel);
                             let sel = {
                                 let ctx = self.try_ctx.as_mut().unwrap();
                                 ctx.catch_state = Some((self.guard.clone(), self.env.clone()));
@@ -6984,9 +7160,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 None => self.reverts_if("true"),
                             }
                             self.count_call(counter, &bv.t, value_t.as_deref());
+                            self.record_selector_call(&bv.t, call_sel);
                         }
                         if let Some(v) = value {
                             self.send_value(&v, None);
+                            self.record_value_sent(&bv.t, &v, None);
                         }
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
@@ -7546,14 +7724,55 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
-        // a cycle of calls passing the reference on: assume it written
-        let key = format!("{}.{}.{n}", f.contract, f.name);
-        if !self.mem_written_stack.borrow_mut().insert(key.clone()) {
-            return true;
+        let key: MemWrittenKey =
+            (self.c as *const Contract<'a> as usize, f as *const Func<'a> as usize, n.to_string());
+        if let Some(&cached) = self.mem_written_cache.borrow().get(&key) {
+            return cached;
         }
-        let r = self.mem_param_written_inner(f, n);
-        self.mem_written_stack.borrow_mut().remove(&key);
-        r
+        if let Some(fp) = self.mem_written_fp.borrow_mut().as_mut() {
+            if let Some(&val) = fp.known.get(&key) {
+                return val;
+            }
+            fp.known.insert(key.clone(), false);
+            fp.nodes.push((key, f, n.to_string()));
+            return false;
+        }
+        // Compute the least fixpoint over the reachable `(func, param)` dependency component:
+        // a recursive cycle that only reads and forwards its memory parameter stays `false`,
+        // while any direct write, aliasing escape, or write through a callee propagates to `true`.
+        let saved_writes = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
+        let mut init_known = FxHashMap::default();
+        init_known.insert(key.clone(), false);
+        *self.mem_written_fp.borrow_mut() =
+            Some(MemWrittenFp { known: init_known, nodes: vec![(key.clone(), f, n.to_string())] });
+        loop {
+            let mut changed = false;
+            let mut idx = 0;
+            loop {
+                let next = {
+                    let fp_ref = self.mem_written_fp.borrow();
+                    let fp = fp_ref.as_ref().unwrap();
+                    if idx >= fp.nodes.len() { None } else { Some(fp.nodes[idx].clone()) }
+                };
+                let Some((nk, nf, nn)) = next else { break };
+                idx += 1;
+                if self.mem_written_fp.borrow().as_ref().unwrap().known[&nk] {
+                    continue;
+                }
+                if self.mem_param_written_inner(nf, &nn) {
+                    self.mem_written_fp.borrow_mut().as_mut().unwrap().known.insert(nk, true);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let finished = self.mem_written_fp.borrow_mut().take().unwrap();
+        *self.mem_call_writes.borrow_mut() = saved_writes;
+        let res = finished.known[&key];
+        self.mem_written_cache.borrow_mut().extend(finished.known);
+        res
     }
 
     /// Whether a call through `callee` with `nargs` arguments may return a memory reference
@@ -8413,7 +8632,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// addr.transfer(v) / addr.send(v): moves v wei out of this contract (2300 gas: no reentry).
-    /// Counts a call this frame makes in the built-in counters (`prog::CALL_COUNTERS`) the
+    /// Counts a call this frame makes in the built-in counters (`prog::CALL_GHOSTS`) the
     /// contract declares: `kind` is the opcode's counter, `value` the value a CALL or CALLCODE
     /// carries.
     fn count_call(&mut self, kind: &str, target: &str, value: Option<&str>) {
@@ -8438,15 +8657,81 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
+    /// Whether the verified frame tracks `__selector_calls`.
+    pub(super) fn has_selector_calls(&self) -> bool {
+        if self.in_library() {
+            self.env.contains_key("@host.__selector_calls")
+        } else {
+            self.env.contains_key("__selector_calls")
+        }
+    }
+
+    /// Records wei `v` transferred out of this frame to `target` (when `ok` is `None`, the
+    /// transfer succeeded unconditionally on the current path; when `Some(ok)`, only when `ok`
+    /// is true).
+    pub(super) fn record_value_sent(&mut self, target: &str, v: &str, ok: Option<&str>) {
+        if self.spec || v == "0" {
+            return;
+        }
+        if self.in_library() {
+            let target = target.to_string();
+            let v = v.to_string();
+            let ok = ok.map(str::to_string);
+            return self.with_host(|s| s.record_value_sent(&target, &v, ok.as_deref()));
+        }
+        if let Some(m) = self.env.get("__value_sent").cloned() {
+            let delta = match ok {
+                Some(ok) => format!("(ite {ok} {v} 0)"),
+                None => v.to_string(),
+            };
+            let t = format!("(store {0} {target} (+ (select {0} {target}) {delta}))", m.t);
+            let t = self.def("__value_sent", &m.ty.sort(), &t);
+            self.env.insert("__value_sent".to_string(), Var { ty: m.ty, t, len: None });
+        }
+    }
+
+    /// Records a call to `target` carrying 4-byte selector `sel` in `__selector_calls`.
+    pub(super) fn record_selector_call(&mut self, target: &str, sel: SelectorKind) {
+        if self.spec || matches!(sel, SelectorKind::None) {
+            return;
+        }
+        if self.in_library() {
+            let target = target.to_string();
+            return self.with_host(|s| s.record_selector_call(&target, sel));
+        }
+        let Some(m) = self.env.get("__selector_calls").cloned() else {
+            return;
+        };
+        let inner = format!("(select {} {target})", m.t);
+        let next = match sel {
+            SelectorKind::None => return,
+            SelectorKind::Exact(s) => {
+                let bumped = format!("(store {inner} {s} (+ (select {inner} {s}) 1))");
+                format!("(store {} {target} {bumped})", m.t)
+            }
+            SelectorKind::Unknown => {
+                let has = self.decl("call_has_sel", &Ty::Bool);
+                let unk = self.decl("call_sel", &Ty::Bytes(32));
+                let bumped = format!("(store {inner} {unk} (+ (select {inner} {unk}) 1))");
+                format!("(store {} {target} (ite {has} {bumped} {inner}))", m.t)
+            }
+        };
+        let t = self.def("__selector_calls", &m.ty.sort(), &next);
+        self.env.insert("__selector_calls".to_string(), Var { ty: m.ty, t, len: None });
+    }
+
     fn transfer_send(&mut self, m: &str, to: &str, v: Val) -> R<Vec<Val>> {
         self.count_call("__calls", to, Some(&v.t));
         let (Some(bal), Some(this)) =
             (self.env.get("__balance").cloned(), self.env.get("this").cloned())
         else {
             if m == "send" {
-                let t = self.decl("send", &Ty::Bool);
-                return Ok(vec![Self::val(Ty::Bool, t)]);
+                let ok = self.decl("send", &Ty::Bool);
+                self.record_value_sent(to, &v.t, Some(&ok));
+                return Ok(vec![Self::val(Ty::Bool, ok)]);
             }
+            self.reverts_if("true");
+            self.record_value_sent(to, &v.t, None);
             return Ok(vec![]);
         };
         let enough = format!("(>= (select {} {}) {})", bal.t, this.t, v.t);
@@ -8459,6 +8744,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.reverts_if("true");
             self.assume(&enough);
             self.bind("__balance", bal.ty.clone(), Self::val(bal.ty, moved));
+            self.record_value_sent(to, &v.t, None);
             Ok(vec![])
         } else {
             let ok = self.decl("send", &Ty::Bool);
@@ -8468,6 +8754,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 bal.ty.clone(),
                 Self::val(bal.ty.clone(), format!("(ite {ok} {moved} {})", bal.t)),
             );
+            self.record_value_sent(to, &v.t, Some(&ok));
             Ok(vec![Self::val(Ty::Bool, ok)])
         }
     }
@@ -8498,7 +8785,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (k, v) in inner {
             let hk = format!("@host.{k}");
             if self.env.contains_key(&hk) {
-                if crate::prog::CALL_COUNTERS.contains(&k.as_str()) && self.env.contains_key(&k) {
+                if crate::prog::CALL_GHOSTS.contains(&k.as_str()) && self.env.contains_key(&k) {
                     self.env.insert(k, v.clone());
                 }
                 self.env.insert(hk, v);
@@ -8693,7 +8980,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 && !s.immutable
                 && s.name != "__time"
                 && !c.frame_ghosts.contains(&s.name)
-                && !crate::prog::CALL_COUNTERS.contains(&s.name.as_str())
+                && !crate::prog::CALL_GHOSTS.contains(&s.name.as_str())
         }) {
             let v = self.fresh_var(&sv.name, &sv.ty);
             self.env.insert(sv.name.clone(), v);
@@ -9173,13 +9460,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env.insert(format!("@host.{k}"), v.clone());
             }
         }
-        // a library's call counters are its caller's: the library runs in the caller's frame
+        // a library's call ghosts are its caller's: the library runs in the caller's frame
         if library {
-            for k in crate::prog::CALL_COUNTERS {
-                if c.state.iter().any(|s| s.name == k)
-                    && let Some(hv) = self.env.get(&format!("@host.{k}")).cloned()
-                {
-                    self.env.insert(k.to_string(), hv);
+            for k in crate::prog::CALL_GHOSTS {
+                if let Some(sv) = c.state.iter().find(|s| s.name == k) {
+                    let v = self
+                        .env
+                        .get(&format!("@host.{k}"))
+                        .cloned()
+                        .unwrap_or_else(|| self.fresh_var(k, &sv.ty));
+                    self.env.insert(k.to_string(), v);
                 }
             }
         }
@@ -9321,7 +9611,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     if c.state.iter().any(|s| s.name == n) {
                         self.havoc_var(&n, &n, flds.as_ref());
-                        if library && crate::prog::CALL_COUNTERS.contains(&n.as_str()) {
+                        if library && crate::prog::CALL_GHOSTS.contains(&n.as_str()) {
                             let hk = format!("@host.{n}");
                             if self.env.contains_key(&hk)
                                 && let Some(v) = self.env.get(&n).cloned()
@@ -9350,8 +9640,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // call counters, whatever else it is trusted not to touch (a view or pure one
                 // only STATICCALLs).
                 if library && self.calls_out(c, f.item, &mut FxHashSet::default()) {
-                    for k in crate::prog::CALL_COUNTERS {
-                        if f.is_static() && k != "__staticcalls" {
+                    for k in crate::prog::CALL_GHOSTS {
+                        if f.is_static() && k != "__staticcalls" && k != "__selector_calls" {
                             continue;
                         }
                         let hk = format!("@host.{k}");
@@ -9613,7 +9903,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             {
                 if caller_lib
                     && let Some(cn) = k.strip_prefix("@host.")
-                    && crate::prog::CALL_COUNTERS.contains(&cn)
+                    && crate::prog::CALL_GHOSTS.contains(&cn)
                     && self.env.contains_key(cn)
                 {
                     self.env.insert(cn.to_string(), v.clone());

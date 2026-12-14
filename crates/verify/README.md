@@ -255,13 +255,20 @@ instantiation. A model that satisfies every fact is a counterexample to the quer
 quantifiers, so wrong claims under quantified invariants get counterexamples rather than unknowns
 (`SOLAR_VERIFY_REFUTE=off` restores the plain grounded query).
 
-Built-in call counters: a contract that names `__calls`, `__staticcalls`, `__delegatecalls`,
-`__valuecalls` or `__callcodes` gets all five as frame ghosts (`mapping(address => uint256)`, arbitrary
-at entry, kept across external calls). Every CALL, STATICCALL and DELEGATECALL the frame executes
-(high-level calls, `.call`/`.staticcall`/`.delegatecall`, `transfer` and `send`, assembly `call`
-and `staticcall`) adds 1 at its callee, and a CALL whose value may be nonzero adds 1 to
-`__valuecalls` (Certora's opcode hooks, per frame):
+Built-in call ghosts: a contract that names `__calls`, `__staticcalls`, `__delegatecalls`,
+`__valuecalls`, `__callcodes`, `__value_sent` (`mapping(address => uint256)`) or
+`__selector_calls` (`mapping(address => mapping(bytes4 => uint256))`) gets each named ghost as a
+frame ghost (arbitrary at entry, kept across external calls). Every CALL, STATICCALL and
+DELEGATECALL the frame executes (high-level calls, `.call`/`.staticcall`/`.delegatecall`,
+`transfer` and `send`, assembly `call`, `staticcall` and `delegatecall`) adds 1 at its callee, and
+a CALL whose value may be nonzero adds 1 to `__valuecalls` (Certora's opcode hooks, per frame):
 `forall address a :: __valuecalls[a] == old(__valuecalls[a])` states that a function sends no value.
+`__value_sent[to]` accumulates the wei transferred out of this frame to `to` on succeeding
+value-bearing calls and creations (so a failed `.send`/`.call` or a reverted `try` arm adds 0).
+`__selector_calls[to][sel]` counts calls to `to` carrying 4-byte ABI selector `sel` (exact for
+high-level calls, `abi.encodeWithSelector`/`encodeWithSignature`/`encodeCall`, constant bytes, and
+tracked assembly calldata; unknown-selector calls may bump an arbitrary selector by 1; calls with
+fewer than 4 bytes of calldata such as `transfer`/`send`/`.call("")` bump none).
 A call is counted on the paths that execute it and on no other: the right operand of `&&` and
 `||` and the branches of `?:` run only where the left operand or the condition sends control, as
 do their other effects (the havoc of a call that may reenter, writes, wei sent), so

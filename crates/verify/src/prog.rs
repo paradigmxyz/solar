@@ -178,6 +178,8 @@ pub(crate) struct Program<'a> {
     pub enums: FxHashMap<String, usize>,
     pub enum_variants: FxHashMap<String, usize>,
     pub structs: Vec<(String, Vec<(String, Ty)>)>,
+    /// Struct AST definitions keyed by canonical struct name, with optional declaring contract.
+    pub struct_items: FxHashMap<String, (Option<String>, &'a ast::ItemStruct<'a>)>,
     pub udvts: FxHashMap<String, Ty>,
     /// User-defined value types over a `bytesN` (left-aligned in their ABI word).
     pub udvt_bytes: FxHashSet<String>,
@@ -748,12 +750,23 @@ impl<'s, 'a> Builder<'s, 'a> {
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
 /// before it.
-/// The built-in per-frame call counters, each a mapping from the callee's address: CALLs
-/// (high-level calls, `.call`, transfer and send, assembly `call`), STATICCALLs (view and pure
-/// calls, `.staticcall`), DELEGATECALLs, the CALLs and CALLCODEs that may carry value (by 1 where
-/// the value is not 0), and CALLCODEs.
-pub(crate) const CALL_COUNTERS: [&str; 5] =
-    ["__calls", "__staticcalls", "__delegatecalls", "__valuecalls", "__callcodes"];
+/// The built-in per-frame call ghosts:
+/// - `__calls`, `__staticcalls`, `__delegatecalls`, `__valuecalls`, `__callcodes`:
+///   `mapping(address => uint256)` per-callee opcode call counts (CALLs, STATICCALLs,
+///   DELEGATECALLs, nonzero-value CALLs/CALLCODEs, CALLCODEs).
+/// - `__value_sent`: `mapping(address => uint256)` cumulative wei transferred out of this frame
+///   per recipient on succeeding value-bearing calls and creations.
+/// - `__selector_calls`: `mapping(address => mapping(bytes4 => uint256))` per-(callee, 4-byte
+///   selector) call counts for calls carrying at least 4 bytes of calldata.
+pub(crate) const CALL_GHOSTS: [&str; 7] = [
+    "__calls",
+    "__staticcalls",
+    "__delegatecalls",
+    "__valuecalls",
+    "__callcodes",
+    "__value_sent",
+    "__selector_calls",
+];
 
 pub(crate) fn build<'a>(
     sess: &Session,
@@ -949,7 +962,9 @@ pub(crate) fn build<'a>(
         lins.insert(name.clone(), lin);
     }
     let mut structs = vec![];
+    let mut struct_items_map = FxHashMap::default();
     for (cn, owner, st) in b.struct_items.clone() {
+        struct_items_map.insert(cn.clone(), (owner.clone(), st));
         b.cur_scopes = owner
             .as_deref()
             .and_then(|o| lins.get(o))
@@ -1213,33 +1228,35 @@ pub(crate) fn build<'a>(
                 slot: None,
             });
         }
-        // Built-in call counters, frame ghosts the verifier updates at every call this frame
-        // makes (Certora's CALL/STATICCALL/DELEGATECALL/CALLCODE hooks): declared where the
-        // contract's source names one.
-        let names_counter = lin.iter().any(|cn| {
-            b.sess
-                .source_map()
-                .span_to_snippet(items[cn].0.span)
-                .is_ok_and(|t| CALL_COUNTERS.iter().any(|k| t.contains(k)))
-        });
-        if names_counter {
-            for k in CALL_COUNTERS {
-                if con.state.iter().any(|s| s.name == k) {
-                    continue;
-                }
-                con.frame_ghosts.push(k.to_string());
-                con.state.push(StateVar {
-                    name: k.into(),
-                    ty: Ty::Map(Box::new(Ty::Addr), Box::new(Ty::Uint(256))),
-                    init: None,
-                    constant: false,
-                    immutable: false,
-                    ghost: true,
-                    ghost_decl: None,
-                    transient: false,
-                    slot: None,
-                });
+        // Built-in per-frame call ghosts, declared individually where the contract's source
+        // (or any base in its linearization) names one.
+        for k in CALL_GHOSTS {
+            let named = lin.iter().any(|cn| {
+                b.sess.source_map().span_to_snippet(items[cn].0.span).is_ok_and(|t| t.contains(k))
+            });
+            if !named || con.state.iter().any(|s| s.name == k) {
+                continue;
             }
+            let ty = if k == "__selector_calls" {
+                Ty::Map(
+                    Box::new(Ty::Addr),
+                    Box::new(Ty::Map(Box::new(Ty::Bytes(32)), Box::new(Ty::Uint(256)))),
+                )
+            } else {
+                Ty::Map(Box::new(Ty::Addr), Box::new(Ty::Uint(256)))
+            };
+            con.frame_ghosts.push(k.to_string());
+            con.state.push(StateVar {
+                name: k.into(),
+                ty,
+                init: None,
+                constant: false,
+                immutable: false,
+                ghost: true,
+                ghost_decl: None,
+                transient: false,
+                slot: None,
+            });
         }
         // an invariant holds across frames, a frame ghost is one frame's own
         for inv in con.invariants.iter().chain(&con.lock_stable).chain(&con.call_stable) {
@@ -1527,6 +1544,7 @@ pub(crate) fn build<'a>(
         enums: b.enums,
         enum_variants: b.enum_variants,
         structs,
+        struct_items: struct_items_map,
         udvts,
         udvt_bytes,
         struct_invs,
