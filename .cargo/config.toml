@@ -31,6 +31,3 @@ linker = "aarch64-linux-gnu-gcc"
 
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-Clink-arg=/STACK:8388608"]
-
-[target.'cfg(all(windows, target_env = "gnu"))']
-rustflags = ["-Clink-arg=-Wl,--stack,8388608"]
