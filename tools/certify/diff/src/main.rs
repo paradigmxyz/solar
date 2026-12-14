@@ -154,7 +154,9 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
     if let Some(p) = &mut o.lean_source {
         *p = absolute(p);
     }
-    if let Some(p) = &mut o.out {
+    if let Some(p) = &mut o.out
+        && p != Path::new("-")
+    {
         *p = absolute(p);
     }
     (o, extra)
@@ -926,8 +928,11 @@ fn main() {
             }
             let (report, code) = check(&o);
             let text = serde_json::to_string_pretty(&report).unwrap();
-            if let Some(p) = &o.out {
-                std::fs::write(p, &text).expect("writing the report");
+            let report_stdout = o.out.as_deref() == Some(Path::new("-"));
+            match &o.out {
+                Some(_) if report_stdout => println!("{text}"),
+                Some(p) => std::fs::write(p, &text).expect("writing the report"),
+                None => {}
             }
             match report.ran() {
                 Some(r) => eprintln!(
@@ -945,7 +950,7 @@ fn main() {
                     report.error().unwrap_or("")
                 ),
             }
-            if code == 0 {
+            if code == 0 && !report_stdout {
                 println!("DIFF-AGREE {}", o.contract);
             }
             std::process::exit(code);

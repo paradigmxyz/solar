@@ -306,6 +306,12 @@ fn exit_status_ranks_divergence_over_incomplete() {
     assert_eq!(exit_status(&[]), 3, "an empty list never passes");
 }
 
+#[test]
+fn stdout_report_is_not_resolved_as_a_path() {
+    let (opts, _) = parse(&["--out".into(), "-".into()]);
+    assert_eq!(opts.out.as_deref(), Some(Path::new("-")));
+}
+
 /// Every non-comment row is checked or the list is refused: malformed rows are never dropped.
 #[test]
 fn list_refuses_malformed_rows() {

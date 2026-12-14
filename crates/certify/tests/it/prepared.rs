@@ -133,11 +133,12 @@ while [ "$#" -gt 0 ]; do
     shift 2
 done
 : > /dev/null
+test "$out" = -
 if (printf 'unexpected write\n' > "$BLOCKED_OUTPUT") 2>/dev/null ||
    (printf 'unexpected write\n' > "$snapshot") 2>/dev/null; then
     exit 1
 fi
-python3 - "$snapshot" "$out" <<'PY'
+python3 - "$snapshot" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -145,14 +146,26 @@ import sys
 
 report = json.loads(os.environ["REPORT"])
 report["solidcore_source"] = sys.argv[1]
-Path(sys.argv[2]).write_text(json.dumps(report))
+if os.environ.get("CHECK_LINUX_SOCKETS"):
+    import socket
+
+    try:
+        socket.socket(socket.AF_UNIX)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("offline runner could open a Unix socket")
+if os.environ.get("FILE_ONLY"):
+    Path("report.json").write_text(json.dumps(report))
+else:
+    print(json.dumps(report))
 PY
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let blocked = run.join("outside-diff-scratch");
-    let check = |report: &serde_json::Value| {
+    let check = |report: &serde_json::Value, file_only: bool| {
         let mut command = s.prepare_command();
         command
             .arg("--diff-tool")
@@ -165,17 +178,29 @@ PY
             .env("EXPECTED_RUNTIME", runtime)
             .env("EXPECTED_SOLC", solc_sha256.to_string())
             .env("BLOCKED_OUTPUT", &blocked)
+            .env("TMPDIR", s.tmp.path())
             .env("REPORT", report.to_string());
+        #[cfg(target_os = "linux")]
+        command.env("CHECK_LINUX_SOCKETS", "1");
+        command.env_remove("FILE_ONLY");
+        if file_only {
+            command.env("FILE_ONLY", "1");
+        }
         command.output().unwrap()
     };
     let mut changed = report.clone();
     changed["solar_runtime_sha256"] = serde_json::json!(hash(b"different bytes"));
-    let refused = check(&changed);
+    let refused = check(&changed, false);
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("does not attest agreement for the request's inputs"), "{stderr}");
     assert!(!run.join("diff.json").exists());
-    let agreed = check(&report);
+    let refused = check(&report, true);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(stderr.contains("invalid differential report"), "{stderr}");
+    assert!(!run.join("diff.json").exists());
+    let agreed = check(&report, false);
     assert!(agreed.status.success(), "{}", String::from_utf8_lossy(&agreed.stderr));
     assert!(!blocked.exists());
     let mut receipt: serde_json::Value =

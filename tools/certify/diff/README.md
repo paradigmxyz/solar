@@ -101,6 +101,9 @@ unedited counter must agree, and each edit must be caught:
 A fifth test checks that a run writes nothing under `--lean-dir`. The harness writes only under
 `--work` and `--out`, and needs no network.
 
+For `check`, use `--out -` to print the JSON report on stdout. In this mode, diagnostics
+go to stderr.
+
 ```sh
 cargo build --release --locked -j1 --manifest-path tools/certify/diff/Cargo.toml
 tools/certify/diff/target/release/solar-certify-diff check --source tools/certify/examples/counter.sol \

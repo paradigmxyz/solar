@@ -122,8 +122,6 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
     let snapshot = snapshot
         .canonicalize()
         .map_err(|e| Error::io("locating the differential source snapshot", e))?;
-    let report_path = work.join("report.json");
-
     let tool =
         check.tool.canonicalize().map_err(|e| Error::io("locating differential runner", e))?;
     #[cfg(target_os = "macos")]
@@ -134,6 +132,7 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
         .current_dir(&work)
         .env("HOME", &work)
         .env("TMPDIR", &work)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .arg("check")
@@ -156,7 +155,7 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
         .arg("--work")
         .arg(work.join("runner"))
         .arg("--out")
-        .arg(&report_path);
+        .arg("-");
     if let Some(memory) = check.lean_memory_mb {
         command.arg("--lean-mem-mb").arg(memory.to_string());
     }
@@ -166,7 +165,7 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
     // The tool elaborates Lean derived from the source. Keep its input snapshot and
     // both checkouts read-only and direct its outputs to the scratch work directory.
     #[cfg(not(target_os = "macos"))]
-    let child = crate::sandbox::spawn(
+    let child = crate::sandbox::spawn_offline(
         &mut command,
         &crate::sandbox::SandboxConfig::differential(
             check.lean_dir,
@@ -196,8 +195,10 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
             String::from_utf8_lossy(&output.stderr),
         )));
     }
-    let document = util::read(&report_path)?;
-    let report: Report = serde_json::from_slice(&document)
+    // The runner returns its report over the driver-owned pipe. Its workers have
+    // separate output streams, and files in the writable work directory carry no verdict.
+    let document = &output.stdout;
+    let report: Report = serde_json::from_slice(document)
         .map_err(|e| Error::refused(format!("invalid differential report: {e}")))?;
     if util::sha256_file(check.tool)? != tool_sha256 || !report.agrees_with(check, &snapshot) {
         let work = scratch.keep();
@@ -206,7 +207,7 @@ pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
             work.display(),
         )));
     }
-    let report_json: serde_json::Value = serde_json::from_slice(&document)
+    let report_json: serde_json::Value = serde_json::from_slice(document)
         .map_err(|e| Error::refused(format!("invalid differential report: {e}")))?;
     let receipt =
         serde_json::json!({ "tool_sha256": tool_sha256, "source": source, "report": report_json });

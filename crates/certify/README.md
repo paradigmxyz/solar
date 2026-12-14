@@ -85,9 +85,10 @@ The report counts resource-limited calls separately.
 
 With `--diff-tool` and `--diff-solc`, the driver gives the runner the exact runtime bytes from
 its request. It requires agreement for the same contract, source, solc pin, and runtime hash.
-The agreed report and runner fingerprint go in `Certified/NAME/diff.json`, which a full run
-includes in its receipt manifest. A failed check prints the work directory with the report and
-diagnostics. This compares sampled calls and is independent of what the Lean theorem proves.
+The runner sends its report through stdout (`--out -`), and the driver writes the checked report
+and runner fingerprint to `Certified/NAME/diff.json`. A full run includes that file in its receipt
+manifest. Linux blocks socket creation in the differential worker, including access to host Unix
+sockets. The check compares sampled calls and is independent of what the Lean theorem proves.
 
 ### Native Counter certification
 

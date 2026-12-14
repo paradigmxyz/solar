@@ -318,10 +318,80 @@ pub fn sandboxed(cmd: &mut Command, cfg: &SandboxConfig) -> Result<()> {
 pub fn spawn(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
     check_userns()?;
     sandboxed(cmd, cfg)?;
+    spawn_command(cmd)
+}
+
+/// Run a differential check without access to network or host Unix sockets.
+pub(crate) fn spawn_offline(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
+    check_userns()?;
+    sandboxed(cmd, cfg)?;
+    // SAFETY: this hook only makes syscalls and runs after the namespace setup.
+    unsafe { cmd.pre_exec(disable_sockets) };
+    spawn_command(cmd)
+}
+
+fn spawn_command(cmd: &mut Command) -> Result<Child> {
     cmd.spawn().map_err(|e| {
         Error::refused(format!(
             "cannot start {} in the sandbox: {e}",
             cmd.get_program().to_string_lossy()
         ))
     })
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn disable_sockets() -> io::Result<()> {
+    use libc::{
+        BPF_ABS, BPF_JEQ, BPF_JGE, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW,
+        SECCOMP_RET_ERRNO, SECCOMP_RET_KILL_PROCESS, seccomp_data, sock_filter,
+    };
+
+    // Linux UAPI audit architectures for the native syscall ABI.
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc000_00b7;
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000_003e;
+    const DENY: u32 = SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    let stmt = |code: u32, k| sock_filter { code: code as u16, jt: 0, jf: 0, k };
+    let skip_on_match = |code: u32, k| sock_filter { code: code as u16, jt: 1, jf: 0, k };
+    let mut filter = [
+        stmt(BPF_LD | BPF_W | BPF_ABS, std::mem::offset_of!(seccomp_data, arch) as u32),
+        skip_on_match(BPF_JMP | BPF_JEQ | BPF_K, ARCH),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        stmt(BPF_LD | BPF_W | BPF_ABS, std::mem::offset_of!(seccomp_data, nr) as u32),
+        // x32 uses the same audit architecture with bit 30 set in the syscall number.
+        sock_filter { code: (BPF_JMP | BPF_JGE | BPF_K) as u16, jt: 0, jf: 1, k: 1 << 30 },
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        sock_filter {
+            code: (BPF_JMP | BPF_JEQ | BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_socket as u32,
+        },
+        stmt(BPF_RET | BPF_K, DENY),
+        sock_filter {
+            code: (BPF_JMP | BPF_JEQ | BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_io_uring_setup as u32,
+        },
+        stmt(BPF_RET | BPF_K, DENY),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+    // SAFETY: the kernel copies the filter during prctl. Nonstandard descriptors,
+    // including the spawn error pipe, stay open until exec closes them.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0
+            || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) != 0
+        {
+            return Err(last_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn disable_sockets() -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
 }

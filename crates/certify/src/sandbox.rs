@@ -89,6 +89,7 @@ impl SandboxConfig {
 
     /// Keep the checkouts and source snapshot read-only. Bind temporary directories
     /// in place so that a checkout or scratch directory under one stays visible.
+    /// Use with [`spawn_offline`] to prevent access to sockets on those mounts.
     #[cfg(not(target_os = "macos"))]
     pub fn differential(lean: &Path, solar: &Path, scratch: &Path, work: &Path) -> Result<Self> {
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or_else(|| {
@@ -124,10 +125,18 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{check_userns, sandboxed, spawn};
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::spawn_offline;
+
 /// Refuse to start a proof process on a host without the certification sandbox.
 #[cfg(not(target_os = "linux"))]
 pub fn spawn(_cmd: &mut Command, _cfg: &SandboxConfig) -> Result<Child> {
     Err(crate::linux_required())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn spawn_offline(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
+    spawn(cmd, cfg)
 }
 
 /// The arguments of a sandboxed lean with its outputs redirected to a scratch directory, and
