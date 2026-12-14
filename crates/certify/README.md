@@ -59,7 +59,8 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 On macOS, use the Rust driver's `--prepare-only` mode to compile, export stages and write a proof
 request. The optional EVM2 cross-check also runs natively and compares SolidCore with the two
-compilers' bytecode. Build both binaries with Rust 1.100 and use a solidity-lean checkout at the
+compilers' bytecode. All three legs read a read-only copy of the source bytes named by the request.
+Build both binaries with Rust 1.100 and use a solidity-lean checkout at the
 repository's pin, with the two modules listed in the [differential runner guide] already built.
 
 [differential runner guide]: ../../tools/certify/diff/README.md
@@ -170,7 +171,9 @@ uv run --no-project python tools/certify/native_runtime.py --contract Bank --tie
 Choose `--contract Events --tier certified` to run Events. Use a fresh output directory and a
 pinned checkout with its Lake cache initialized.
 `--cache PATH` can seed it from a previous native run's solidity-lean checkout.
-The runner records the proof, replay and differential reports.
+The runner records the proof, replay and differential reports, the cache path, and the assumption
+that reused dependency artifacts came from a trusted build. It rebuilds the replay checker from
+the pinned source.
 The EVM2 check uses the exact certified runtime for the Solar leg and compares it with solc's
 runtime and SolidCore on the same sampled calls.
 

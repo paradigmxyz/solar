@@ -312,7 +312,7 @@ def certify(args):
         CONTEST_DISABLE_CACHE="1",
     )
     pinned_checkout(base, pin, env)
-    solc = spec_connect.pinned_solc(base, str(args.solc))
+    solc = spec_connect.pinned_solc(base, str(args.solc), revision=pin)
     if isinstance(solc, str):
         raise ValueError(solc)
     out = args.out
@@ -321,7 +321,7 @@ def certify(args):
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(checkout))
     generic.git(checkout, "checkout", "--quiet", "--detach", pin)
     cache = args.cache or base
-    copy_build_cache(cache, checkout, out, env)
+    build_cache = copy_build_cache(cache, checkout, out, env)
     command(
         [
             "lake",
@@ -420,8 +420,7 @@ def certify(args):
         "runtime_bytes": len(plain) // 2,
         "runtime_sha256": runtime_sha,
         "manifest_sha256": sha_file(gen / "manifest.json"),
-        "cache": str(cache),
-        "cache_checker": "Certify rebuilt from the pinned source",
+        **build_cache,
         "stages": manifest["stages"],
         "proof": proof,
         "replay": replay,

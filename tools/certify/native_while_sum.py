@@ -143,13 +143,13 @@ def prove(args):
     )
     pin = (HERE / "solidity-lean.rev").read_text().strip()
     pinned_checkout(base, pin, os.environ)
-    solc_pin = spec_connect.pinned_solc(base, str(solc))
+    solc_pin = spec_connect.pinned_solc(base, str(solc), revision=pin)
     if isinstance(solc_pin, str):
         raise ValueError(solc_pin)
     lean_dir = out / "solidity-lean"
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(lean_dir))
     generic.git(lean_dir, "checkout", "--quiet", "--detach", pin)
-    copy_build_cache(cache, lean_dir, out, os.environ)
+    build_cache = copy_build_cache(cache, lean_dir, out, os.environ)
     command(
         [
             "lake",
@@ -207,6 +207,7 @@ def prove(args):
         "solidity_lean": pin,
         "solc": {"path": solc_pin[0], "version": solc_pin[1], "sha256": solc_pin[2]},
         "solar_sha256": sha_file(solar),
+        **build_cache,
         "loop_heads": heads,
         "loop_cuts": cuts,
         "loop_cuts_blocked": blocked,

@@ -3089,8 +3089,70 @@ class SpecConnectLoops(unittest.TestCase):
             self.assertEqual(
                 spec_connect.pinned_solc(root, solc), (str(solc), "0.8.35", sha)
             )
+            generic.git(root, "init", "-q")
+            generic.git(root, "add", "scripts/refinement/gen.sh")
+            generic.git(
+                root,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "Pin solc",
+            )
+            pin = generic.git(root, "rev-parse", "HEAD")
             solc.write_bytes(b"other")
             self.assertIn("not the pinned solc", spec_connect.pinned_solc(root, solc))
+            replacement = hashlib.sha256(b"other").hexdigest()
+            (root / "scripts/refinement/gen.sh").write_text(
+                f"solc_version=0.8.35\nsolc_sha256={replacement}\n"
+            )
+            self.assertIn(
+                "not the pinned solc",
+                spec_connect.pinned_solc(root, solc, revision=pin),
+            )
+            self.assertIn(
+                "cannot read the pinned solc recipe",
+                spec_connect.pinned_solc(root, solc, revision="f" * 40),
+            )
+            solc.write_bytes(b"solc")
+            self.assertEqual(
+                spec_connect.pinned_solc(root, solc, revision=pin),
+                (str(solc), "0.8.35", sha),
+            )
+
+    def test_native_pin_refuses_hidden_index_entries(self):
+        from native_counter import pinned_checkout
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            generic.git(root, "init", "-q")
+            model = root / "Model.lean"
+            model.write_text("def pinned := true\n")
+            generic.git(root, "add", model.name)
+            generic.git(
+                root,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-qm",
+                "Pin model",
+            )
+            pin = generic.git(root, "rev-parse", "HEAD")
+            pinned_checkout(root, pin, os.environ)
+            for flag in ("assume-unchanged", "skip-worktree"):
+                with self.subTest(flag=flag):
+                    generic.git(root, "update-index", f"--{flag}", model.name)
+                    model.write_text("def pinned := false\n")
+                    with self.assertRaisesRegex(
+                        ValueError, "index-hidden edits: Model.lean"
+                    ):
+                        pinned_checkout(root, pin, os.environ)
+                    generic.git(root, "update-index", f"--no-{flag}", model.name)
+                    model.write_text("def pinned := true\n")
 
     def test_fresh_block(self):
         """The module names this run's export as its spec and has the kernel check the spec

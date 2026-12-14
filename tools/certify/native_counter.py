@@ -82,14 +82,27 @@ def copy_build_cache(cache, checkout, out, env):
             command(
                 ["cp", "-cR", str(build), str(checkout / package / ".lake")], out, env
             )
+    build = checkout / ".lake/build"
     for stale in (
-        checkout / ".lake/build/lib/lean/Certify",
-        checkout / ".lake/build/lib/lean/Certify.olean",
+        *(build / "lib/lean").glob("Certify*"),
+        *(build / "lib").glob("libCertify*"),
+        *(build / "ir").glob("Certify*"),
+        build / "bin/certify",
     ):
-        if stale.is_dir():
-            shutil.rmtree(stale)
-        elif stale.exists():
+        if stale.is_symlink() or stale.is_file():
             stale.unlink()
+        elif stale.is_dir():
+            shutil.rmtree(stale)
+    return {
+        "cache": str(cache),
+        "cache_checker": "Certify rebuilt from the pinned source",
+        "build_caveats": [
+            (
+                "The native run reused Lake package dependencies and build artifacts "
+                "from the supplied cache."
+            )
+        ],
+    }
 
 
 def replay(args):
@@ -111,8 +124,8 @@ def replay(args):
         return command(["git", *argv], lean_dir, env, capture=True)
 
     # Read the Solidity and audited theorem recipe from the pinned tree.
-    source = git("show", "HEAD:Certified/counter/counter.sol")
-    shape = json.loads(git("show", "HEAD:Certified/counter/shape.json"))
+    source = git("show", f"{head}:Certified/counter/counter.sol")
+    shape = json.loads(git("show", f"{head}:Certified/counter/shape.json"))
     spec = shape.pop("spec_export")
     shape["spec_modules"].append("Verify.ShapeBundle")
     shape.update(

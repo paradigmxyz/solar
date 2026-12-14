@@ -67,16 +67,15 @@ def extract(project):
     return dict(sorted(files))
 
 
-def setup(args, env, name):
+def setup(args, env, name, pin):
     base = args.lean_dir
-    pin = (HERE / "solidity-lean.rev").read_text().strip()
     pinned_checkout(base, pin, env)
     args.out.mkdir(parents=True)
     checkout = args.out / "solidity-lean"
     generic.git(base, "clone", "--quiet", "--shared", str(base), str(checkout))
     generic.git(checkout, "checkout", "--quiet", "--detach", pin)
     cache = args.cache or base
-    copy_build_cache(cache, checkout, args.out, env)
+    build_cache = copy_build_cache(cache, checkout, args.out, env)
     command(
         [
             "lake",
@@ -97,7 +96,7 @@ def setup(args, env, name):
     )
     if name == NAME:
         shutil.copyfile(HERE / "ERC20MockPaths.lean", root / "Model.lean")
-    return checkout, root, pin
+    return checkout, root, build_cache
 
 
 def solc_runtime(solc, unit, cwd, env):
@@ -639,12 +638,13 @@ def certify(args):
         CONTEST_DISABLE_CACHE="1",
         FOUNDRY_OFFLINE="true",
     )
-    solc = spec_connect.pinned_solc(args.lean_dir, str(args.solc))
+    pin = (HERE / "solidity-lean.rev").read_text().strip()
+    solc = spec_connect.pinned_solc(args.lean_dir, str(args.solc), revision=pin)
     if isinstance(solc, str):
         raise ValueError(solc)
     symbolic = args.symbolic_backend or args.symbolic_source
     name = SYMBOLIC_NAME if symbolic else NAME
-    checkout, root, pin = setup(args, env, name)
+    checkout, root, build_cache = setup(args, env, name, pin)
     flat, hex_code, report, files = cross_check(args, checkout, solc[2], env)
     print(f"ERC20Mock: {report['compared']} EVM2 comparisons agreed.", flush=True)
     memory = str(args.memory_mb)
@@ -696,6 +696,7 @@ def certify(args):
         "solidcore_source_sha256": sha_file(flat),
         "flattened_source_matches_project": True,
         "solidity_lean": pin,
+        **build_cache,
         "solar_sha256": sha_file(args.solar),
         "solc_sha256": solc[2],
         "runtime_sha256": sha(bytes.fromhex(hex_code)),
