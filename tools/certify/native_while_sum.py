@@ -151,7 +151,13 @@ def prove(args):
     generic.git(lean_dir, "checkout", "--quiet", "--detach", pin)
     copy_build_cache(cache, lean_dir, out, os.environ)
     command(
-        ["lake", "-R", f"-KleanMemory={args.memory_mb}", "build", "+Certify.Audit:olean"],
+        [
+            "lake",
+            "-R",
+            f"-KleanMemory={args.memory_mb}",
+            "build",
+            "+Certify.Audit:olean",
+        ],
         lean_dir,
         os.environ,
     )

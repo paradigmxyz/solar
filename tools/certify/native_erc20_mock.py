@@ -78,7 +78,13 @@ def setup(args, env, name):
     cache = args.cache or base
     copy_build_cache(cache, checkout, args.out, env)
     command(
-        ["lake", "-R", f"-KleanMemory={args.memory_mb}", "build", "+Certify.Audit:olean"],
+        [
+            "lake",
+            "-R",
+            f"-KleanMemory={args.memory_mb}",
+            "build",
+            "+Certify.Audit:olean",
+        ],
         checkout,
         env,
     )

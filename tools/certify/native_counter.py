@@ -38,9 +38,7 @@ def command(argv, cwd, env, *, capture=False):
 def pinned_checkout(lean_dir, pin, env):
     """Authenticate the checkout as the pinned commit, without replacement objects,
     grafts, or index flags that can hide edits from `git diff`."""
-    env = {
-        k: v for k, v in env.items() if not k.startswith("GIT_")
-    }
+    env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_OPTIONAL_LOCKS"] = "0"
 

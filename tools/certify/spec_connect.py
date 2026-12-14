@@ -870,7 +870,7 @@ def pinned_solc(cwd, given=None):
             check=False,
             timeout=60,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         committed = None
     if committed is not None and committed.returncode == 0:
         text = committed.stdout.decode()
