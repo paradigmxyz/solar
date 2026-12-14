@@ -1,0 +1,13 @@
+{
+  "explanation": "Preserve input fallthroughs at shared storage-write joins in gas mode. Keep unrelated trace edges and the entry trace before a storage sentry available to the original layout policy.",
+  "edits": [
+    {
+      "old": "        shared_return_predecessors(module, &target)\n    } else {",
+      "new": "        shared_return_predecessors(module, &target)\n    } else if module.optimization.is_gas() {\n        [shared_store_fallthroughs(module), FxHashMap::default()]\n    } else {"
+    },
+    {
+      "old": "/// Selects each shared return tail",
+      "new": "/// Retains the input fallthrough where an adjacent storage-writing block shares its successor.\n/// Do not split the entry trace before a shared join that writes storage.\n/// Outside that trace, retain the input fallthrough into such joins too: a\n/// different caller taking the fallthrough would move the jump before a gas sentry.\nfn shared_store_fallthroughs(module: &Module) -> FxHashMap<BlockId, BlockId> {\n    let mut entry_trace = DenseBitSet::new_empty(module.blocks.len());\n    let mut block = BlockId::ENTRY;\n    while entry_trace.insert(block) {\n        let Some(next) = layout_successor(module, block) else { break };\n        block = next;\n    }\n\n    let mut preferred = FxHashMap::default();\n    for (predecessor, successor) in module.blocks.indices().zip(module.blocks.indices().skip(1)) {\n        let block = &module.blocks[predecessor];\n        if jump_target(block) == Some(successor)\n            && !block.metadata.hotness.is_cold()\n            && block.instructions.iter().any(|inst| inst.as_evm_opcode() == Some(op::SSTORE))\n            && !(entry_trace.contains(successor)\n                && module.blocks[successor]\n                    .instructions\n                    .iter()\n                    .any(|inst| inst.as_evm_opcode() == Some(op::SSTORE)))\n        {\n            preferred.insert(successor, predecessor);\n        }\n    }\n    if preferred.is_empty() {\n        return preferred;\n    }\n\n    let mut incoming = index_vec![0usize; module.blocks.len()];\n    for block in &module.blocks {\n        visit_successors(block, |successor| incoming[successor] += 1);\n    }\n    preferred.retain(|successor, _| incoming[*successor] > 1);\n    preferred\n}\n\n/// Selects each shared return tail"
+    }
+  ]
+}

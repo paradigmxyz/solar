@@ -70,7 +70,8 @@ NanoCodex proposal command.
 
 Use a local NanoCodex checkout and a signed-in Codex provider. The command
 builds a text-only SDK adapter with Rust 1.100.0 and starts one model
-attempt, with a 180-second deadline by default. Use a fresh output directory.
+attempt, with a 180-second deadline by default. Use a fresh output directory
+and configure the proposal profile. [NanoCodex setup](../../../docs/nanocodex-quickstart.md#set-up-the-checker-and-archived-compiler)
 
 ```sh
 PYTHONPATH=solar-tv uv run --locked python solar-tv/tools/nanocodex_proposal.py \
@@ -91,12 +92,55 @@ output directory. The run also saves the prompt, raw response, adapter
 build log, and `receipt.json` with the inputs, tool fingerprints, and
 proposal status. A proposal receipt records a patch prepared for review.
 
+## Stage the reviewed correction
+
+The saved proposal preserved every existing unconditional fallthrough.
+That changed earlier layout rounds and increased revert-path gas despite
+preserving the saved successful mint calls. The reviewed correction
+reserves only gas-mode fallthroughs from storage-writing blocks into
+shared joins and preserves the entry trace before a storage write. It
+ports the narrower layout rule to the archived compiler revision.
+
+Stage the checked-in response in a fresh directory using the archived
+bundle and the verification profile. This uses the saved edits locally.
+
+```sh
+archive="$PWD/target/nanocodex-m1"
+proposal="$PWD/target/nanocodex-m3/repaired-proposal"
+export PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv"
+uv run --locked python - "$archive/mint-layout-failure" "$proposal" <<'PY_STAGE'
+from pathlib import Path
+import sys
+
+from tools import mint_failure_bundle as mint, nanocodex_proposal as proposal
+from validator import audit
+
+bundle, run = (Path(arg).resolve() for arg in sys.argv[1:])
+_, files = mint.bundle_snapshot(bundle)
+run.mkdir(parents=True, mode=0o700)
+checkout = run / "checkout"
+proposal.clone_checkout(checkout, mint.REVISION)
+source = (checkout / proposal.LAYOUT).read_text()
+fixture = Path("solar-tv/examples/evmir/mint-layout-regression/repaired-response.json")
+(run / "response.txt").write_bytes(fixture.read_bytes())
+staged = proposal.stage_patch(run, source, proposal.LAYOUT)
+audit.write(run / "receipt.json", {
+    "version": 1,
+    "base_revision": mint.REVISION,
+    "compiler_path": proposal.LAYOUT,
+    "bundle_sha256": proposal.digest(files["bundle.json"]),
+    "supersedes_patch_sha256": "c3227338e1c0033a516aa7c9af7246f6039aa183e698b230afa7e68f53818405",
+    **staged,
+})
+PY_STAGE
+```
+
 ## Verify a proposal
 
 Use the clean archived checker and the pinned Rust replay binary from the
 bundle. Build the modified compiler in its detached checkout with a separate
-target directory. The verifier runs one job at a time and uses a 40-minute
-budget by default.
+target directory. Set `NANOCODEX_SANDBOX` to the verification profile. The
+verifier runs one job at a time and uses a 40-minute budget by default.
 
 ```sh
 archive="$PWD/target/nanocodex-m1"
@@ -104,19 +148,25 @@ PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv" \
   uv run --locked python solar-tv/tools/nanocodex_verify.py \
   --bundle "$archive/mint-layout-failure" \
   --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
-  --proposal target/nanocodex-m2/mint-layout-proposal \
+  --proposal target/nanocodex-m3/repaired-proposal \
   --build-dir target/nanocodex-m3/build \
   --output target/nanocodex-m3/checked
 ```
 
 The verifier checks the patch, archived tools, and standard-JSON inputs
-against their fingerprints. It recaptures the physical-entry layout pair
-and binds both assembled runtimes to the strict `erc20_layout_refines`
-certificate for each ABI selector. The replay compares the candidate with
-the archived pre-pass image at the four saved mint gas budgets.
+against their fingerprints. It takes the baseline IR from the archived
+bundle and the after IR from the candidate's physical-entry layout capture.
+The archived compiler assembles both proof inputs. The strict
+`erc20_layout_refines` certificate binds their exact runtimes for each ABI
+selector. The replay compares them at the four saved mint gas budgets.
+The candidate's recaptured pre-pass IR is saved alongside the proof inputs.
+Regenerate earlier receipts that used it as the proof baseline. Passing the
+saved replay budgets is only one part of the gas-refinement check.
 
 The verdict records the proof assumptions, both runtime fingerprints,
-and the full Rust observations at the mint and burn boundaries. A second
+and the full Rust observations at the mint and burn boundaries. The
+zero-address replay also compares out-of-gas and revert at 160 and 161 gas
+for mint and 226 and 227 gas for burn in the archived fixture. A second
 compiler build exercises a source patch that leaves the faulty layout
 algorithm in place. The other controls substitute an unpriced proof policy,
 raise the fixed witness budget, and replay the old broken target image
@@ -140,13 +190,13 @@ export PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv"
 uv run --locked python solar-tv/tools/nanocodex_swarm.py propose \
   --bundle "$archive/mint-layout-failure" \
   --baseline "$single/mint-layout-proposal" \
-  --adapter "$single/build/debug/solar-tv-propose" \
+  --adapter "$single/mint-layout-proposal/solar-tv-propose" \
   --output "$batch"
 uv run --locked python solar-tv/tools/nanocodex_swarm.py compare \
   --bundle "$archive/mint-layout-failure" \
   --baseline "$single/mint-layout-proposal" \
   --baseline-verdict "$verified/m3-verdict.json" \
-  --baseline-compiler "$verified/build/debug/solar" \
+  --baseline-compiler "$verified/candidate-solar" \
   --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
   --output "$batch"
 ```
@@ -156,8 +206,9 @@ single-proposal command. Run comparison with `--report-dir` to recheck the
 same saved responses in a new directory.
 
 The comparison rebuilds and checks each candidate serially. It uses the
-validated single-agent run as the baseline, including its rejection
-controls. A cached proof can be reused when both capture and byte images,
+validated single-agent run for the relative size ranking and checks the
+held-out behavior against a separate build by the pinned original compiler.
+A cached proof can be reused when both capture and byte images,
 the fixture, the checker, and the replay runner match. Rust then replays
 every saved sample for the candidate.
 
@@ -165,9 +216,11 @@ The held-out benchmark is the total deployed runtime bytes of the pinned
 Morpho Blue contract at the corpus's Cancun settings. Each passing
 candidate compiles it twice and must produce identical outputs. Smaller
 runtimes rank higher and equal byte counts share a rank. The benchmark
-measures size on Morpho Blue. The correctness gate proves the selected
-ERC20Mock entries. The comparison records both timings and the difference
-from the single-agent binary for review.
+measures size on Morpho Blue. Each measured runtime must match the pinned
+ABI and replay observations for the five tested Morpho entries. The
+Lean correctness gate proves the selected ERC20Mock entries. The comparison
+records both timings and the difference from the single-agent binary for
+review.
 
 The [transfer pilots](../../nanocodex-transfer/README.md) use the same
 adapter for a MIR storage-slot pass and a standalone Rust search.
