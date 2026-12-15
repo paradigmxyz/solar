@@ -34,9 +34,6 @@ bb5 [entry]:                                      ; function value() external pu
   push 0
   return
 bb6 [entry]:                                      ; function payload() external pure returns (bytes memory) [selector 0xa878f858]
-  push 160
-  push 64
-  mstore
   push 192
   push 32
   push 160
@@ -61,7 +58,7 @@ bb6 [entry]:                                      ; function payload() external 
 ; === ROOT/tests/ui/codegen/lowering/evm-ir/program-data/contract_creation_data_dedup.sol:Factory (runtime) ===
 @module Factory_runtime
 @data
-  Child_creation_code_0: hex"34600d5760cd8060115f395ff35b5f5ffd34601d575f3560e01c80633fa4f245146021578063a878f85814602a575b5f5ffd5b60075f5260205ff35b60a060405260c0602060a060808152826080604d82396080015f90520360208152f3112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00"
+  Child_creation_code_0: hex"34600d5760c88060115f395ff35b5f5ffd34601d575f3560e01c80633fa4f245146021578063a878f85814602a575b5f5ffd5b60075f5260205ff35b60c0602060a060808152826080604882396080015f90520360208152f3112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00"
 
 bb0:                                              ; runtime dispatch entry
   callvalue
@@ -103,7 +100,7 @@ bb6:                                              ; function first() external re
   push 128
   push 64
   mstore
-  push 222
+  push 217
   push 128
   dup 2
   push_data Child_creation_code_0
@@ -144,7 +141,7 @@ bb18 [entry]:                                     ; function pair() external ret
   push 128
   push 64
   mstore
-  push 222
+  push 217
   push 128
   dup 2
   push_data Child_creation_code_0
@@ -156,7 +153,7 @@ bb18 [entry]:                                     ; function pair() external ret
   iszero
   push bb26
   jumpi
-  push 222
+  push 217
   push 128
   dup 2
   push_data Child_creation_code_0

@@ -14,6 +14,8 @@
 //! and preserves the separate recursive-frame prefix and heap-prefix guards. All decisions use
 //! executable references and are independent of debug metadata.
 
+use std::cell::LazyCell;
+
 use super::{
     ArgIdx, Body, CallGraphInfo, DebugFunction, DebugFunctionExit, DeferredConst, DenseBitSet,
     EvmCodegen, EvmMemoryLayout, Function, FunctionId, FxHashMap, FxHashSet, IndexVec, InstKind,
@@ -22,7 +24,7 @@ use super::{
 };
 use crate::mir::{
     BlockId, Callee, EffectKind, InstructionMetadata, PtrLocation, RawMemoryAccess,
-    analysis::{ModuleAddressInputs, absolute_address_inputs},
+    analysis::{AliasAnalysis, ModuleAddressInputs, absolute_address_inputs},
     utils::{eval::eval_inst, u256_to_u64},
 };
 
@@ -1671,7 +1673,8 @@ impl<'gcx> EvmCodegen<'gcx> {
     /// Whether the entry's run can read the slot's initial value, or `functions`, the functions
     /// it reaches, use it through the frame and multi-word return conventions. An observation
     /// that a full-word store to the slot precedes on every path, in its function or before the
-    /// call that reaches it, sees the stored word.
+    /// call that reaches it, sees the stored word. A read whose address
+    /// [`AliasAnalysis::read_lower_bound`] puts at or above the zero slot does not observe it.
     fn entry_needs_free_memory(
         module: &Module,
         call_graph: &CallGraphInfo,
@@ -1683,6 +1686,8 @@ impl<'gcx> EvmCodegen<'gcx> {
         {
             return true;
         }
+        let returned_bounds =
+            LazyCell::new(|| Self::returned_pointer_bounds(module, call_graph, entry));
         let mut seen = DenseBitSet::new_empty(module.functions.len());
         let mut stores = FxHashMap::default();
         let mut stores_slot =
@@ -1692,13 +1697,91 @@ impl<'gcx> EvmCodegen<'gcx> {
             if !seen.insert(func_id) {
                 continue;
             }
-            let used = Self::initial_free_memory_use(&module.functions[func_id], &mut stores_slot);
+            let func = &module.functions[func_id];
+            let lower_bound = |value| {
+                AliasAnalysis::read_lower_bound(
+                    func,
+                    value,
+                    &|callee| returned_bounds.get(&callee).copied(),
+                    false,
+                )
+            };
+            let heap_addressed = |value| {
+                // A constant step back from a bounded address cannot underflow it.
+                let bound = match func.value(value) {
+                    Value::Inst(inst) => match func.inst(*inst).kind {
+                        InstKind::Sub(base, step) if let Some(back) = func.value_u64(step) => {
+                            lower_bound(base).and_then(|bound| bound.checked_sub(back))
+                        }
+                        _ => lower_bound(value),
+                    },
+                    _ => lower_bound(value),
+                };
+                bound.is_some_and(|bound| bound >= EvmMemoryLayout::ZERO_SLOT)
+            };
+            let used = Self::initial_free_memory_use(func, &heap_addressed, &mut stores_slot);
             if used.observes {
                 return true;
             }
             pending.extend(used.calls);
         }
         false
+    }
+
+    /// Returns the least address of the pointer each single-result function that `entry` reaches
+    /// returns, for the functions whose every return [`AliasAnalysis::read_lower_bound`] bounds.
+    /// A tail call leaves a function unbounded. The reached functions are not recursive, so one
+    /// pass over them with callees first sees every callee's bound.
+    fn returned_pointer_bounds(
+        module: &Module,
+        call_graph: &CallGraphInfo,
+        entry: FunctionId,
+    ) -> FxHashMap<FunctionId, u64> {
+        let mut reached = call_graph.reachable_callees_from([entry]);
+        reached.insert(entry);
+        let mut order = Vec::new();
+        let mut visited = DenseBitSet::new_empty(module.functions.len());
+        let mut stack = vec![(entry, false)];
+        while let Some((func_id, expanded)) = stack.pop() {
+            if expanded {
+                order.push(func_id);
+            } else if visited.insert(func_id) {
+                stack.push((func_id, true));
+                stack.extend(
+                    call_graph
+                        .callees(func_id)
+                        .filter(|&callee| reached.contains(callee))
+                        .map(|callee| (callee, false)),
+                );
+            }
+        }
+        let mut bounds = FxHashMap::default();
+        for func_id in order {
+            let func = &module.functions[func_id];
+            if func.return_components().len() != 1 {
+                continue;
+            }
+            let call = |callee| bounds.get(&callee).copied();
+            let mut returned = Some(u64::MAX);
+            let mut returns = false;
+            for block in &func.blocks {
+                match &block.terminator {
+                    Some(Terminator::Return { values }) => {
+                        returns = true;
+                        let bound = values.first().and_then(|&value| {
+                            AliasAnalysis::read_lower_bound(func, value, &call, false)
+                        });
+                        returned = returned.zip(bound).map(|(least, bound)| least.min(bound));
+                    }
+                    Some(Terminator::TailCall { .. }) => returned = None,
+                    _ => {}
+                }
+            }
+            if returns && let Some(least) = returned {
+                bounds.insert(func_id, least);
+            }
+        }
+        bounds
     }
 
     /// Whether every path through `func_id` to its return stores the slot, memoized in `memo`. A

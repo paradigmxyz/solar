@@ -92,9 +92,6 @@ bb7 [continuation]:
   push 0
   return
 bb10 [entry]:                                     ; function open(bytes calldata data, uint256 start) external pure returns (bytes32) [selector 0x2a5dea89]
-  push 128
-  push 64
-  mstore
   push 68
   calldatasize
   lt

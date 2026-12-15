@@ -28,9 +28,6 @@ bb4 [cold]:
   push 0
   revert
 bb5 [entry]:                                      ; function h(bytes calldata a, uint256 x) external pure returns (bytes32) [selector 0x21bd63cb]
-  push 128
-  push 64
-  mstore
   push bb6
   jump bb11
 bb11 [ret=0, inputs=1, outputs=1]:                ; decode_calldata_slice (synthesized)
@@ -89,9 +86,6 @@ bb6 [continuation]:
   push 0
   return
 bb7 [entry]:                                      ; function h2(bytes calldata a, address b) external pure returns (bytes32) [selector 0xf1245422]
-  push 128
-  push 64
-  mstore
   push 36
   calldataload
   push 160

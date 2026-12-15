@@ -1,0 +1,16 @@
+warning[0067]: `msize` is not exact when optimizing
+   ╭▸ ROOT/tests/ui/codegen/run-call/memory/entry_free_memory_msize.sol:LL:CC
+   │
+LL │             value := msize()
+   │                      ━━━━━
+   │
+   ╰ note: the optimizer does not preserve the exact value
+
+warning[0067]: `msize` is not exact when optimizing
+   ╭▸ ROOT/tests/ui/codegen/run-call/memory/entry_free_memory_msize.sol:LL:CC
+   │
+LL │             value := msize()
+   │                      ━━━━━
+   │
+   ╰ note: the optimizer does not preserve the exact value
+
