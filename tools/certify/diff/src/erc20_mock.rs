@@ -1,4 +1,4 @@
-//! ERC20Mock transfer and delegated-transfer replays from a fresh deployment.
+//! ERC20Mock token replays from a fresh deployment.
 
 use crate::{
     abi::{self, Arg, Function},
@@ -36,6 +36,7 @@ const MINT: &str = "mint(address,uint256)";
 const TRANSFER: &str = "transfer(address,uint256)";
 const APPROVE: &str = "approve(address,uint256)";
 const DELEGATE: &str = "transferFrom(address,address,uint256)";
+const BURN: &str = "burn(address,uint256)";
 
 pub(crate) fn run(
     mode: Mode,
@@ -85,6 +86,8 @@ fn certificate() -> Vec<Step> {
         Step::new(APPROVE, owner, &[spender, 30], true),
         Step::new(DELEGATE, spender, &[owner, recipient, 12], true),
         Step::new(DELEGATE, spender, &[owner, recipient, 19], false),
+        Step::new(BURN, owner, &[owner, 10], true),
+        Step::new(BURN, owner, &[owner, 100], false),
     ]
 }
 
@@ -106,6 +109,11 @@ fn matrix() -> Vec<Vec<Step>> {
             Step::new(APPROVE, owner, &[spender, 18], true),
             Step::new(DELEGATE, spender, &[owner, recipient, 18], false),
             Step::new(DELEGATE, spender, &[owner, owner, 17], true),
+            Step::new(MINT, owner, &[0, 1], false),
+            Step::new(BURN, owner, &[0, 1], false),
+            Step::new(BURN, owner, &[owner, 10], true),
+            Step::new(BURN, owner, &[owner, 8], false),
+            Step::new(MINT, owner, &[recipient, 0], false).with_amount(U256::MAX),
         ],
         vec![
             Step::new(MINT, spender, &[spender, 0], true).with_amount(U256::MAX),
@@ -114,6 +122,10 @@ fn matrix() -> Vec<Vec<Step>> {
             Step::new(DELEGATE, owner, &[spender, recipient, 0], true).with_amount(U256::MAX),
             Step::new(DELEGATE, owner, &[spender, recipient, 0], true),
             Step::new(APPROVE, spender, &[owner, 0], true),
+            Step::new(MINT, spender, &[spender, 1], false),
+            Step::new(BURN, owner, &[recipient, 0], true).with_amount(U256::MAX),
+            Step::new(MINT, spender, &[spender, 7], true),
+            Step::new(BURN, owner, &[recipient, 1], false),
         ],
     ]
 }

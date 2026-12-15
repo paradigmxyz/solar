@@ -21,7 +21,7 @@ def checkRule (sel : Nat) (n : Nat) (rule : Tree) : Bool :=
   (do
     let c ← contract?.toOption
     let fn ← c.core.findFunctionBySelector? sel
-    let tree ← eraseFnSym (envOf c.core) sourceFuel fn
+    let tree ← eraseFnSymValue .callValue (envOf c.core) sourceFuel fn
     pure (fn.params.length == n && Tree.agree tree rule)).getD false
 
 def sourceResult (caller sel : Nat) (args : List Nat) (storage : List (Nat × Nat)) :
@@ -34,7 +34,7 @@ theorem sourceResult_of_check (caller sel : Nat) (args : List Nat) (storage : Li
     (ha : caller < 2^160) (hsel : sel < 2^32) (hargs : ∀ w ∈ args, w < 2^256)
     (rule : Tree) (h : checkRule sel args.length rule = true) :
     sourceResult caller sel args storage =
-      some (rule.eval ⟨args, SolarTV.slotValue storage, solHash, caller⟩).obs := by
+      some (rule.eval ⟨args, SolarTV.slotValue storage, solHash, caller, 0⟩).obs := by
   unfold checkRule at h
   unfold sourceResult
   cases hc : contract?.toOption with
@@ -43,7 +43,7 @@ theorem sourceResult_of_check (caller sel : Nat) (args : List Nat) (storage : Li
     cases hf : c.core.findFunctionBySelector? sel with
     | none => simp [hc, hf] at h
     | some fn =>
-      cases ht : eraseFnSym (envOf c.core) sourceFuel fn with
+      cases ht : eraseFnSymValue .callValue (envOf c.core) sourceFuel fn with
       | none => simp [hc, hf, ht] at h
       | some tree =>
         simp only [hc, hf, ht, bind, Option.bind, pure, Option.pure_def, Option.getD,

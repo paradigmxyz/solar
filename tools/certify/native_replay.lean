@@ -109,7 +109,8 @@ private def replayERC20Mock (hex : String) (symbolic : Bool) (source : Bool := f
         | return ← refuse "native-replay" "missing Solidity execution predicate"
       let executions := runs.getUsedConstants
       unless used.contains (proofNs ++ `Transfer) && used.contains (proofNs ++ `Approve) &&
-          used.contains (proofNs ++ `TransferFrom) &&
+          used.contains (proofNs ++ `TransferFrom) && used.contains (proofNs ++ `Mint) &&
+          used.contains (proofNs ++ `Burn) &&
           used.contains (proofNs ++ `ApproveThenTransferFrom) &&
           executions.contains (proofNs ++ `sourceResult) && executions.contains (ns ++ `agrees) do
         return ← refuse "native-replay" "the ERC20Mock statement does not bind the Solidity paths"
@@ -142,6 +143,68 @@ private def replayERC20Mock (hex : String) (symbolic : Bool) (source : Bool := f
     ("axioms", axList),
     ("module_axioms", guard)]
 
+/-- Replay a Solady WETH theorem only for the freshly emitted runtime. -/
+private def replayWETH (hex : String) (source : Bool) : IO UInt32 := do
+  let lib := `WETHSymbolic
+  let stmtMod := lib ++ (if source then `SourceStatement else `Statement)
+  let finalMod := lib ++ (if source then `SourceFinal else `Final)
+  let ns := `Certified ++ lib
+  let proofNs := if source then ns ++ `SourceProof else ns
+  let stmt := proofNs ++ `Statement
+  let theoremName := proofNs ++ `final
+  let env ← importEnv #[stmtMod]
+  let runtimeBytes := ns ++ `runtimeBytes
+  let bytes := `SolarTV.Export.WETHSymbolic.WETH.bytecode
+  let bytesMod := lib ++ `Bytecode
+  let some bytesDef := (env.find? bytes).bind ConstantInfo.value?
+    | return ← refuse "native-replay" "missing WETH runtime byte list"
+  let some expected := CheckFinal.hexBytes? hex
+    | return ← refuse "native-replay" "fresh-byte gate: invalid runtime hex"
+  unless !expected.isEmpty && CheckFinal.natList? bytesDef == some expected do
+    return ← refuse "native-replay" "fresh-byte gate: WETH runtime differs"
+  unless env.getModuleIdxFor? stmt == env.getModuleIdx? stmtMod &&
+      env.getModuleIdxFor? bytes == env.getModuleIdx? bytesMod &&
+      (env.getModuleIdx? finalMod).isNone do
+    return ← refuse "native-replay" "the WETH statement must be independent of its proof"
+  let some statement := (env.find? stmt).bind ConstantInfo.value?
+    | return ← refuse "native-replay" "missing WETH statement definition"
+  let used := statement.getUsedConstants
+  unless (env.find? runtimeBytes).bind ConstantInfo.value? == some (mkConst bytes) &&
+      used.contains runtimeBytes do
+    return ← refuse "native-replay" "the WETH statement does not bind the runtime"
+  if source then
+    let some runs := (env.find? (proofNs ++ `runs)).bind ConstantInfo.value?
+      | return ← refuse "native-replay" "missing WETH deposit execution predicate"
+    let some runsRecv := (env.find? (proofNs ++ `runsReceive)).bind ConstantInfo.value?
+      | return ← refuse "native-replay" "missing WETH receive execution predicate"
+    let dep := runs.getUsedConstants
+    let recv := runsRecv.getUsedConstants
+    unless used.contains (proofNs ++ `Deposit) && used.contains (proofNs ++ `Receive) &&
+        dep.contains (proofNs ++ `sourceResultValue) && dep.contains (ns ++ `agrees) &&
+        recv.contains (proofNs ++ `sourceReceiveValue) && recv.contains (ns ++ `agrees) do
+      return ← refuse "native-replay" "the WETH statement does not bind the Solidity paths"
+  else
+    unless used.contains (ns ++ `Single) && used.contains (ns ++ `TokenEffects) do
+      return ← refuse "native-replay" "the WETH statement does not bind the symbolic paths"
+  let fenv ← importEnv #[finalMod]
+  let (axs, _) ← (Lean.collectAxioms theoremName : CoreM (Array Name)).toIO
+    { fileName := "native-replay", fileMap := default } { env := fenv }
+  let axList := JVal.strs (axs.toList.map toString)
+  let bad := axs.toList.filter (fun a => !allowedAxioms.contains a)
+  unless bad.isEmpty do
+    return ← refuse "native-replay"
+      s!"{theoremName} depends on axioms beyond propext, Classical.choice and Quot.sound: {bad}"
+  let (mods, decls, offenders) := guardModules fenv (·.getRoot == lib.getRoot) false
+  unless offenders.isEmpty do
+    return ← refuse "native-replay"
+      s!"module axioms: {offenders.size} declaration(s) of {lib} are not kernel-checked"
+  let guard := JVal.obj #[("root", .str lib.toString), ("modules", .ofNat mods),
+    ("declarations", .ofNat decls), ("offenders", .arr (offenders.map (·.toJson)))]
+  replayNative finalMod theoremName stmt #[
+    ("fresh", .str s!"FRESH {bytes} = the {expected.length} bytes this run emitted"),
+    ("axioms", axList),
+    ("module_axioms", guard)]
+
 /-- Audit the freshly bound statement and replay its closure in one native worker. The witness
 route replays a separate, exactly named theorem that is outside the final's closure. -/
 def main (args : List String) : IO UInt32 := do
@@ -151,6 +214,8 @@ def main (args : List String) : IO UInt32 := do
   | ["erc20-mock-paths", hex] => replayERC20Mock hex false
   | ["erc20-mock-symbolic-backend", hex] => replayERC20Mock hex true
   | ["erc20-mock-symbolic-source", hex] => replayERC20Mock hex true true
+  | ["solady-weth-symbolic-backend", hex] => replayWETH hex false
+  | ["solady-weth-symbolic-source", hex] => replayWETH hex true
   | ["bank-mapping", hex] =>
     let (status, fields) ← checkBank hex
     if status != 0 then return ← emit status fields

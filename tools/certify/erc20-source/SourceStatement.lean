@@ -18,6 +18,16 @@ def Approve : Prop :=
     amount < 2^256 → gasBound ≤ gas →
     ∃ obs, runs caller gas 0x095ea7b3 [spender, amount] st obs
 
+def Mint : Prop :=
+  ∀ caller account amount st gas, caller < 2^160 → caller ≠ selfAddress → account < 2^160 →
+    amount < 2^256 → gasBound ≤ gas →
+    ∃ obs, runs caller gas 0x40c10f19 [account, amount] st obs
+
+def Burn : Prop :=
+  ∀ caller account amount st gas, caller < 2^160 → caller ≠ selfAddress → account < 2^160 →
+    amount < 2^256 → gasBound ≤ gas →
+    ∃ obs, runs caller gas 0x9dc29fac [account, amount] st obs
+
 def TransferFrom : Prop :=
   ∀ caller owner dst amount st gas, caller < 2^160 → caller ≠ selfAddress → owner < 2^160 →
     dst < 2^160 → amount < 2^256 → gasBound ≤ gas →
@@ -35,6 +45,7 @@ def ApproveThenTransferFrom : Prop :=
 
 def Statement : Prop :=
   runtime.data.toList.map UInt8.toNat = runtimeBytes ∧
-    Transfer ∧ Approve ∧ TransferFrom ∧ ApproveThenTransferFrom ∧ ApprovalFeedsTransfer
+    Transfer ∧ Approve ∧ TransferFrom ∧ Mint ∧ Burn ∧ ApproveThenTransferFrom ∧
+      ApprovalFeedsTransfer
 
 end Certified.ERC20Symbolic.SourceProof

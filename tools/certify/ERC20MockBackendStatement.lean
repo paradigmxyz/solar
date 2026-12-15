@@ -16,7 +16,8 @@ def selector (call : Call) : EvmRules.Word :=
   EvmRules.Evm.shr 224 (calldataWord call 0)
 
 def supported (call : Call) : Prop :=
-  selector call = 0xa9059cbb ∨ selector call = 0x095ea7b3 ∨ selector call = 0x23b872dd
+  selector call = 0xa9059cbb ∨ selector call = 0x095ea7b3 ∨ selector call = 0x23b872dd ∨
+    selector call = 0x40c10f19 ∨ selector call = 0x9dc29fac
 
 def gasBound : Nat := 26078021
 
@@ -109,6 +110,45 @@ def delegatedObservation (o : Oracle) (call : Call) : Observable :=
   else if spender = 0 then rejected call 0x94280d62 [0]
   else transferObservation o call (update st slot (Evm.sub available amount)) sender dst amount
 
+def totalSupplySlot : EvmRules.Word := 2
+
+/-- Mint rejects the zero account, then checks total supply overflow before crediting. -/
+def mintObservation (o : Oracle) (call : Call) : Observable :=
+  let account := calldataWord call 4
+  let amount := calldataWord call 36
+  let st := (State.initial call).storage
+  if account = 0 then rejected call 0xec442f05 [0]
+  else
+    let supply := st totalSupplySlot
+    let sum := Evm.add supply amount
+    if sum < supply then rejected call 0x4e487b71 [0x11]
+    else
+      let withSupply := update st totalSupplySlot sum
+      let slot := balanceSlot o account
+      let stored := update withSupply slot (Evm.add (withSupply slot) amount)
+      ⟨true, [],
+        [([0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+          0, account.toNat], payload amount)],
+        fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
+
+/-- Burn rejects the zero account, then checks the balance before debiting and reducing supply. -/
+def burnObservation (o : Oracle) (call : Call) : Observable :=
+  let account := calldataWord call 4
+  let amount := calldataWord call 36
+  let st := (State.initial call).storage
+  if account = 0 then rejected call 0x96c6fd1e [0]
+  else
+    let slot := balanceSlot o account
+    let balance := st slot
+    if balance < amount then rejected call 0xe450d38c [account, balance, amount]
+    else
+      let debited := update st slot (Evm.sub balance amount)
+      let stored := update debited totalSupplySlot (Evm.sub (debited totalSupplySlot) amount)
+      ⟨true, [],
+        [([0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+          account.toNat, 0], payload amount)],
+        fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
+
 /-- A nonpayable call with enough input bytes and canonical addresses. -/
 def canonical (size : Nat) (addressOffsets : List EvmRules.Word) (call : Call) : Prop :=
   call.callvalue = 0 ∧ ¬ BitVec.ofNat 256 call.calldata.size < BitVec.ofNat 256 size ∧
@@ -126,7 +166,11 @@ def TokenEffects : Prop :=
     (∀ call, selector call = 0x095ea7b3 → canonical 68 [4] call →
       agrees caller gas call (approveObservation (oracleFrom caller) call)) ∧
     (∀ call, selector call = 0x23b872dd → canonical 100 [4, 36] call →
-      agrees caller gas call (delegatedObservation (oracleFrom caller) call))
+      agrees caller gas call (delegatedObservation (oracleFrom caller) call)) ∧
+    (∀ call, selector call = 0x40c10f19 → canonical 68 [4] call →
+      agrees caller gas call (mintObservation (oracleFrom caller) call)) ∧
+    (∀ call, selector call = 0x9dc29fac → canonical 68 [4] call →
+      agrees caller gas call (burnObservation (oracleFrom caller) call))
 
 /-- A successful approved write supplies the exact initial allowance of the next call. -/
 def ApprovalFeedsTransfer : Prop :=

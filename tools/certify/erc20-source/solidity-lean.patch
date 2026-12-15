@@ -1,52 +1,604 @@
+diff --git a/SolidCore/Refinement/Generic/CallSourceRun.lean b/SolidCore/Refinement/Generic/CallSourceRun.lean
+index d5ea34c..dfc3e7c 100644
+--- a/SolidCore/Refinement/Generic/CallSourceRun.lean
++++ b/SolidCore/Refinement/Generic/CallSourceRun.lean
+@@ -243,7 +243,7 @@ theorem callRun_callStmt (ρ : Val) (E : EraseEnv) (ctx : Context) (n f : Nat) {
+                       output := byteArrayToBytes resp.returnData })).withFrame [(x, Value.word w)])
+                 { S with scopes := [(x, .arg (n + 1))] :: S.scopes } :=
+               { fields := hrel.fields, events := hrel.events, checked := hrel.checked, sender := hrel.sender,
+-                hash := hrel.hash, ok := hrel.ok, facts := hrel.facts
++                callValue := hrel.callValue, hash := hrel.hash, ok := hrel.ok, facts := hrel.facts
+                 frames := by
+                   simp only [Runtime.withFrame, Runtime.recordExternalInteraction, hrel.frames, List.map_cons,
+                     frameOfT, htag, Tag.val_word, List.map_nil, hw1]
+@@ -568,9 +568,9 @@ theorem arg_append (args extra : List Nat) (st : Nat → Nat) (hs : Nat → Nat
+ theorem StmtRel.extend {args extra : List Nat} {st : Nat → Nat} {c : Nat} {E : EraseEnv}
+     {ctx : Context} {rt : Runtime} {fn : FunctionDef} {cw : Nat}
+     (hlen : args.length = fn.params.length)
+-    (h : StmtRel ⟨args, st, solHash, c⟩ E ctx rt { initState fn with caller := .lit cw })
+-    (hK : E.facts.Hold ⟨args ++ extra, st, solHash, c⟩) :
+-    StmtRel ⟨args ++ extra, st, solHash, c⟩ E ctx rt { initState fn with caller := .lit cw } where
++    (h : StmtRel ⟨args, st, solHash, c, 0⟩ E ctx rt { initState fn with caller := .lit cw })
++    (hK : E.facts.Hold ⟨args ++ extra, st, solHash, c, 0⟩) :
++    StmtRel ⟨args ++ extra, st, solHash, c, 0⟩ E ctx rt { initState fn with caller := .lit cw } where
+   fields := h.fields
+   events := h.events
+   checked := h.checked
+@@ -607,9 +607,9 @@ theorem call_entry_state {c : SolidCore.Solidity.TypeCheck.CheckedContract} {fn
+     {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+     (hclean : argsClean ws args = true)
+-    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+-    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩) :
+-    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
++    (hK : K.Hold ⟨args, slotValue σ, solHash, rc, 0⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc, 0⟩) :
++    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc, 0⟩ { envOf c.core with facts := K }
+         (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
+         { initState fn with caller := cw } ∧
+       fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes)
+@@ -619,7 +619,7 @@ theorem call_entry_state {c : SolidCore.Solidity.TypeCheck.CheckedContract} {fn
+       rt.state.storage = st0.storage ∧ rt.state.transient = st0.transient ∧
+       rt.state.envWorld? = st0.envWorld? ∧ rt.state.worldMutatedSinceAdoption = true := by
+   set ctx := ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes with hctx
+-  set ρ : Val := ⟨args, slotValue σ, solHash, rc⟩ with hρ
++  set ρ : Val := ⟨args, slotValue σ, solHash, rc, 0⟩ with hρ
+   have hr : ∀ r ∈ fn.returns, RetTy r.ty ∧ r.isStorageRef = false :=
+     fun r hr => wordBinding_ty (List.all_eq_true.mp hret r hr)
+   have hframe : fn.initialFrame? (args.map .word) =
+@@ -642,7 +642,8 @@ theorem call_entry_state {c : SolidCore.Solidity.TypeCheck.CheckedContract} {fn
+                 (SolidCore.Solidity.Shared.Account.balanceAt ctx.accountBalances ctx.self) ctx.value
+               worldMutatedSinceAdoption := true }
+             locals := [frameOf ρ (paramLocals fn.params 0 ++ fn.returns.map fun r => (r.name, .lit 0))] },
+-    { fields := rfl, events := rfl, checked := rfl, sender := hcw, hash := rfl,
++    { fields := rfl, events := rfl, checked := rfl, sender := hcw,
++      callValue := by simp [initState, WExpr.eval], hash := rfl,
+       ok := slotValue_store σ, frames := by simp [initState, fnTags, paramTags_words (words_of_widths hw hret)],
+       facts := hK
+       store := fun k _ => by
+@@ -670,7 +671,7 @@ theorem widthsOf_length : ∀ {ps : List BindingDecl} {cs : List AbiCleanup} {ws
+ /-- The valuation of a call of argument words `args` from the storage `σ` whose external call
+ answers `a`: the argument words, then the answer's words. -/
+ def callVal (args : List Nat) (σ : List (Nat × Nat)) (a : CAns) : Val :=
+-  ⟨args ++ ansWords a, slotValue σ, solHash, callerWord⟩
++  ⟨args ++ ansWords a, slotValue σ, solHash, callerWord, 0⟩
+ 
+ theorem callCalldata_finish (ans : Ans) {fuel : Nat} {core : Contract} {base : SolidCore.Solidity.Source.Context}
+     {st0 : SolidCore.Solidity.Source.State} {a : Nat} {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
+@@ -743,8 +744,8 @@ theorem source_runC (W : World) (hW : W.Open)
+   set st0 : SolidCore.Solidity.Source.State :=
+     { d with storage := σ.foldl (fun acc kv => StorageMap.insertLoop acc kv.1 kv.2) d.storage } with hst0
+   set E : EraseEnv := { envOf c.core with facts := argFacts ws 0 } with hE
+-  have hK0 : (argFacts ws 0).Hold ⟨args, slotValue σ, solHash, callerWord⟩ :=
+-    argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0 (by simpa using hclean)
++  have hK0 : (argFacts ws 0).Hold ⟨args, slotValue σ, solHash, callerWord, 0⟩ :=
++    argFacts_hold ⟨args, slotValue σ, solHash, callerWord, 0⟩ hargs ws 0 (by simpa using hclean)
+   obtain ⟨rt, hrel0, hcall, hsto, htr, henv, hmut⟩ := call_entry_state (c := c) hw hret fuel (ctxIn W c)
+     callerAddress ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) (st0 := st0)
+     (getD_storage_cover hd (fun _ h => absurd h List.not_mem_nil)) hd.events (.lit callerWord) hlen hargs hclean hK0 rfl
+@@ -762,12 +763,12 @@ theorem source_runC (W : World) (hW : W.Open)
+     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]
+     exact hargs _ (List.getElem_mem _)
+   have hself : ∀ extra : List Nat,
+-      r.target.eval ⟨args ++ extra, slotValue σ, solHash, callerWord⟩ ≠ selfAddress := by
++      r.target.eval ⟨args ++ extra, slotValue σ, solHash, callerWord, 0⟩ ≠ selfAddress := by
+     intro extra
+     rw [htgt, arg_append _ _ _ _ _ (by omega)]
+     simp only [WExpr.eval, Nat.mod_eq_of_lt hargj]
+     exact hnself
+-  obtain ⟨request, kont, hbody, -, -⟩ := callRun_stmt ⟨args, slotValue σ, solHash, callerWord⟩ E ctx
++  obtain ⟨request, kont, hbody, -, -⟩ := callRun_stmt ⟨args, slotValue σ, solHash, callerWord, 0⟩ E ctx
+     fn.params.length rt.state hctxs (hW0 _ rfl) fuel fn.body (initState fn) r k hrk
+     (by simpa using hself []) rt hrel0 rfl
+   obtain ⟨resp, hresp⟩ := Option.isSome_iff_exists.mp (hW.calls [] (snapshotWorld ctx rt.state) request)
+diff --git a/SolidCore/Refinement/Generic/CallStage.lean b/SolidCore/Refinement/Generic/CallStage.lean
+index 17ba3fc..7170364 100644
+--- a/SolidCore/Refinement/Generic/CallStage.lean
++++ b/SolidCore/Refinement/Generic/CallStage.lean
+@@ -224,8 +224,8 @@ theorem callFree_paramGuardsC (T : CTree) : ∀ (ws : List Nat) (i : Nat),
+       simp [CTree.callFree, callFree_paramGuardsC T ws (i + 1)]
+ 
+ theorem CallFacts.extend {sel n : Nat} {args : List Nat} {st : Nat → Nat} {c : Nat} {call : Call}
+-    (hn : args.length = n) (h : CallFacts sel n ⟨args, st, solHash, c⟩ call) (extra : List Nat) :
+-    CallFacts sel n ⟨args ++ extra, st, solHash, c⟩ call where
++    (hn : args.length = n) (h : CallFacts sel n ⟨args, st, solHash, c, 0⟩ call) (extra : List Nat) :
++    CallFacts sel n ⟨args ++ extra, st, solHash, c, 0⟩ call where
+   value := h.value
+   size := h.size
+   args i hi hw := by rw [h.args i hi hw, arg_append _ _ _ _ _ (by omega)]
+@@ -341,7 +341,7 @@ theorem stageC (W : World) (o : Oracle) (hagree : CallsAgree o W) (hW : W.Open)
+   · -- a function with no external call
+     rw [source_runIn W hd (fun _ h => absurd h List.not_mem_nil) hsel hfind ht args hlen' hargs] at hrun
+     cases hrun
+-    have hO : OAns o (fun _ _ => ⟨false, []⟩) ⟨args, slotValue σ, solHash, callerWord⟩ f.n T2 := by
++    have hO : OAns o (fun _ _ => ⟨false, []⟩) ⟨args, slotValue σ, solHash, callerWord, 0⟩ f.n T2 := by
+       intro r2 ws2 n' hr
+       obtain ⟨r1, ws1, h1, -, -⟩ := (CTree.agree_sound hag _ (fun _ _ => ⟨false, []⟩)).2.2 r2 ws2 n' hr
+       simp [CTree.reach] at h1
+@@ -407,9 +407,9 @@ theorem stageC (W : World) (o : Oracle) (hagree : CallsAgree o W) (hW : W.Open)
+         exact this
+       rw [runIn_rejected W hd hsel hfind args hargs hdec σ] at hrun
+       cases hrun
+-      have hcl : argsClean ws ((⟨args, slotValue σ, solHash, callerWord⟩ : Val).args.drop 0) = false := by
++      have hcl : argsClean ws ((⟨args, slotValue σ, solHash, callerWord, 0⟩ : Val).args.drop 0) = false := by
+         simpa using hclean
+-      have hO : OAns o (fun _ _ => ⟨false, []⟩) ⟨args, slotValue σ, solHash, callerWord⟩ f.n T2 := by
++      have hO : OAns o (fun _ _ => ⟨false, []⟩) ⟨args, slotValue σ, solHash, callerWord, 0⟩ f.n T2 := by
+         intro r2 ws2 n' hr
+         obtain ⟨r1, ws1, h1, -, -⟩ := (CTree.agree_sound hag _ (fun _ _ => ⟨false, []⟩)).2.2 r2 ws2 n' hr
+         rw [paramGuardsC_reach _ _ hargsW, hcl] at h1
+diff --git a/SolidCore/Refinement/Generic/CanonCmp.lean b/SolidCore/Refinement/Generic/CanonCmp.lean
+index ef14f11..cc833b0 100644
+--- a/SolidCore/Refinement/Generic/CanonCmp.lean
++++ b/SolidCore/Refinement/Generic/CanonCmp.lean
+@@ -70,6 +70,8 @@ def WExpr.cmp : WExpr → WExpr
+   | .sel c a b => .sel c.cmp a.cmp b.cmp
+   | .hash a b => .hash a.cmp b.cmp
+   | .caller => .caller
++  | .callValue => .callValue
++  | .wordHash a => .wordHash a.cmp
+ 
+ theorem WExpr.eval_cmp (ρ : Val) : ∀ e : WExpr, e.cmp.eval ρ = e.eval ρ
+   | .lit _ => rfl
+@@ -83,6 +85,8 @@ theorem WExpr.eval_cmp (ρ : Val) : ∀ e : WExpr, e.cmp.eval ρ = e.eval ρ
+     simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ c, WExpr.eval_cmp ρ a, WExpr.eval_cmp ρ b]
+   | .hash a b => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ a, WExpr.eval_cmp ρ b]
+   | .caller => rfl
++  | .callValue => rfl
++  | .wordHash a => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ a]
+ 
+ /-- A byte of output, its word's comparisons in the one spelling. -/
+ def OByte.cmp : OByte → OByte
+@@ -290,6 +294,8 @@ def WExpr.arith : WExpr → WExpr
+   | .sel c a b => .sel c.arith a.arith b.arith
+   | .hash a b => .hash a.arith b.arith
+   | .caller => .caller
++  | .callValue => .callValue
++  | .wordHash a => .wordHash a.arith
+ 
+ theorem WExpr.eval_arith (ρ : Val) : ∀ e : WExpr, e.arith.eval ρ = e.eval ρ
+   | .lit _ => rfl
+@@ -309,6 +315,8 @@ theorem WExpr.eval_arith (ρ : Val) : ∀ e : WExpr, e.arith.eval ρ = e.eval ρ
+       WExpr.eval_arith ρ b]
+   | .hash a b => by simp only [WExpr.arith, WExpr.eval, WExpr.eval_arith ρ a, WExpr.eval_arith ρ b]
+   | .caller => rfl
++  | .callValue => rfl
++  | .wordHash a => by simp only [WExpr.arith, WExpr.eval, WExpr.eval_arith ρ a]
+ 
+ /-- A byte of output, its word's arithmetic in the one spelling. -/
+ def OByte.arith : OByte → OByte
+diff --git a/SolidCore/Refinement/Generic/LoopErr.lean b/SolidCore/Refinement/Generic/LoopErr.lean
+index af6d752..3781430 100644
+--- a/SolidCore/Refinement/Generic/LoopErr.lean
++++ b/SolidCore/Refinement/Generic/LoopErr.lean
+@@ -103,7 +103,7 @@ theorem runtime_run_err {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+     (hclean : argsClean ws args = true)
+     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) = .ok (args.map .word))
+-    (hb : ∀ ctx rt, StmtRel ⟨args, slotValue σ, solHash, callerWord⟩ { envOf c.core with facts := argFacts ws 0 } ctx rt
++    (hb : ∀ ctx rt, StmtRel ⟨args, slotValue σ, solHash, callerWord, 0⟩ { envOf c.core with facts := argFacts ws 0 } ctx rt
+       (initState fn) → ∃ e, Stmt.eval fuel c.core.table ctx rt fn.body = .done (.error e)) :
+     runtimeRun fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } = none := by
+   unfold runtimeRun runtimeResult?
+@@ -115,7 +115,7 @@ theorem runtime_run_err {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List
+     (st0 := { State.empty with
+       storage := σ.foldl (fun acc kv => StorageMap.insertLoop acc kv.1 kv.2) State.empty.storage })
+     (getD_storage_empty σ) rfl
+-    (.lit callerWord) hlen hargs hclean (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0 (by simpa using hclean)) rfl
++    (.lit callerWord) hlen hargs hclean (argFacts_hold ⟨args, slotValue σ, solHash, callerWord, 0⟩ hargs ws 0 (by simpa using hclean)) rfl
+   rw [argVals_words' (fun ty hty => by
+       obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hty
+       exact hwT.2 p hp) (by simpa using hlen)] at hcall
+diff --git a/SolidCore/Refinement/Generic/LoopRun.lean b/SolidCore/Refinement/Generic/LoopRun.lean
+index bc51060..9f3d651 100644
+--- a/SolidCore/Refinement/Generic/LoopRun.lean
++++ b/SolidCore/Refinement/Generic/LoopRun.lean
+@@ -74,12 +74,12 @@ theorem runtime_run_clean {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : Lis
+     (hclean : argsClean ws args = true)
+     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) = .ok (args.map .word)) :
+     runtimeRun fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
++      some (T.eval ⟨args, slotValue σ, solHash, callerWord, 0⟩).obs := by
+   unfold runtimeRun runtimeResult?
+   simp only [Dirty.bytes_calldata]
+   have hwT := widthsOf_T hw
+   exact And.right (abi_clean hsel hfind hwT.1 (retBinding_of_word hret) fuel _ callerAddress (getD_storage_empty σ) rfl
+-    (.lit callerWord) hlen hargs (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0 (by simpa using hclean)) rfl (tagsOk_of_words (words_of_widths hw hret))
++    (.lit callerWord) hlen hargs (argFacts_hold ⟨args, slotValue σ, solHash, callerWord, 0⟩ hargs ws 0 (by simpa using hclean)) rfl (tagsOk_of_words (words_of_widths hw hret))
+     (by rw [tyVals_params hw hlen]; exact hdec) hT (fun rt hrel => hb _ _ rt hrel) _ rfl)
+ 
+ /-- info: 'SolidCore.Refinement.Generic.Loop.runtime_run_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+diff --git a/SolidCore/Refinement/Generic/LoopStmt.lean b/SolidCore/Refinement/Generic/LoopStmt.lean
+index c7956a1..d6dcc51 100644
+--- a/SolidCore/Refinement/Generic/LoopStmt.lean
++++ b/SolidCore/Refinement/Generic/LoopStmt.lean
+@@ -23,6 +23,7 @@ theorem StmtRel.congr {ρ ρ' : Val} {E : EraseEnv} {ctx : Context} {rt : Runtim
+     (store : ∀ k, k < wordSize → Writes.store ρ S.writes k = Writes.store ρ' S'.writes k)
+     (logs : S.logs.map (Log.eval ρ) = S'.logs.map (Log.eval ρ'))
+     (caller : S.caller.eval ρ = S'.caller.eval ρ' := by rfl)
++    (callValue : S.callValue.eval ρ = S'.callValue.eval ρ' := by rfl)
+     (hmem : ∀ id ws', S'.mem.lookup id = some ws' →
+       ∃ ws, S.mem.lookup id = some ws ∧ memArr ρ ws = memArr ρ' ws' := by intro _ _ h; cases h)
+     (hnext : ∀ k, S'.next = some k → S.next = some k := by intro _ h; cases h) :
+@@ -31,6 +32,7 @@ theorem StmtRel.congr {ρ ρ' : Val} {E : EraseEnv} {ctx : Context} {rt : Runtim
+     events := h.events
+     checked := h.checked
+     sender := h.sender.trans caller
++    callValue := h.callValue.trans callValue
+     hash := hash
+     ok := ok
+     frames := h.frames.trans frames
+diff --git a/SolidCore/Refinement/Generic/RuntimeFrom.lean b/SolidCore/Refinement/Generic/RuntimeFrom.lean
+new file mode 100644
+index 0000000..77e3419
+--- /dev/null
++++ b/SolidCore/Refinement/Generic/RuntimeFrom.lean
+@@ -0,0 +1,119 @@
++import SolidCore.Refinement.Generic.StageFrom
++import SolidCore.Refinement.Generic.LoopRun
++
++namespace SolidCore.Refinement.Generic.Loop
++
++open SolidCore.Solidity SolidCore.Solidity.Source SolidCore.Refinement SolidCore.Refinement.Generic
++
++/-- The symbolic erasure describes the actual Solidity ABI interpreter at an arbitrary
++caller and starting runtime storage. A dirty argument produces the ABI rejection. -/
++theorem runtime_run_from_value (a : Nat) (ha : a < 2 ^ 160)
++    (value : Nat) (hv : value < 2 ^ 256)
++    {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
++    {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
++    (hfind : c.core.findFunctionBySelector? sel = some fn) {T : Tree}
++    (hT : eraseFnSymValue .callValue (envOf c.core) fuel fn = some T) (args : List Nat)
++    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
++    (hacc : fn.acceptsValue value = true) :
++    runtimeRunFrom a fuel c { calldata := Abi.calldata sel args, callvalue := value, storage := σ } =
++      some (T.eval ⟨args, slotValue σ, solHash, a, value⟩).obs := by
++  unfold eraseFnSymValue at hT
++  split at hT
++  · simp at hT
++  rename_i ws hw
++  split at hT
++  case isFalse => simp at hT
++  rename_i hret'
++  obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
++  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
++  obtain ⟨b, hb, t, ht, rfl⟩ := hT
++  rw [paramGuards_eval ⟨args, slotValue σ, solHash, a, value⟩ t hargs ws 0, List.drop_zero]
++  have hdec := decode_argsT hw args hlen hargs
++  unfold runtimeRunFrom runtimeResultFrom?
++  simp only [Dirty.bytes_calldata]
++  by_cases hclean : argsClean ws args = true
++  · rw [if_pos hclean] at hdec ⊢
++    have hcw : SolidCore.Solidity.Shared.norm a =
++        WExpr.caller.eval ⟨args, slotValue σ, solHash, a, value⟩ := by
++      simp only [WExpr.eval, SolidCore.Solidity.Shared.norm, modulus_eq]
++    have hcv : SolidCore.Solidity.Shared.norm value =
++        WExpr.callValue.eval ⟨args, slotValue σ, solHash, a, value⟩ := by
++      simp only [WExpr.eval, SolidCore.Solidity.Shared.norm, modulus_eq]
++    exact And.right (abi_clean_value hsel hfind hw hret fuel _ a value .callValue
++      (getD_storage_empty σ) rfl .caller hlen hargs
++      ((argFacts_hold ⟨args, slotValue σ, solHash, a, value⟩ hargs ws 0
++        (by simpa using hclean)).cons (callerFact_eval ⟨args, slotValue σ, solHash, a, value⟩ ha))
++      hcw hcv hacc htags hdec ht (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel) _ rfl)
++  · rw [if_neg hclean] at hdec ⊢
++    simp only [ABI.Contract.callCalldataAtFromWithContext?, Dirty.readSelector_calldata _ hsel,
++      hfind]
++    rw [show ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args).drop
++      ABI.selectorBytes = Dirty.argBytes args by
++      simp [ABI.selectorBytes, EthLib.Base.natToBytes_length], hdec]
++    simp [ABI.Contract.revertedCall?, ABI.Contract.encodeRevertData?, bind, Option.bind,
++      Source.observe, Abi.rejected, Tree.eval, Res.obs]
++
++
++/-- The symbolic erasure describes the actual Solidity ABI interpreter at an arbitrary
++caller, value and starting runtime storage, for an empty-calldata receive call. -/
++theorem runtime_run_from_receive_value (a : Nat) (ha : a < 2 ^ 160)
++    (value : Nat) (hv : value < 2 ^ 256)
++    {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
++    {fn : FunctionDef} (hfind : ABI.Contract.findReceive? c.core = some fn) (hparams : fn.params = [])
++    {T : Tree} (hT : eraseFnSymValue .callValue (envOf c.core) fuel fn = some T)
++    (hacc : fn.acceptsValue value = true) :
++    runtimeRunFrom a fuel c
++      ({ calldata := (⟨#[]⟩ : ByteArray), callvalue := value, storage := σ } : Call) =
++      some (T.eval ⟨[], slotValue σ, solHash, a, value⟩).obs := by
++  unfold eraseFnSymValue at hT
++  split at hT
++  · simp at hT
++  rename_i ws hw
++  split at hT
++  case isFalse => simp at hT
++  rename_i hret'
++  obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
++  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
++  obtain ⟨b, hb, t, ht, rfl⟩ := hT
++  have hcw : SolidCore.Solidity.Shared.norm a =
++      WExpr.caller.eval ⟨[], slotValue σ, solHash, a, value⟩ := by
++    simp only [WExpr.eval, SolidCore.Solidity.Shared.norm, modulus_eq]
++  have hcv : SolidCore.Solidity.Shared.norm value =
++      WExpr.callValue.eval ⟨[], slotValue σ, solHash, a, value⟩ := by
++    simp only [WExpr.eval, SolidCore.Solidity.Shared.norm, modulus_eq]
++  have hws : ws = [] := by
++    rw [hparams] at hw
++    cases hc : fn.paramAbiCleanups <;> simp_all [widthsOfT]
++  subst hws
++  have hK : Facts.Hold ⟨[], slotValue σ, solHash, a, value⟩
++      (callerFact :: argFacts [] 0) := by
++    exact (argFacts_hold ⟨[], slotValue σ, solHash, a, value⟩ (by simp) [] 0 (by rfl)).cons
++      (callerFact_eval ⟨[], slotValue σ, solHash, a, value⟩ ha)
++  unfold runtimeRunFrom runtimeResultFrom?
++  have hnil : (⟨#[]⟩ : ByteArray).data.toList.map (fun x : UInt8 => x.toNat) = [] := rfl
++  rw [hnil]
++  have hsel : ABI.readSelector? [] = none := rfl
++  simp only [ABI.Contract.callCalldataAtFromWithContext?, hsel]
++  exact And.right (abi_receive_value (base :=
++      { c.core.context with sender := callerAddress, self := selfAddress, value := value })
++    (st0 := { State.empty with
++      storage := σ.foldl (fun acc kv => StorageMap.insertLoop acc kv.1 kv.2) State.empty.storage })
++    hfind hparams hw hret fuel a value hv .callValue
++    (getD_storage_empty σ) rfl .caller hK hcw hcv hacc htags ht
++    (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel)
++    ({ calldata := (⟨#[]⟩ : ByteArray), callvalue := value, storage := σ } : Call) rfl rfl)
++
++/-- The symbolic erasure describes the actual Solidity ABI interpreter at an arbitrary
++caller and starting runtime storage, with no value. -/
++theorem runtime_run_from (a : Nat) (ha : a < 2 ^ 160)
++    {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
++    {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
++    (hfind : c.core.findFunctionBySelector? sel = some fn) {T : Tree}
++    (hT : eraseFnSymValue .callValue (envOf c.core) fuel fn = some T) (args : List Nat)
++    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256) :
++    runtimeRunFrom a fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
++      some (T.eval ⟨args, slotValue σ, solHash, a, 0⟩).obs :=
++  runtime_run_from_value a ha 0 (by decide) hsel hfind hT
++    args hlen hargs (by simp [FunctionDef.acceptsValue, wordEq])
++
++end SolidCore.Refinement.Generic.Loop
+diff --git a/SolidCore/Refinement/Generic/Simp.lean b/SolidCore/Refinement/Generic/Simp.lean
+index d074ebd..b35396a 100644
+--- a/SolidCore/Refinement/Generic/Simp.lean
++++ b/SolidCore/Refinement/Generic/Simp.lean
+@@ -219,6 +219,8 @@ def bound (K : Facts) : WExpr → Nat
+   | .sel _ a b => max (bound K a) (bound K b)
+   | .hash a b => K.bound (.hash a b)
+   | .caller => K.bound .caller
++  | .callValue => K.bound .callValue
++  | .wordHash a => K.bound (.wordHash a)
+ 
+ theorem orBound_sound {a b x y : Nat} (ha : a ≤ x) (hb : b ≤ y) {f : Nat → Nat → Nat}
+     (hf : ∀ n, a < 2 ^ n → b < 2 ^ n → f a b < 2 ^ n) (v : Nat) (hv : v < wordSize)
+@@ -314,6 +316,8 @@ theorem bound_sound {ρ : Val} {K : Facts} (h : K.Hold ρ) : ∀ e : WExpr, e.ev
+   | .sinit k => Facts.bound_sound h _
+   | .hash a b => Facts.bound_sound h _
+   | .caller => Facts.bound_sound h _
++  | .callValue => Facts.bound_sound h _
++  | .wordHash _ => Facts.bound_sound h _
+   | .sel c a b => by
+     simp only [bound, WExpr.eval]
+     have := bound_sound h a
+@@ -419,6 +423,8 @@ def WExpr.simp (K : Facts) : WExpr → WExpr
+       | none => .sel (c.simp K) (a.simp K) (b.simp K)
+   | .hash a b => .hash (a.simp K) (b.simp K)
+   | .caller => .caller
++  | .callValue => .callValue
++  | .wordHash a => .wordHash (a.simp K)
+ 
+ theorem eval_sAndLit {ρ : Val} {K : Facts} (h : K.Hold ρ) (a : WExpr) {m : Nat}
+     (hm : m < wordSize) : (sAndLit K a m).eval ρ = (WExpr.bin .and a (.lit m)).eval ρ := by
+@@ -663,6 +669,8 @@ theorem WExpr.eval_simp {ρ : Val} {K : Facts} (h : K.Hold ρ) : ∀ e : WExpr,
+   | .sinit k => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h k]
+   | .hash a b => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h a, WExpr.eval_simp h b]
+   | .caller => rfl
++  | .callValue => rfl
++  | .wordHash a => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h a]
+   | .sel c a b => by
+     have hc := WExpr.eval_simp h c
+     simp only [WExpr.simp]
+diff --git a/SolidCore/Refinement/Generic/Source.lean b/SolidCore/Refinement/Generic/Source.lean
+index 4533cb7..72b0120 100644
+--- a/SolidCore/Refinement/Generic/Source.lean
++++ b/SolidCore/Refinement/Generic/Source.lean
+@@ -250,6 +250,8 @@ structure SymState where
+   logs : List Log
+   /-- The word `msg.sender` erases to: `callerWord`, or the symbolic `WExpr.caller`. -/
+   caller : WExpr := .lit callerWord
++  /-- The word `msg.value` erases to: zero, or the symbolic `WExpr.callValue`. -/
++  callValue : WExpr := .lit 0
+   /-- The call's locals that SolidCore holds as typed values other than words (`int256` and
+   `bytes32` parameters), by name: the erasure reads, assigns and declares none of them as a word. -/
+   tags : Tags := []
+@@ -519,6 +521,7 @@ theorem boolish_le (ρ : Val) : ∀ v : WExpr, boolish v = true → v.eval ρ 
+     rcases (show x = 0 ∨ x = 1 by omega) with rfl | rfl <;>
+       rcases (show y = 0 ∨ y = 1 by omega) with rfl | rfl <;> decide
+   | .lit _, h | .arg _, h | .init _, h | .sinit _, h | .sel _ _ _, h | .hash _ _, h | .caller, h
++  | .callValue, h | .wordHash _, h
+   | .un .not _, h | .bin .add _ _, h | .bin .sub _ _, h | .bin .mul _ _, h | .bin .div _ _, h
+   | .bin .xor _ _, h | .bin .shl _ _, h | .bin .shr _ _, h | .bin .byte _ _, h => by
+     simp [boolish] at h
+@@ -549,6 +552,7 @@ def eraseAtom (S : SymState) : Expr → Option WExpr
+   | .word n => some (.lit n)
+   | .var x => S.word? x
+   | .caller => some S.caller
++  | .callValue => some S.callValue
+   | _ => none
+ 
+ /-- `uint256(keccak256(abi.encode(x, y)))` of two `uint256` atoms: the hash of their two words,
+@@ -626,6 +630,7 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
+   | .word n => some ([], .lit n)
+   | .var x => (S.word? x).map fun e => ([], e)
+   | .caller => some ([], S.caller)
++  | .callValue => some ([], S.callValue)
+   | .castOp .uintCleanup b e => do
+     let (gs, v) ← eraseExpr fields S e
+     if b = 256 then some (gs, v)
+@@ -1107,6 +1112,7 @@ structure ExprRel (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
+   fields : ctx.storageFields = fields
+   checked : ctx.checked = true
+   sender : ctx.sender = S.caller.eval ρ
++  callValue : ctx.value = S.callValue.eval ρ
+   hash : ρ.hash = solHash
+   ok : ρ.Ok
+   locals : ∀ x e, S.word? x = some e → rt.lookupLocal? x = some (.word (e.eval ρ))
+@@ -1789,6 +1795,12 @@ theorem eval_atom {ρ : Val} {fields : List StorageField} {ctx : Context} {rt :
+     simp only [Expr.evalFuel, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+       hrel.sender]
+     rfl
++  | callValue =>
++    simp only [eraseAtom, Option.some.injEq] at h
++    subst h
++    simp only [Expr.evalFuel, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
++      hrel.callValue]
++    rfl
+   | _ => simp [eraseAtom] at h
+ 
+ theorem hashPair?_spec {S : SymState} {b : Nat} {e : Expr} {v : WExpr} (h : hashPair? S b e = some v) :
+@@ -2429,6 +2441,10 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
+     simp only [eraseExpr, Option.some.injEq, Prod.mk.injEq] at h
+     obtain ⟨rfl, rfl⟩ := h
+     exact eval_atom hrel rfl n
++  | callValue =>
++    simp only [eraseExpr, Option.some.injEq, Prod.mk.injEq] at h
++    obtain ⟨rfl, rfl⟩ := h
++    exact eval_atom hrel rfl n
+   | storageRead m x idx =>
+     cases m
+     case element =>
 diff --git a/SolidCore/Refinement/Generic/SourceCall.lean b/SolidCore/Refinement/Generic/SourceCall.lean
-index b069752..1dac893 100644
+index b069752..4c8cc40 100644
 --- a/SolidCore/Refinement/Generic/SourceCall.lean
 +++ b/SolidCore/Refinement/Generic/SourceCall.lean
-@@ -218,6 +218,8 @@ def leafTree (fn : FunctionDef) (K : Facts) : Leaf → Option Tree
+@@ -218,6 +218,10 @@ def leafTree (fn : FunctionDef) (K : Facts) : Leaf → Option Tree
    | .reverted .empty => some (.halt false [] [] [])
    | .reverted (.panic c) => some (.halt false (panicBytes c) [] [])
    | .reverted (.error m) => (errorBytes m).map fun bs => .halt false bs [] []
 +  | .reverted (.custom _ code ws) =>
 +    some (.halt false ((ABI.encodeSelector code).map .lit ++ ws.flatMap wordOBytes) [] [])
-
++  | .reverted (.raw bs) =>
++    some (.halt false (bs.map fun b => .lit b) [] [])
+ 
  /-- The call's tree from its body's branch tree. -/
  def brTree (fn : FunctionDef) (K : Facts) : Br → Option Tree
 diff --git a/SolidCore/Refinement/Generic/SourceRun.lean b/SolidCore/Refinement/Generic/SourceRun.lean
-index 1a8e1be..5fff0cf 100644
+index 1a8e1be..da1fe75 100644
 --- a/SolidCore/Refinement/Generic/SourceRun.lean
 +++ b/SolidCore/Refinement/Generic/SourceRun.lean
+@@ -10,7 +10,7 @@ import SolidCore.Refinement.AbiStatic
+ selector `sel` (call data `Abi.calldata sel args`, any argument words below `2 ^ 256`, no value,
+ initial storage `σ`) to a contract whose constructor leaves the storage entries `s` and no logs,
+ when `σ` writes every slot `s` does (`Covers s σ`), SolidCore's `Source.run` shows
+-`(T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs`, where `T` is the erasure `eraseFn` of `fn` in the
++`(T.eval ⟨args, slotValue σ, solHash, callerWord, 0⟩).obs`, where `T` is the erasure `eraseFn` of `fn` in the
+ contract's `EraseEnv` (`envOf`: its storage fields, events and function table): the call's
+ argument words, its storage, and SolidCore's slot hash `solHash`.
+ 
 @@ -36,7 +36,7 @@ open SolidCore.Solidity SolidCore.Solidity.Source SolidCore.Refinement
  /-- The erasure environment of a contract: its storage fields, its events and its function
  table. -/
  def envOf (core : Contract) : EraseEnv :=
 -  { fields := core.storageFields, events := core.eventDecls, tbl := core.table }
 +  { fields := core.storageFields, events := core.eventDecls, tbl := core.table, errors := core.errorDecls }
-
+ 
  /-! ## The shape of the parameters -/
-
-@@ -1488,7 +1488,8 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
+ 
+@@ -1478,26 +1478,29 @@ theorem eraseFn_widths {E : EraseEnv} {fuel : Nat} {fn : FunctionDef} {T : Tree}
+ `st0` whose slots hold `slotValue σ` and which has no logs, a function of the fragment starts its
+ body from a runtime related to its first symbolic state with the caller `cw`, the sender's word,
+ and the call is the body's run turned into the call's result. -/
+-theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
++theorem call_entry_value {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
+     (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+     (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) (fuel : Nat)
+-    (base : Source.Context) (a : Nat)
++    (base : Source.Context) (a : Nat) (value : Nat) (cv : WExpr)
+     (bytes : List Nat) {st0 : Source.State} {σ : List (Nat × Nat)}
+     (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+     {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
      (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
      (hclean : argsClean ws args = true)
-     (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+-    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
 -    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩) :
-+    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
+-    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+-        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
+-        { initState fn with caller := cw } ∧
+-      fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes)
++    (hK : K.Hold ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hcv : SolidCore.Solidity.Shared.norm value = cv.eval ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hacc : fn.acceptsValue value = true)
 +    (herr : base.errorDecls = c.core.errorDecls := by rfl) :
-     ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
-         (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
-         { initState fn with caller := cw } ∧
-@@ -1523,7 +1524,7 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
++    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc, value⟩ { envOf c.core with facts := K }
++        (ABI.Contract.callContextAtWithBase c.core base selfAddress a value bytes) rt
++        { initState fn with caller := cw, callValue := cv } ∧
++      fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a value bytes)
+         st0 (argVals (fn.params.map BindingDecl.ty) args) =
+         some (fn.callBodyResult st0 <$> Stmt.eval fuel c.core.table
+-          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt fn.body) := by
+-  set ctx := ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes with hctx
+-  set ρ : Val := ⟨args, slotValue σ, solHash, rc⟩ with hρ
++          (ABI.Contract.callContextAtWithBase c.core base selfAddress a value bytes) rt fn.body) := by
++  set ctx := ABI.Contract.callContextAtWithBase c.core base selfAddress a value bytes with hctx
++  set ρ : Val := ⟨args, slotValue σ, solHash, rc, value⟩ with hρ
+   have hr : ∀ r ∈ fn.returns, retBinding r = true := fun r hr => List.all_eq_true.mp hret r hr
+   have htg := tagsOk_spec htags
+   have hframe : fn.initialFrame? (argVals (fn.params.map BindingDecl.ty) args) =
+@@ -1514,16 +1517,20 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
+         frameOfT ρ (fnTags fn) A ++ frameOfT ρ (fnTags fn) B := by
+       intro A B; simp [frameOfT, List.map_append]
+     simp only [FunctionDef.initialFrame?, h0, FunctionDef.returnDefaultBindings, ← hd, happ]
+-  have hacc : fn.acceptsValue ctx.value = true := by
+-    simp [hctx, ABI.Contract.callContextAtWithBase, SolidCore.Solidity.Shared.norm,
+-      FunctionDef.acceptsValue, wordEq]
++  have hacc' : fn.acceptsValue ctx.value = true := by
++    rw [hctx]
++    simpa [ABI.Contract.callContextAtWithBase, FunctionDef.acceptsValue, wordEq,
++      SolidCore.Solidity.Shared.norm, modulus_eq] using hacc
+   refine ⟨{ state := { st0 with
+               selfBalance := SolidCore.Solidity.Shared.addWord
+                 (SolidCore.Solidity.Shared.Account.balanceAt ctx.accountBalances ctx.self) ctx.value
                worldMutatedSinceAdoption := true }
              locals := [frameOfT ρ (fnTags fn)
                (paramLocals fn.params 0 ++ fn.returns.map fun r => (r.name, .lit 0))] },
 -    { fields := rfl, events := rfl, checked := rfl, sender := hcw, hash := rfl,
-+    { fields := rfl, events := rfl, errors := herr, checked := rfl, sender := hcw, hash := rfl,
++    { fields := rfl, events := rfl, errors := herr, checked := rfl, sender := hcw,
++      callValue := by
++        rw [hctx]
++        simpa [ABI.Contract.callContextAtWithBase, initState, WExpr.eval] using hcv, hash := rfl,
        ok := slotValue_store σ, frames := rfl, facts := hK
        store := fun k _ => by
          simp only [State.loadSlot, StorageMap.lookup?, initState, Writes.store, hρ, ← hstore k,
-@@ -1537,6 +1538,39 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
+@@ -1535,45 +1542,272 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
+         simp only [initState, Option.some.injEq] at hk
+         subst hk
          rfl }, ?_⟩
-   simp only [FunctionDef.call, FunctionDef.evalBodyEntry, hacc, hframe, if_true, Option.map_some]
-
+-  simp only [FunctionDef.call, FunctionDef.evalBodyEntry, hacc, hframe, if_true, Option.map_some]
++  simp only [FunctionDef.call, FunctionDef.evalBodyEntry, hacc', hframe, if_true, Option.map_some]
++
++/-- **The entry of a call on clean argument words**: from any base context, sender `a` and state
++`st0` whose slots hold `slotValue σ` and which has no logs, a function of the fragment starts its
++body from a runtime related to its first symbolic state with the caller `cw`, the sender's word,
++and the call is the body's run turned into the call's result. -/
++theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
++    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
++    (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) (fuel : Nat)
++    (base : Source.Context) (a : Nat)
++    (bytes : List Nat) {st0 : Source.State} {σ : List (Nat × Nat)}
++    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
++    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
++    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
++    (hclean : argsClean ws args = true)
++    (hK : K.Hold ⟨args, slotValue σ, solHash, rc, 0⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc, 0⟩)
++    (herr : base.errorDecls = c.core.errorDecls := by rfl) :
++    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc, 0⟩ { envOf c.core with facts := K }
++        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
++        { initState fn with caller := cw } ∧
++      fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes)
++        st0 (argVals (fn.params.map BindingDecl.ty) args) =
++        some (fn.callBodyResult st0 <$> Stmt.eval fuel c.core.table
++          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt fn.body) := by
++  exact call_entry_value (c := c) hw hret htags fuel base a 0 (.lit 0) bytes hstore hev cw hlen hargs
++    hclean hK hcw (by simp [SolidCore.Solidity.Shared.norm, modulus_eq, WExpr.eval])
++    (by simp [FunctionDef.acceptsValue, wordEq]) herr
++
 +private theorem encode_error_words (ρ : Val) {K : Facts} (hK : K.Hold ρ)
 +    {tys : List Source.Ty} {ws : List WExpr}
 +    (h : evOk K (tys.map fun ty => ⟨ty, false⟩) ws = true) :
@@ -80,29 +632,258 @@ index 1a8e1be..5fff0cf 100644
 +  simp only [List.map_map, ABI.encodeSelector, wordToBytesBE_eq, Function.comp_def, OByte.eval,
 +    Nat.mod_mod]
 +
++/-- **A receive call on empty calldata shows its body's tree**: the fallback-free receive path of
++SolidCore's ABI dispatcher. -/
++theorem abi_receive_value {c : TypeCheck.CheckedContract}
++    {fn : FunctionDef} (hfind : ABI.Contract.findReceive? c.core = some fn) (hparams : fn.params = [])
++    {ws : List Nat} (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
++    (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context) (a : Nat)
++    (value : Nat) (hvalue : value < 2 ^ 256) (cv : WExpr)
++    {st0 : Source.State} {σ : List (Nat × Nat)}
++    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
++    {K : Facts} {rc : Nat} (cw : WExpr)
++    (hK : K.Hold ⟨[], slotValue σ, solHash, rc, value⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨[], slotValue σ, solHash, rc, value⟩)
++    (hcv : SolidCore.Solidity.Shared.norm value = cv.eval ⟨[], slotValue σ, solHash, rc, value⟩)
++    (hacc : fn.acceptsValue value = true)
++    (htags : tagsOk fn = true)
++    {b : Br} {T : Tree} (hT : brTree fn K b = some T)
++    (hb : ∀ rt, StmtRel ⟨[], slotValue σ, solHash, rc, value⟩ { envOf c.core with facts := K }
++        (ABI.Contract.callContextAtWithBase c.core base selfAddress a value []) rt
++        { initState fn with caller := cw, callValue := cv } →
++      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a value []) rt fn.body =
++          .done (.ok r) ∧
++        LeafRel ⟨[], slotValue σ, solHash, rc, value⟩ { envOf c.core with facts := K }
++          (ABI.Contract.callContextAtWithBase c.core base selfAddress a value []) r
++          (b.eval ⟨[], slotValue σ, solHash, rc, value⟩))
++    (call : Call) (hcs : call.storage = σ)
++    (herr : base.errorDecls = c.core.errorDecls := by rfl) :
++    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a value []) st0 [] =
++        some (.done (.ok R))) ∧
++      Option.map (Source.observe call)
++        (ABI.Contract.callReceiveOrFallbackAtFromWithContext? fuel c.core base st0 selfAddress a value []) =
++        some (T.eval ⟨[], slotValue σ, solHash, rc, value⟩).obs := by
++  set ρ : Val := ⟨[], slotValue σ, solHash, rc, value⟩ with hρ
++  have hρok : ρ.Ok := slotValue_store σ
++  have hws : ws = [] := by
++    rw [hparams] at hw
++    cases hc : fn.paramAbiCleanups <;> simp_all [widthsOfT]
++  subst hws
++  have hclean : argsClean [] [] = true := rfl
++  obtain ⟨rt, hrel, hcall⟩ := call_entry_value (c := c) hw hret htags fuel base a value cv []
++    hstore hev cw (by simp [hparams]) (by simp) hclean hK hcw hcv hacc herr
++  obtain ⟨r, hrun, hleaf⟩ := hb rt hrel
++  rw [hrun] at hcall
++  rw [hparams] at hcall
++  simp only [List.map_nil, argVals] at hcall
++  refine ⟨⟨_, hcall⟩, ?_⟩
++  simp only [ABI.Contract.callReceiveOrFallbackAtFromWithContext?, List.isEmpty_nil, if_true,
++    hfind]
++  have hcall' : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
++      selfAddress a value []) st0 [] = some (fn.callBodyResult st0 r) := by
++    simp only [FunctionDef.call?, hcall]
++    rfl
++  have hcallT : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
++      selfAddress a value []) st0 [] = some (fn.callBodyResult st0 r) := hcall'
++  obtain ⟨T', hT', hTe⟩ := brTree_eval fn K ρ b T hT
++  rw [if_pos hacc, hcallT, ← hTe]
++  generalize b.eval ρ = l at hT' hleaf
++  cases l with
++  | normal S =>
++    cases r <;> simp only [LeafRel] at hleaf
++    rename_i rt
++    simp only [leafTree, Option.bind_eq_bind, Option.bind_eq_some_iff] at hT'
++    obtain ⟨ws, hws, hT'⟩ := hT'
++    split at hT'
++    case isFalse => simp at hT'
++    rename_i hok
++    simp only [Option.some.injEq] at hT'
++    subst hT'
++    simp only [FunctionDef.callBodyResult, FunctionDef.collectReturns, collectReturnBindings,
++      collect_vals ρ rt S hK hleaf fn.returns ws hok hws, untag_vals ρ _ ws hK hok,
++      encode_vals ρ hK fn.returns _ ws hok, bind, Option.bind, Option.map_some]
++    simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
++      hleaf.logs, Option.some.injEq, Observable.mk.injEq, true_and]
++    funext slot
++    exact loadSlot_eq _ S.writes ρ hρok hleaf.store slot
++  | returned S vs ts =>
++    cases r <;> simp only [LeafRel] at hleaf
++    rename_i rt vals
++    obtain ⟨hst', rfl⟩ := hleaf
++    by_cases hv : vs = []
++    · subst hv
++      simp only [retVals_nil_vals]
++      simp only [leafTree, if_true, Option.bind_eq_bind, Option.bind_eq_some_iff] at hT'
++      obtain ⟨ws, hws, hT'⟩ := hT'
++      split at hT'
++      case isFalse => simp at hT'
++      rename_i hok
++      simp only [Option.some.injEq] at hT'
++      subst hT'
++      simp only [FunctionDef.callBodyResult, List.map_nil, List.isEmpty_nil, if_true,
++        FunctionDef.collectReturns, collectReturnBindings,
++        collect_vals ρ rt S hK hst' fn.returns ws hok hws, untag_vals ρ _ ws hK hok,
++        encode_vals ρ hK fn.returns _ ws hok, bind, Option.bind, Option.map_some]
++      simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
++        hst'.logs, Option.some.injEq, Observable.mk.injEq, true_and]
++      funext slot
++      exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
++    · simp only [leafTree, hv, if_false] at hT'
++      split at hT'
++      case isFalse => simp at hT'
++      rename_i hok
++      simp only [Option.some.injEq] at hT'
++      subst hT'
++      have hne : (retVals ρ ts vs).isEmpty = false := by
++        cases vs with
++        | nil => exact absurd rfl hv
++        | cons _ _ => cases ts <;> rfl
++      simp only [FunctionDef.callBodyResult, hne, Bool.false_eq_true, if_false,
++        FunctionDef.coerceReturnValues, coerceReturnBindings,
++        coerce_vals ρ rt hK fn.returns ts vs hok, untag_vals ρ ts vs hK hok,
++        encode_vals ρ hK fn.returns ts vs hok, bind, Option.bind, Option.map_some]
++      simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
++        hst'.logs, Option.some.injEq, Observable.mk.injEq, true_and]
++      funext slot
++      exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
++  | reverted p =>
++    cases r <;> simp only [LeafRel] at hleaf
++    cases p with
++    | empty =>
++      subst hleaf
++      simp only [leafTree, Option.some.injEq] at hT'
++      subst hT'
++      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data,
++        ABI.Contract.encodeRevertData?, Source.observe, Tree.eval, Res.obs, hρ, hcs]
++    | panic c =>
++      subst hleaf
++      simp only [leafTree, Option.some.injEq] at hT'
++      subst hT'
++      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_panic ρ,
++        Source.observe, Tree.eval, Res.obs, hρ, hcs]
++    | error m =>
++      subst hleaf
++      simp only [leafTree, Option.map_eq_some_iff] at hT'
++      obtain ⟨bs, hbs, rfl⟩ := hT'
++      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
++        Source.observe, Tree.eval, Res.obs, hρ, hcs]
++
++    | custom n code ws =>
++      obtain ⟨hr, tys, hd, hok⟩ := hleaf
++      subst hr
++      simp only [leafTree, Option.some.injEq] at hT'
++      subst hT'
++      have hd' : ABI.Contract.findErrorDecl? c.core n = some ⟨n, code, tys⟩ := hd
++      have hu :
++          (ws.map fun w => Value.word (w.eval ρ)).map Value.untagFixedBytes =
++            ws.map fun w => Value.word (w.eval ρ) := by
++        rw [List.map_map]
++        exact List.map_congr_left (fun w _ => by simp [Function.comp_def, Value.untagFixedBytes])
++      have he := encode_error_words ρ hK (tys := tys) (ws := ws) hok
++      simp only [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data,
++        ABI.Contract.encodeRevertData?, hd', Option.bind_eq_bind, Option.bind_some, hu,
++        Tree.eval, Res.obs, List.map_append, selectorBytes_eval]
++      rw [he]
++      simp [bind, Option.bind, Source.observe, hρ, hcs]
++    | raw bs =>
++      subst hleaf
++      simp only [leafTree, Option.some.injEq] at hT'
++      subst hT'
++      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data,
++        ABI.Contract.encodeRevertData?, Source.observe, Tree.eval, Res.obs, hρ, hcs,
++        ABI.normalizeBytes, SolidCore.Solidity.Shared.External.normalizeBytes,
++        SolidCore.Solidity.Shared.External.byte, OByte.eval, List.map_map, Function.comp_def]
++
+ 
  /-- **A call on clean argument words shows its body's tree**: from any base context, sender and
  state as in `call_entry`, a body that runs from every related runtime to the leaf of `b` the
  call's words select makes the call a finished one, and the ABI dispatcher shows the tree `brTree`
-@@ -1566,7 +1600,8 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
-           (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+ makes of `b`. -/
+-theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
++theorem abi_clean_value {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
+     {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+     (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+     (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context) (a : Nat)
++    (value : Nat) (cv : WExpr)
+     {st0 : Source.State} {σ : List (Nat × Nat)}
+     (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+     {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+-    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+-    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
++    (hK : K.Hold ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hcv : SolidCore.Solidity.Shared.norm value = cv.eval ⟨args, slotValue σ, solHash, rc, value⟩)
++    (hacc : fn.acceptsValue value = true)
+     (htags : tagsOk fn = true)
+     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+       .ok (tyVals (fn.params.map BindingDecl.ty) args))
+     {b : Br} {T : Tree} (hT : brTree fn K b = some T)
+-    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+-        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc, value⟩ { envOf c.core with facts := K }
++        (ABI.Contract.callContextAtWithBase c.core base selfAddress a value
+           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
+-        { initState fn with caller := cw } →
+-      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++        { initState fn with caller := cw, callValue := cv } →
++      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a value
+           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
+           .done (.ok r) ∧
+-        LeafRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+-          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++        LeafRel ⟨args, slotValue σ, solHash, rc, value⟩ { envOf c.core with facts := K }
++          (ABI.Contract.callContextAtWithBase c.core base selfAddress a value
              ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
-           (b.eval ⟨args, slotValue σ, solHash, rc⟩))
+-          (b.eval ⟨args, slotValue σ, solHash, rc⟩))
 -    (call : Call) (hcs : call.storage = σ) :
+-    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++          (b.eval ⟨args, slotValue σ, solHash, rc, value⟩))
 +    (call : Call) (hcs : call.storage = σ)
 +    (herr : base.errorDecls = c.core.errorDecls := by rfl) :
-     (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a value
          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
          some (.done (.ok R))) ∧
-@@ -1583,7 +1618,7 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
+       Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
+-        st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+-        some (T.eval ⟨args, slotValue σ, solHash, rc⟩).obs := by
+-  set ρ : Val := ⟨args, slotValue σ, solHash, rc⟩ with hρ
++        st0 selfAddress a value ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
++        some (T.eval ⟨args, slotValue σ, solHash, rc, value⟩).obs := by
++  set ρ : Val := ⟨args, slotValue σ, solHash, rc, value⟩ with hρ
+   have hρok : ρ.Ok := slotValue_store σ
+   have hclean : argsClean ws args = true := by
+     have hd := decode_argsT hw args hlen hargs
+@@ -1581,9 +1815,9 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
+     by_contra hn
+     rw [if_neg hn] at hd
      exact absurd hd (by simp)
-   obtain ⟨rt, hrel, hcall⟩ := call_entry (c := c) hw hret htags fuel base a
+-  obtain ⟨rt, hrel, hcall⟩ := call_entry (c := c) hw hret htags fuel base a
++  obtain ⟨rt, hrel, hcall⟩ := call_entry_value (c := c) hw hret htags fuel base a value cv
      ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) hstore hev cw hlen hargs
 -    hclean hK hcw
-+    hclean hK hcw herr
++    hclean hK hcw hcv hacc herr
    have hbind : BindingDecl.bindArgs? fn.params (tyVals (fn.params.map BindingDecl.ty) args) =
        BindingDecl.bindArgs? fn.params (argVals (fn.params.map BindingDecl.ty) args) :=
      bindArgs_tyVals fn.params args (widthsOf_spec hw).2.2.1 hargs hlen
-@@ -1670,24 +1705,44 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
+@@ -1595,14 +1829,13 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
+     simp [ABI.selectorBytes, EthLib.Base.natToBytes_length]
+   simp only [ABI.Contract.callCalldataAtFromWithContext?, Dirty.readSelector_calldata _ hsel, hfind,
+     hdrop, hdec]
+-  have hacc : fn.acceptsValue 0 = true := by simp [FunctionDef.acceptsValue, wordEq]
+   have hcall' : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
+-      selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
++      selfAddress a value ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
+       (argVals (fn.params.map BindingDecl.ty) args) = some (fn.callBodyResult st0 r) := by
+     simp only [FunctionDef.call?, hcall]
+     rfl
+   have hcallT : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
+-      selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
++      selfAddress a value ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
+       (tyVals (fn.params.map BindingDecl.ty) args) = some (fn.callBodyResult st0 r) := by
+     rw [← hcall']
+     simp only [FunctionDef.call?, FunctionDef.call, FunctionDef.evalBodyEntry,
+@@ -1670,24 +1903,93 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
        exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
    | reverted p =>
      cases r <;> simp only [LeafRel] at hleaf
@@ -126,7 +907,7 @@ index 1a8e1be..5fff0cf 100644
        obtain ⟨bs, hbs, rfl⟩ := hT'
        simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
          Source.observe, Tree.eval, Res.obs, hρ, hcs]
-
+ 
 +    | custom n code ws =>
 +      obtain ⟨hr, tys, hd, hok⟩ := hleaf
 +      subst hr
@@ -144,16 +925,83 @@ index 1a8e1be..5fff0cf 100644
 +        Tree.eval, Res.obs, List.map_append, selectorBytes_eval]
 +      rw [he]
 +      simp [bind, Option.bind, Source.observe, hρ, hcs]
++    | raw bs =>
++      subst hleaf
++      simp only [leafTree, Option.some.injEq] at hT'
++      subst hT'
++      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data,
++        ABI.Contract.encodeRevertData?, Source.observe, Tree.eval, Res.obs, hρ, hcs,
++        ABI.normalizeBytes, SolidCore.Solidity.Shared.External.normalizeBytes,
++        SolidCore.Solidity.Shared.External.byte, OByte.eval, List.map_map, Function.comp_def]
++
++/-- **A call on clean argument words shows its body's tree**: from any base context, sender and
++state as in `call_entry`, a body that runs from every related runtime to the leaf of `b` the
++call's words select makes the call a finished one, and the ABI dispatcher shows the tree `brTree`
++makes of `b`. -/
++theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
++    {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
++    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
++    (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context) (a : Nat)
++    {st0 : Source.State} {σ : List (Nat × Nat)}
++    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
++    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
++    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
++    (hK : K.Hold ⟨args, slotValue σ, solHash, rc, 0⟩)
++    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc, 0⟩)
++    (htags : tagsOk fn = true)
++    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
++      .ok (tyVals (fn.params.map BindingDecl.ty) args))
++    {b : Br} {T : Tree} (hT : brTree fn K b = some T)
++    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc, 0⟩ { envOf c.core with facts := K }
++        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
++        { initState fn with caller := cw } →
++      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
++          .done (.ok r) ∧
++        LeafRel ⟨args, slotValue σ, solHash, rc, 0⟩ { envOf c.core with facts := K }
++          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++            ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
++          (b.eval ⟨args, slotValue σ, solHash, rc, 0⟩))
++    (call : Call) (hcs : call.storage = σ)
++    (herr : base.errorDecls = c.core.errorDecls := by rfl) :
++    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
++        ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
++        some (.done (.ok R))) ∧
++      Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
++        st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
++        some (T.eval ⟨args, slotValue σ, solHash, rc, 0⟩).obs := by
++  exact abi_clean_value (c := c) hsel hfind hw hret fuel base a 0 (.lit 0) hstore hev cw hlen hargs
++    hK hcw (by simp [SolidCore.Solidity.Shared.norm, modulus_eq, WExpr.eval])
++    (by simp [FunctionDef.acceptsValue, wordEq]) htags hdec hT hb call hcs herr
 +
  /-- **SolidCore runs a call of a function of the fragment as its erased tree**, from any storage
  `σ` that writes every slot the constructor's entries `s` write, on any argument words below
  `2 ^ 256`, clean or dirty. -/
+@@ -1698,7 +2000,7 @@ theorem source_run {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.Stat
+     (hT : eraseFn (envOf c.core) fuel fn = some T) (args : List Nat)
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256) :
+     Source.run fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
++      some (T.eval ⟨args, slotValue σ, solHash, callerWord, 0⟩).obs := by
+   unfold eraseFn at hT
+   split at hT
+   · simp at hT
+@@ -1709,7 +2011,7 @@ theorem source_run {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.Stat
+   obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
+   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
+   obtain ⟨b, hb, t, ht, rfl⟩ := hT
+-  rw [paramGuards_eval ⟨args, slotValue σ, solHash, callerWord⟩ t hargs ws 0, List.drop_zero]
++  rw [paramGuards_eval ⟨args, slotValue σ, solHash, callerWord, 0⟩ t hargs ws 0, List.drop_zero]
+   have hdec := decode_argsT hw args hlen hargs
+   by_cases hclean : argsClean ws args = true
+   · rw [if_pos hclean]
 diff --git a/SolidCore/Refinement/Generic/SourceStmt.lean b/SolidCore/Refinement/Generic/SourceStmt.lean
-index 74aa825..3bb68fe 100644
+index 74aa825..9e5e454 100644
 --- a/SolidCore/Refinement/Generic/SourceStmt.lean
 +++ b/SolidCore/Refinement/Generic/SourceStmt.lean
-@@ -6,31 +6,35 @@ import SolidCore.Refinement.Generic.Event
-
+@@ -6,31 +6,38 @@ import SolidCore.Refinement.Generic.Event
+ 
  `eraseStmt` erases a SolidCore statement of the fragment to a `Br`, a tree of branches on words
  whose leaves say how the statement ends: normally with a new symbolic state, by returning words,
 -or by reverting (empty, or `Panic(code)`). `eval_stmt` proves that SolidCore's interpreter runs
@@ -161,16 +1009,16 @@ index 74aa825..3bb68fe 100644
  the statement to the leaf the call's words select, with the runtime related to the leaf's
  symbolic state by `StmtRel`: its locals scope by scope (`frameOf`), its storage as the writes
  over the call's storage, and its logs.
-
+ 
 -The erasure reads the contract through an `EraseEnv`: its storage fields, its events and its
 -table of internal functions, which the relation asks to be the context's and the interpreter's.
 +The erasure reads storage fields, events, errors and internal functions from `EraseEnv`.
 +The relation binds these declarations to the interpreter's context and function table.
  -/
-
+ 
  namespace SolidCore.Refinement.Generic
  open SolidCore.Solidity.Source
-
+ 
 -/-- Why a statement of the fragment reverts: with empty data, with `Panic(code)`, or with
 -`Error(msg)`, as `require(c, msg)` and `revert(msg)` do. -/
 +set_option maxHeartbeats 6000000
@@ -182,8 +1030,10 @@ index 74aa825..3bb68fe 100644
    | panic (code : Nat)
    | error (msg : String)
 +  | custom (name : String) (selector : Nat) (words : List WExpr)
++  /-- A revert with raw bytes, as inline assembly `revert(offset, size)` produces. -/
++  | raw (bytes : List Nat)
    deriving DecidableEq, Repr
-
+ 
  /-- SolidCore's revert data of a revert. -/
 -def Fail.data : Fail → RevertData
 +def Fail.data (ρ : Val) : Fail → RevertData
@@ -191,21 +1041,22 @@ index 74aa825..3bb68fe 100644
    | .panic c => .panic c
    | .error m => .error m
 +  | .custom n _ ws => .custom n (ws.map fun w => .word (w.eval ρ))
-
++  | .raw bs => .raw bs
+ 
  /-- The revert of a `require` or `revert` with the reason `r`, if any. -/
  def failOf : Option String → Fail
-@@ -166,6 +170,7 @@ structure EraseEnv where
+@@ -166,6 +173,7 @@ structure EraseEnv where
    events : List EventDecl
    tbl : FunctionTable
    facts : Facts := []
 +  errors : List ErrorDecl := []
-
+ 
  /-- The erasure of a list of expressions: their overflow conditions and their words. -/
  def eraseExprs (fields : List StorageField) (S : SymState) : List Expr → Option (List WExpr × List WExpr)
-@@ -236,6 +241,26 @@ def cleanupGuard (b : Nat) (w : WExpr) : Option (List WExpr) :=
+@@ -236,6 +244,26 @@ def cleanupGuard (b : Nat) (w : WExpr) : Option (List WExpr) :=
  reference. -/
  def wordDecl (b : BindingDecl) : Bool := wordTy b.ty && !b.isStorageRef
-
+ 
 +def boolDecl (b : BindingDecl) : Bool :=
 +  match b.ty with
 +  | .bool => !b.isStorageRef
@@ -229,7 +1080,16 @@ index 74aa825..3bb68fe 100644
  /-- An internal function's frame on entry: its parameters bound to the argument words, its
  returns at zero. -/
  def callFrame (fn : InternalFunction) (vs : List WExpr) : Locals :=
-@@ -551,6 +576,7 @@ def powTwoOf? (n : Nat) : Option Nat :=
+@@ -265,7 +293,7 @@ def callAssign (targets : List String) (S S1 : SymState) (ws : List WExpr) : Opt
+   else do
+     let sc ← S.setManyW targets ws
+     let S2 : SymState :=
+-      { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, tags := S.tags, mem := S1.mem, next := S1.next }
++      { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, callValue := S.callValue, tags := S.tags, mem := S1.mem, next := S1.next }
+     some (.leaf (.normal S2))
+ 
+ /-- The end of an internal call from the end of its callee's body: its named returns or its
+@@ -551,6 +579,7 @@ def powTwoOf? (n : Nat) : Option Nat :=
  /-- The word of an expression of an `unchecked` block of the fragment: locals under `uint256`
  cleanups and wrapping `+` and `-` of them, none of which reverts. -/
  def wrapRead (S : SymState) : Expr → Option WExpr
@@ -237,7 +1097,7 @@ index 74aa825..3bb68fe 100644
    | .var x => S.word? x
    | .castOp .uintCleanup b e =>
      if b = 256 then wrapRead S e
-@@ -721,6 +747,68 @@ check), increments and decrements of storage fields as statements (`v++`, `--v`:
+@@ -721,6 +750,134 @@ check), increments and decrements of storage fields as statements (`v++`, `--v`:
  the word 1), expression statements of an expression of the fragment (`y;`: its overflow checks, then
  the state unchanged), returns, `if`, panics and SafeMath's `unchecked` blocks
  (`eraseUnchecked`). -/
@@ -296,17 +1156,83 @@ index 74aa825..3bb68fe 100644
 +      let vs ← wrapLocals S args
 +      if wordArgsOk fn.params vs && fn.returns.all wordDecl then do
 +        let entered : SymState :=
-+          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
 +            mem := S.mem, next := S.next }
 +        let b ← checked n fn.body entered
 +        b.bindLeaf (callLeaf fn targets S)
 +      else none
 +    | _ => none
 +
++
++/-- The inline-assembly block of Solady's `ERC20._mint` at pin 0.1.26. -/
++def mintYulStmt : SolidCore.Solidity.YulStmt :=
++  .block [
++    .decl ["totalSupplyBefore"] (some (.call "sload" [.lit 96006856662521017420])),
++    .decl ["totalSupplyAfter"]
++      (some (.call "add" [.ident "totalSupplyBefore", .ident "amount"])),
++    .ifStmt (.call "lt" [.ident "totalSupplyAfter", .ident "totalSupplyBefore"])
++      (.block [
++        .expr (.call "mstore" [.lit 0, .lit 3855608151]),
++        .expr (.call "revert" [.lit 28, .lit 4])]),
++    .expr (.call "sstore"
++      [.lit 96006856662521017420, .ident "totalSupplyAfter"]),
++    .expr (.call "mstore" [.lit 12, .lit 2275545506]),
++    .expr (.call "mstore" [.lit 0, .ident "to"]),
++    .decl ["toBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++    .expr (.call "sstore"
++      [.ident "toBalanceSlot",
++        .call "add" [.call "sload" [.ident "toBalanceSlot"], .ident "amount"]]),
++    .expr (.call "mstore" [.lit 32, .ident "amount"]),
++    .expr (.call "log3" [.lit 32, .lit 32,
++      .lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++      .lit 0, .call "shr" [.lit 96, .call "mload" [.lit 12]]])
++  ]
++
++/-- Whether a Yul block is exactly Solady's `ERC20._mint` block. -/
++def isMintYulBlock : SolidCore.Solidity.YulStmt → Bool
++  | .block [
++      .decl ["totalSupplyBefore"] (some (.call "sload" [.lit 96006856662521017420])),
++      .decl ["totalSupplyAfter"]
++        (some (.call "add" [.ident "totalSupplyBefore", .ident "amount"])),
++      .ifStmt (.call "lt" [.ident "totalSupplyAfter", .ident "totalSupplyBefore"])
++        (.block [
++          .expr (.call "mstore" [.lit 0, .lit 3855608151]),
++          .expr (.call "revert" [.lit 28, .lit 4])]),
++      .expr (.call "sstore"
++        [.lit 96006856662521017420, .ident "totalSupplyAfter"]),
++      .expr (.call "mstore" [.lit 12, .lit 2275545506]),
++      .expr (.call "mstore" [.lit 0, .ident "to"]),
++      .decl ["toBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++      .expr (.call "sstore"
++        [.ident "toBalanceSlot",
++          .call "add" [.call "sload" [.ident "toBalanceSlot"], .ident "amount"]]),
++      .expr (.call "mstore" [.lit 32, .ident "amount"]),
++      .expr (.call "log3" [.lit 32, .lit 32,
++        .lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        .lit 0, .call "shr" [.lit 96, .call "mload" [.lit 12]]])
++    ] => true
++  | _ => false
++
++/-- The erasure of the Solady `ERC20._mint` assembly block: the total-supply and balance writes,
++the overflow revert and the transfer log. -/
++def mintYulBranch (S : SymState) (dst amount : WExpr) : Br :=
++  let supply := S.writes.read (.lit 96006856662521017420)
++  let after := .bin .add supply amount
++  let withSupply := S.writes.set (.lit 96006856662521017420) after
++  let slot := .wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))
++  let stored := withSupply.set slot (.bin .add (withSupply.read slot) amount)
++  .ite (.bin .lt after supply)
++    (.leaf (.reverted (.raw [229, 207, 233, 87])))
++    (.leaf (.normal { S with
++      writes := stored
++      logs := S.logs ++
++        [⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++           .lit 0, dst], wordOBytes amount⟩] }))
++
  def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
    | 0, _, _ => none
    | n + 1, s, S =>
-@@ -813,7 +901,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -813,7 +970,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
              | none => some (.leaf (.normal { S with scopes := S.scopes.declare x (.lit 0) }))
              | some e => do
                let (gs, v) ← eraseExpr E.fields S e
@@ -315,7 +1241,7 @@ index 74aa825..3bb68fe 100644
                else none
            else none
          -- `bytes32 h = e` of a `bytes32` the fragment computes (`eraseB32`): a new `bytes32` local
-@@ -844,6 +932,12 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -844,6 +1001,12 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
      | .requireStmt c r => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (failOf r)))
      | .assertStmt c => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (.panic 0x01)))
      | .revertError r => some (.leaf (.reverted (failOf r)))
@@ -328,7 +1254,7 @@ index 74aa825..3bb68fe 100644
      | .assign (.storageIndex x i) e => do
        let (gs, v) ← eraseExpr E.fields S e
        let (gi, key) ← eraseExpr E.fields S i
-@@ -874,11 +968,13 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -874,28 +1037,30 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
          (.leaf (.normal { S with writes := S.writes.set (mkHash k2 (mkHash k1 (.lit k))) v })))
      | .internalCall targets callee args => do
        let fn ← E.tbl.lookup? callee
@@ -339,14 +1265,54 @@ index 74aa825..3bb68fe 100644
 -        let b' ← b.bindLeaf (callLeaf fn targets S)
 -        some (guards gs b')
 +        if wordArgsOk fn.params vs then do
-+          let b ← eraseStmt E n fn.body { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, mem := S.mem, next := S.next }
++          let b ← eraseStmt E n fn.body { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue, mem := S.mem, next := S.next }
 +          let b' ← b.bindLeaf (callLeaf fn targets S)
 +          some (guards gs b')
 +        else none
        else if fn.params.all intDecl && fn.returns.all intDecl && args.length = fn.params.length then do
          let vs ← args.mapM (eraseIntExpr S)
          let b ← eraseStmt E n fn.body
-@@ -914,7 +1010,11 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+-          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+             tags := intTags fn, mem := S.mem, next := S.next }
+         b.bindLeaf (callLeafI fn targets S)
+       else if memCallOk fn args then do
+         let (gs, vs) ← eraseArgsM E.fields S fn.params args
+         let b ← eraseStmt E n fn.body
+-          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+             tags := memTags fn, mem := S.mem, next := S.next }
+         let b' ← b.bindLeaf (callLeaf fn targets S)
+         some (guards gs b')
+       else if refCallOk fn args then do
+         let (gs, vs) ← eraseExprs E.fields S args
+         let b ← eraseStmt E n fn.body
+-          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+             tags := refTags fn, mem := S.mem, next := S.next }
+         let b' ← b.bindLeaf (callLeafR fn targets S)
+         some (guards gs b')
+@@ -903,6 +1068,19 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+     | .captureReturn names body => do
+       let b ← eraseStmt E n body S
+       b.bindLeaf (captureLeaf names)
++    | .yul y =>
++      match isMintYulBlock y with
++      | false => none
++      | true =>
++        match S.word? "to" with
++        | none => none
++        | some dst =>
++          match S.word? "amount" with
++          | none => none
++          | some amount =>
++            if bound E.facts dst < 2 ^ 160 then
++              some (mintYulBranch S dst amount)
++            else none
+     | .emitEvent name es => do
+       let decl ← E.events.find? (fun d => d.name == name)
+       let t ← decl.topic?
+@@ -914,7 +1092,11 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
            [⟨.lit t :: evTopics decl.fields ws, (evData decl.fields ws).flatMap wordOBytes⟩] })))
        else none
      | .unchecked body =>
@@ -359,34 +1325,59 @@ index 74aa825..3bb68fe 100644
      -- `T[n] memory a;` of words: a new local referring to a new memory object of `n` zero words at
      -- the next memory id
      | .memoryVarDecl ty x none => do
-@@ -1043,6 +1143,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -1043,6 +1225,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
              some (guards gs (.leaf (.normal { S with mem := (id, ws.set j v) :: S.mem })))
            else none
      | _ => none
 +termination_by fuel => fuel
 +decreasing_by all_goals omega
-
-
+ 
+ 
  /-! ## The relation between SolidCore's runtime and a symbolic state -/
-@@ -1093,6 +1195,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -1084,6 +1268,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+   events : ctx.eventDecls = E.events
+   checked : ctx.checked = true
+   sender : ctx.sender = S.caller.eval ρ
++  callValue : ctx.value = S.callValue.eval ρ
+   hash : ρ.hash = solHash
+   ok : ρ.Ok
+   frames : rt.locals = S.scopes.map (frameOfT ρ S.tags)
+@@ -1093,6 +1278,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    mem : ∀ id ws, S.mem.lookup id = some ws → rt.loadMemory? id = some (memArr ρ ws) := by
      intro _ _ h; cases h
    next : ∀ k, S.next = some k → rt.nextMemory = k := by intro _ h; cases h <;> rfl
 +  errors : ctx.errorDecls = E.errors
-
+ 
  theorem frame_lookup (ρ : Val) (L : Locals) (x : String) :
      Frame.lookup? (frameOf ρ L) x = (L.get? x).map fun e => Value.word (e.eval ρ) := by
-@@ -1384,7 +1487,8 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
+@@ -1346,6 +1532,7 @@ theorem StmtRel.expr {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+   fields := h.fields
+   checked := h.checked
+   sender := h.sender
++  callValue := h.callValue
+   hash := h.hash
+   ok := h.ok
+   locals x e he := lookup_word h.frames he
+@@ -1374,7 +1561,7 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
+     StmtRel ρ E ctx { rt with state := rt.state.storeSlot (k.eval ρ) (v.eval ρ) }
+       { S with writes := S.writes.set k v } :=
+   { fields := hrel.fields, events := hrel.events, checked := hrel.checked, sender := hrel.sender
+-    hash := hrel.hash, ok := hrel.ok, frames := hrel.frames
++    callValue := hrel.callValue, hash := hrel.hash, ok := hrel.ok, frames := hrel.frames
+     store := fun q hq => by
+       rw [loadSlot_storeSlot _ _ _ _ (k.eval_lt ρ) (v.eval_lt ρ) hq, Writes.store_set,
+         hrel.store q hq, Nat.mod_eq_of_lt hq]
+@@ -1384,7 +1571,8 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
      logs := by simp [State.storeSlot, hrel.logs]
      facts := hrel.facts
      mem := hrel.mem
 -    next := hrel.next }
 +    next := hrel.next
 +    errors := hrel.errors }
-
+ 
  /-- Forgetting the next memory id keeps the relation. -/
  theorem StmtRel.forgetNext {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
-@@ -2368,7 +2472,11 @@ def LeafRel (ρ : Val) (E : EraseEnv) (ctx : Context) : Result → Leaf → Prop
+@@ -2368,7 +2556,11 @@ def LeafRel (ρ : Val) (E : EraseEnv) (ctx : Context) : Result → Leaf → Prop
    | .normal rt, .normal S => StmtRel ρ E ctx rt S
    | .returned rt vs, .returned S ws ts =>
      StmtRel ρ E ctx rt S ∧ vs = retVals ρ ts ws
@@ -397,12 +1388,12 @@ index 74aa825..3bb68fe 100644
 +        evOk E.facts (tys.map fun ty => ⟨ty, false⟩) ws = true
 +  | .reverted _ r, .reverted f => r = f.data ρ
    | _, _ => False
-
+ 
  /-- Split on whether the overflow conditions `c` fire: then the statement reverts with
-@@ -2414,11 +2522,12 @@ theorem Br.bind_eval (ρ : Val) {b b' : Br} {k : SymState → Option Br} (h : b.
+@@ -2414,11 +2606,12 @@ theorem Br.bind_eval (ρ : Val) {b b' : Br} {k : SymState → Option Br} (h : b.
      · simp only [hc, ↓reduceIte]; exact ihe he
      · simp only [hc, ↓reduceIte]; exact iht ht
-
+ 
 -theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
 -    (ih : ∀ s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
 -      ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ)) :
@@ -417,10 +1408,10 @@ index 74aa825..3bb68fe 100644
    intro ss
    induction ss with
    | nil =>
-@@ -2451,6 +2560,13 @@ theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
+@@ -2451,6 +2644,13 @@ theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
        cases p <;> cases r1 <;> simp only [LeafRel] at hl1
        all_goals exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
-
+ 
 +theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
 +    (ih : ∀ s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
 +      ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ)) :
@@ -431,10 +1422,10 @@ index 74aa825..3bb68fe 100644
  theorem StmtRel.popScope {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
      (hr : StmtRel ρ E ctx rt S) : StmtRel ρ E ctx rt.popScope S.pop :=
    { hr with frames := by simp [Runtime.popScope, SymState.pop, hr.frames, List.map_drop] }
-@@ -2996,6 +3112,20 @@ theorem materialize_words (ctx : Context) (rt : Runtime) (ρ : Val) : ∀ ws : L
+@@ -2996,6 +3196,20 @@ theorem materialize_words (ctx : Context) (rt : Runtime) (ρ : Val) : ∀ ws : L
        Runtime.materializeForValueUseFuel, materialize_words ctx rt ρ ws, bind, Except.bind, pure,
        Except.pure]
-
+ 
 +theorem coerce_error_words (ρ : Val) {K : Facts} (hK : K.Hold ρ) :
 +    ∀ {tys : List Ty} {ws : List WExpr},
 +    evOk K (tys.map fun ty => ⟨ty, false⟩) ws = true →
@@ -452,10 +1443,10 @@ index 74aa825..3bb68fe 100644
  /-- SolidCore emits a log of the fragment as the log the erasure appends. -/
  theorem emit_words (ρ : Val) (ctx : Context) (rt : Runtime) {name : String} {decl : EventDecl}
      {t : Nat} (hfind : ctx.eventDecl? name = some decl) (ht : decl.topic? = some t)
-@@ -3125,6 +3255,38 @@ theorem initialFrame_words (ρ : Val) (fn : InternalFunction) (vs : List WExpr)
+@@ -3125,6 +3339,38 @@ theorem initialFrame_words (ρ : Val) (fn : InternalFunction) (vs : List WExpr)
      frameOf, List.map_append, List.map_map]
    rfl
-
+ 
 +theorem bindArgsRef_checkedWords (ρ : Val) : ∀ (ps : List BindingDecl) (vs : List WExpr),
 +    wordArgsOk ps vs = true →
 +    BindingDecl.bindArgsRef? ps (vs.map fun e => .word (e.eval ρ)) =
@@ -490,8 +1481,29 @@ index 74aa825..3bb68fe 100644
 +
  theorem deref_word' (rt : Runtime) (v : Nat) : rt.derefMemoryValueDeep (.word v) = .ok (.word v) := by
    simp [Runtime.derefMemoryValueDeep, Runtime.derefMemoryValueWithFuel]
-
-@@ -3408,6 +3570,11 @@ theorem eval_wrapRead (ρ : Val) (ctx : Context) (rt : Runtime) (S : SymState)
+ 
+@@ -3166,7 +3412,7 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
+     subst ht
+     simp only [Option.some.injEq] at h
+     subst h
+-    exact ⟨_, rfl, { hrel1 with frames := hrel.frames, sender := hrel.sender }⟩
++    exact ⟨_, rfl, { hrel1 with frames := hrel.frames, sender := hrel.sender, callValue := hrel.callValue }⟩
+   · rename_i ht
+     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+     obtain ⟨sc, hsc, rfl⟩ := h
+@@ -3175,9 +3421,9 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
+     have hne : targets.isEmpty = false := by cases targets <;> simp_all
+     refine ⟨.normal { rt1 with locals := sc.map (frameOfT ρ S.tags) }, ?_,
+       (show StmtRel ρ E ctx { rt1 with locals := sc.map (frameOfT ρ S.tags) }
+-        { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, tags := S.tags,
++        { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, callValue := S.callValue, tags := S.tags,
+           mem := S1.mem, next := S1.next }
+-        from { hrel1 with frames := rfl, sender := hrel.sender })⟩
++        from { hrel1 with frames := rfl, sender := hrel.sender, callValue := hrel.callValue })⟩
+     simp only [internalCallAssign, hne, Bool.false_eq_true, ↓reduceIte, this]
+     rfl
+ 
+@@ -3408,6 +3654,11 @@ theorem eval_wrapRead (ρ : Val) (ctx : Context) (rt : Runtime) (S : SymState)
    intro e w fuel h hf
    obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 1 := ⟨fuel - 1, by omega⟩
    cases e
@@ -503,7 +1515,7 @@ index 74aa825..3bb68fe 100644
    case var x =>
      simp only [wrapRead] at h
      have hl := hloc x w h
-@@ -3544,7 +3711,8 @@ theorem eval_require {ρ : Val} {E : EraseEnv} {ctx ctx' : Context} {rt rt' : Ru
+@@ -3544,7 +3795,8 @@ theorem eval_require {ρ : Val} {E : EraseEnv} {ctx ctx' : Context} {rt rt' : Ru
    rw [Stmt.eval]
    simp only [hc, bind_done_ok, Value.expectWord, norm_lt (v.eval_lt ρ), Br.eval, wordTruthy]
    by_cases hv : v.eval ρ = 0
@@ -513,7 +1525,16 @@ index 74aa825..3bb68fe 100644
      cases rs <;> simp [hv] <;> rfl
    · refine ⟨.normal rt', ?_, by simp only [hv, ↓reduceIte, LeafRel]; exact hrel⟩
      simp [hv, SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt (v.eval_lt ρ)]
-@@ -4176,13 +4344,14 @@ theorem eval_cond (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
+@@ -4059,7 +4311,7 @@ theorem eval_assignB32Eff (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtim
+     { rt with memory := MemoryMap.insertLoop rt.memory id (memArr ρ ws),
+               locals := L'.map (frameOfT ρ S.tags) }
+   have hrel' : StmtRel ρ E ctx rt2 { S with scopes := L', mem := (id, ws) :: S.mem } :=
+-    { hrel1 with frames := rfl }
++    { hrel1 with frames := rfl, callValue := hrel.callValue }
+   obtain ⟨p, q, j, z, -, -, -, -, -, rfl, -⟩ := encTupEff?_spec he
+   refine ⟨.normal rt2, ?_, hrel'⟩
+   rw [Stmt.eval]
+@@ -4176,13 +4428,14 @@ theorem eval_cond (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
  /-- A statement guarded by a condition: `require` or `assert`, whose failing side reverts with `f`. -/
  theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
      (hrel : StmtRel ρ E ctx rt S) {n : Nat} {c : Expr} {f : Fail} {b : Br} {s : Stmt}
@@ -529,7 +1550,7 @@ index 74aa825..3bb68fe 100644
            | .error err => .done (.ok (.reverted rt' err))
          | .error err => .done (.ok (.reverted rt err))))
      (h : condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted f)) = some b) :
-@@ -4195,8 +4364,8 @@ theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime}
+@@ -4195,8 +4448,8 @@ theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime}
      simp only [Value.expectWord, wordTruthy, norm_lt hw]
      by_cases hw0 : w = 0
      · subst hw0
@@ -540,10 +1561,94 @@ index 74aa825..3bb68fe 100644
      · refine ⟨.normal rt, by simp [hw0], ?_⟩
        simp only [hw0, ↓reduceIte, Br.eval, LeafRel]
        exact hrel
-@@ -5055,13 +5224,334 @@ theorem eval_uncheckedI (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (bod
+@@ -4350,9 +4603,9 @@ theorem callAssignI_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runti
+     have hne' : targets.isEmpty = false := by cases targets <;> simp_all
+     refine ⟨.normal { rt1 with locals := sc.map (frameOfT ρ S.tags) }, ?_,
+       (show StmtRel ρ E ctx { rt1 with locals := sc.map (frameOfT ρ S.tags) }
+-        { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, tags := S.tags,
++        { scopes := sc, writes := S1.writes, logs := S1.logs, caller := S.caller, callValue := S.callValue, tags := S.tags,
+           mem := S1.mem, next := S1.next }
+-        from { hrel1 with frames := rfl, sender := hrel.sender })⟩
++        from { hrel1 with frames := rfl, sender := hrel.sender, callValue := hrel.callValue })⟩
+     simp only [internalCallAssign, hne', Bool.false_eq_true, ↓reduceIte, this]
+     rfl
+   · simp at h
+@@ -4408,7 +4661,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+     (hr : fn.returns.all intDecl = true) (hl : args.length = fn.params.length)
+     (hvs : args.mapM (eraseIntExpr S) = some vs)
+     (hb0 : eraseStmt E n fn.body
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := intTags fn, mem := S.mem, next := S.next } = some b0)
+     (hb1 : b0.bindLeaf (callLeafI fn targets S) = some b) :
+     ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
+@@ -4422,7 +4675,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+   have hctx : ({ ctx with checked := true } : Context) = ctx := by
+     rw [show true = ctx.checked from hrel.checked.symm]
+   have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (intTags fn) (callFrame fn vs)] }
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := intTags fn, mem := S.mem, next := S.next } :=
+     { hrel with frames := rfl }
+   obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
+@@ -4666,7 +4919,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+       subst hnil
+       simp only [Option.some.injEq] at h
+       subst h
+-      exact ⟨_, rfl, { h1 with frames := hrel.frames, sender := hrel.sender }⟩
++      exact ⟨_, rfl, { h1 with frames := hrel.frames, sender := hrel.sender, callValue := hrel.callValue }⟩
+     · rename_i hne
+       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+       obtain ⟨S', hS', rfl⟩ := h
+@@ -4681,7 +4934,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+       · simp only [internalCallAssign, hne', Bool.false_eq_true, ↓reduceIte, ha]
+         rfl
+       · rw [hS'eq]
+-        exact { h1 with frames := rfl, sender := hrel.sender }
++        exact { h1 with frames := rfl, sender := hrel.sender, callValue := hrel.callValue }
+   | .reverted rt1 err, .reverted p, c, h1, h => by
+     simp only [callLeafR, Option.some.injEq] at h
+     subst h
+@@ -4702,7 +4955,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+     (hfn : E.tbl.lookup? callee = some fn) (hok : refCallOk fn args = true)
+     (hargs : eraseExprs E.fields S args = some (gs, vs))
+     (hb0 : eraseStmt E n fn.body
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := refTags fn, mem := S.mem, next := S.next } = some b0)
+     (hb1 : b0.bindLeaf (callLeafR fn targets S) = some b) :
+     ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
+@@ -4719,7 +4972,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+   have hctx : ({ ctx with checked := true } : Context) = ctx := by
+     rw [show true = ctx.checked from hrel.checked.symm]
+   have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (refTags fn) (callFrame fn vs)] }
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := refTags fn, mem := S.mem, next := S.next } :=
+     { hrel with frames := rfl }
+   obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
+@@ -4877,7 +5130,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+     (hfn : E.tbl.lookup? callee = some fn) (hok : memCallOk fn args = true)
+     (hargs : eraseArgsM E.fields S fn.params args = some (gs, vs))
+     (hb0 : eraseStmt E n fn.body
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := memTags fn, mem := S.mem, next := S.next } = some b0)
+     (hb1 : b0.bindLeaf (callLeaf fn targets S) = some b) :
+     ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
+@@ -4896,7 +5149,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+   have hctx : ({ ctx with checked := true } : Context) = ctx := by
+     rw [show true = ctx.checked from hrel.checked.symm]
+   have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (memTags fn) (callFrame fn vs)] }
+-      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
+         tags := memTags fn, mem := S.mem, next := S.next } :=
+     { hrel with frames := rfl }
+   obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
+@@ -5055,13 +5308,853 @@ theorem eval_uncheckedI (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (bod
      exact (show StmtRel ρ E ctx { rt.pushScope with locals := L.map (frameOfT ρ S.push.tags) }
        { S.push with scopes := L } from { hrel' with frames := rfl }).popScope
-
+ 
 +/-- A wrapping expression uses the unchanged locals of the checked source relation. -/
 +theorem eval_wrapWord (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime)
 +    (S : SymState) (hr : StmtRel ρ E ctx rt S) {e : Expr} {w : WExpr}
@@ -847,7 +1952,7 @@ index 74aa825..3bb68fe 100644
 +      have hctx : ({ ctx with checked := true } : Context) = ctx := by
 +        rw [show true = ctx.checked from hr.checked.symm]
 +      have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOf ρ (callFrame fn vs)] }
-+          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue,
 +            mem := S.mem, next := S.next } :=
 +        { hr with frames := rfl }
 +      obtain ⟨r0, hr0, hl0⟩ := hchecked n (by omega) fn.body _ b0 hb0 _ hrel0
@@ -858,6 +1963,525 @@ index 74aa825..3bb68fe 100644
 +      obtain ⟨c, hc, hce⟩ := Br.bindLeaf_eval ρ hb1
 +      rw [hce]
 +      exact finish_call hr hok.2 r0 _ c hl0 hc
++
++private theorem isMintYulBlock_spec {y : SolidCore.Solidity.YulStmt}
++    (h : isMintYulBlock y = true) : y = mintYulStmt := by
++  unfold isMintYulBlock at h
++  split at h
++  · unfold mintYulStmt; rfl
++  · simp at h
++
++@[simp] private theorem yulNorm_zero : yulNorm 0 = 0 := by decide
++@[simp] private theorem yulNorm_4 : yulNorm 4 = 4 := by decide
++@[simp] private theorem yulNorm_12 : yulNorm 12 = 12 := by decide
++@[simp] private theorem yulNorm_28 : yulNorm 28 = 28 := by decide
++@[simp] private theorem yulNorm_32 : yulNorm 32 = 32 := by decide
++@[simp] private theorem yulNorm_96 : yulNorm 96 = 96 := by decide
++@[simp] private theorem yulNorm_ts : yulNorm 96006856662521017420 = 96006856662521017420 := by decide
++@[simp] private theorem yulNorm_seed : yulNorm 2275545506 = 2275545506 := by decide
++@[simp] private theorem yulNorm_sel : yulNorm 3855608151 = 3855608151 := by decide
++@[simp] private theorem yulNorm_idem (n : Nat) : yulNorm (yulNorm n) = yulNorm n := by simp [yulNorm]
++@[simp] private theorem yulNorm_eval (ρ : Val) (e : WExpr) : yulNorm (e.eval ρ) = e.eval ρ :=
++  Nat.mod_eq_of_lt (e.eval_lt ρ)
++
++
++private theorem div_add_lt20 (toVal A i : Nat) (hi : i < 20) (hA : A < 256 ^ 12) :
++    (toVal * 2 ^ 96 + A) / 256 ^ (31 - i) = toVal / 256 ^ (19 - i) := by
++  have hpow : 256 ^ (31 - i) = 256 ^ 12 * 256 ^ (19 - i) := by
++    rw [← Nat.pow_add]; congr 1; omega
++  rw [hpow, show (2:Nat)^96 = 256^12 by norm_num]
++  rw [← Nat.div_div_eq_div_mul]
++  have hfirst : (toVal * 256 ^ 12 + A) / 256 ^ 12 = toVal := by
++    rw [show toVal * 256 ^ 12 + A = 256 ^ 12 * toVal + A by rw [Nat.mul_comm]]
++    rw [Nat.mul_add_div (by decide : 0 < 256 ^ 12) toVal A]
++    have hz : A / 256 ^ 12 = 0 := Nat.div_eq_of_lt hA
++    rw [hz, Nat.add_zero]
++  rw [hfirst]
++
++private theorem div_add_ge20 (toVal A i : Nat) (hi : i < 32) (h20 : ¬ i < 20) :
++    (toVal * 2 ^ 96 + A) / 256 ^ (31 - i) % 256 = A / 256 ^ (31 - i) % 256 := by
++  set e := 31 - i
++  have he : e ≤ 11 := by omega
++  rw [show (2:Nat)^96 = 256^12 by norm_num]
++  have hp : 256 ^ 12 = 256 ^ (12 - e) * 256 ^ e := by
++    rw [← Nat.pow_add]; congr 1; omega
++  rw [hp]
++  rw [show toVal * (256 ^ (12 - e) * 256 ^ e) + A =
++      (toVal * 256 ^ (12 - e)) * 256 ^ e + A by ring]
++  rw [show (toVal * 256 ^ (12 - e)) * 256 ^ e + A =
++      A + (toVal * 256 ^ (12 - e)) * 256 ^ e by omega]
++  rw [Nat.add_mul_div_right A (toVal * 256 ^ (12 - e)) (by positivity)]
++  have hd : 1 ≤ 12 - e := by omega
++  obtain ⟨d, hd'⟩ : ∃ d, 12 - e = d + 1 := ⟨11 - e, by omega⟩
++  have hpow2 : 256 ^ (12 - e) = 256 * 256 ^ d := by rw [hd', Nat.pow_succ']
++  rw [hpow2, show toVal * (256 * 256 ^ d) = (toVal * 256 ^ d) * 256 by ring]
++  rw [Nat.add_mul_mod_self_right]
++
++private theorem bytes_mint_keccak (toVal : Nat) (h : toVal < 2^160) :
++    yulMemBytes (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506) 0 toVal) 12 32 =
++      solWordBytes (toVal * 2^96 + 2275545506) := by
++  unfold yulMemBytes solWordBytes
++  apply List.ext_getElem
++  · simp
++  · intro i hi1 hi2
++    have hi : i < 32 := by simpa using hi1
++    simp only [List.getElem_map, List.getElem_range]
++    unfold yulMemStoreWord yulNorm
++    by_cases h20 : i < 20
++    · have hcond : 0 ≤ 12 + i ∧ 12 + i < 0 + 32 := by omega
++      rw [if_pos hcond, Nat.mod_mod]
++      have htoNorm : toVal % 2^256 = toVal := Nat.mod_eq_of_lt (by omega)
++      rw [htoNorm]
++      have hexp : 31 - (12 + i - 0) = 19 - i := by omega
++      rw [hexp]
++      exact congrArg (fun x => x % 256) (div_add_lt20 toVal 2275545506 i h20 (by decide)).symm
++    · have hcond : ¬ (0 ≤ 12 + i ∧ 12 + i < 0 + 32) := by omega
++      rw [if_neg hcond]
++      have hcond2 : 12 ≤ 12 + i ∧ 12 + i < 12 + 32 := by omega
++      rw [if_pos hcond2, Nat.mod_mod]
++      have hseedNorm : 2275545506 % 2^256 = 2275545506 := Nat.mod_eq_of_lt (by decide)
++      rw [hseedNorm]
++      have hexp : 31 - (12 + i - 12) = 31 - i := by omega
++      rw [hexp]
++      exact (div_add_ge20 toVal 2275545506 i hi h20).symm
++
++private theorem bytes_mint_data (toVal amountVal : Nat) (h : amountVal < 2^256) :
++    yulMemBytes (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506) 0 toVal) 32 amountVal) 32 32 =
++      solWordBytes amountVal := by
++  unfold yulMemBytes solWordBytes
++  apply List.ext_getElem
++  · simp
++  · intro k hk1 hk2
++    have hk : k < 32 := by simpa using hk1
++    simp only [List.getElem_map, List.getElem_range]
++    unfold yulMemStoreWord yulNorm
++    have hcond : 32 ≤ 32 + k ∧ 32 + k < 32 + 32 := by omega
++    rw [if_pos hcond]
++    have hnorm : amountVal % 2^256 = amountVal := Nat.mod_eq_of_lt h
++    rw [hnorm]
++    have hexp : 31 - (32 + k - 32) = 31 - k := by omega
++    rw [hexp, Nat.mod_mod]
++
++private theorem bytes_mint_load (toVal amountVal : Nat) (hto : toVal < 2^160) (ham : amountVal < 2^256) :
++    yulMemBytes (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506) 0 toVal) 32 amountVal) 12 32 =
++      solWordBytes (toVal * 2^96 + amountVal / 2^160) := by
++  unfold yulMemBytes solWordBytes
++  apply List.ext_getElem
++  · simp
++  · intro i hi1 hi2
++    have hi : i < 32 := by simpa using hi1
++    simp only [List.getElem_map, List.getElem_range]
++    unfold yulMemStoreWord yulNorm
++    by_cases h20 : i < 20
++    · have hcond : ¬ (32 ≤ 12 + i ∧ 12 + i < 32 + 32) := by omega
++      rw [if_neg hcond]
++      have hcond0 : 0 ≤ 12 + i ∧ 12 + i < 0 + 32 := by omega
++      rw [if_pos hcond0, Nat.mod_mod]
++      have htoNorm : toVal % 2^256 = toVal := Nat.mod_eq_of_lt (by omega)
++      rw [htoNorm]
++      have hexp : 31 - (12 + i - 0) = 19 - i := by omega
++      rw [hexp]
++      have hA : amountVal / 2^160 < 256 ^ 12 := by
++        have h2 : 2^160 = 256^20 := by norm_num
++        have hdiv : amountVal / 2^160 < 2^96 := by
++          rw [Nat.div_lt_iff_lt_mul (by decide : 0 < 2^160)]
++          have : 2^96 * 2^160 = 2^256 := by norm_num [Nat.pow_add]
++          rw [this]; exact ham
++        simpa [h2] using hdiv
++      exact congrArg (fun x => x % 256) (div_add_lt20 toVal (amountVal / 2^160) i h20 hA).symm
++    · have hcond : 32 ≤ 12 + i ∧ 12 + i < 32 + 32 := by omega
++      rw [if_pos hcond, Nat.mod_mod]
++      have hnorm : amountVal % 2^256 = amountVal := Nat.mod_eq_of_lt ham
++      rw [hnorm]
++      have hexp : 31 - (12 + i - 32) = 51 - i := by omega
++      rw [hexp]
++      have hdiv : amountVal / 2 ^ 160 / 256 ^ (31 - i) = amountVal / 256 ^ (51 - i) := by
++        have h2 : (2:Nat)^160 = 256^20 := by norm_num
++        rw [h2, Nat.div_div_eq_div_mul, ← Nat.pow_add,
++          show 20 + (31 - i) = 51 - i by omega]
++      rw [← hdiv]
++      exact (div_add_ge20 toVal (amountVal / 2^160) i hi h20).symm
++
++private theorem loadWord_eq (mem : Nat → Nat) (off : Nat) :
++    yulMemLoadWord mem off = bytesToWordBE (yulMemBytes mem off 32) := by
++  unfold yulMemLoadWord yulMemBytes bytesToWordBE yulNorm
++  rw [List.foldl_map]
++  simp only [normByte, SolidCore.Solidity.Shared.Account.byte, SolidCore.Solidity.Shared.norm,
++    SolidCore.Solidity.Shared.wordModulus, Nat.mod_mod]
++  congr 1
++
++private theorem bytesToWordBE_solWordBytes (w : Nat) (h : w < 2^256) :
++    bytesToWordBE (solWordBytes w) = w := by
++  have hsol : solWordBytes w = wordToBytesBE wordBytes w := by
++    rw [evWordToBytesBE_eq]
++    rfl
++  rw [hsol]
++  exact bytesToWord_wordToBytes h
++
++private theorem foldl_mul_add (a : Nat) (bs : List Nat) :
++    bs.foldl (fun acc b => acc * 256 + normByte b) a =
++      a * 256 ^ bs.length + bs.foldl (fun acc b => acc * 256 + normByte b) 0 := by
++  induction bs generalizing a with
++  | nil => simp
++  | cons b bs ih =>
++    simp only [List.foldl_cons, List.length_cons]
++    rw [ih (a * 256 + normByte b), ih (0 * 256 + normByte b)]
++    ring
++
++private theorem foldl_mod (a : Nat) (bs : List Nat) :
++    (bs.foldl (fun acc b => acc * 256 + normByte b) a) % 2 ^ 256 =
++      (a * 256 ^ bs.length + (bs.foldl (fun acc b => acc * 256 + normByte b) 0) % 2 ^ 256) % 2 ^ 256 := by
++  rw [foldl_mul_add a bs, Nat.add_mod, Nat.add_mod]
++  simp [Nat.mod_mod]
++
++theorem bytesToWordBE_eq_wordFrom (bs : List Nat) :
++    bytesToWordBE bs = EvmYul.SpongeHash.Keccak256.wordFromBytesBE bs % 2 ^ 256 := by
++  unfold bytesToWordBE
++  change (bs.foldl (fun acc b => acc * 256 + normByte b) 0) % 2 ^ 256 = _
++  induction bs with
++  | nil => rfl
++  | cons b bs ih =>
++    rw [List.foldl_cons]
++    change (bs.foldl (fun acc x => acc * 256 + normByte x) (0 * 256 + normByte b)) % 2 ^ 256 =
++      (b % 256 * 2 ^ (8 * bs.length) + EvmYul.SpongeHash.Keccak256.wordFromBytesBE bs) % 2 ^ 256
++    rw [foldl_mod]
++    simp only [Nat.zero_mul, Nat.zero_add]
++    rw [ih]
++    have hnorm : normByte b = b % 256 := rfl
++    rw [hnorm]
++    have hpow : 256 ^ bs.length = 2 ^ (8 * bs.length) := by
++      have h1 : (256:Nat) = 2 ^ 8 := by norm_num
++      rw [h1, ← Nat.pow_mul, Nat.mul_comm]
++    rw [hpow, Nat.add_mod, Nat.add_mod]
++    simp [Nat.mod_mod]
++
++private theorem keccakWord_solWordBytes (w : Nat) :
++    keccakWord (solWordBytes w) = solWordHash w := by
++  unfold keccakWord solWordHash
++  rw [show Keccak.keccak256Bytes = EvmYul.SpongeHash.Keccak256.keccak256Bytes from rfl]
++  rw [bytesToWordBE_eq_wordFrom]
++
++private theorem slotWord_arith (A : Nat) (h : A < 2 ^ 160) :
++    ((A * 2 ^ 96 % wordSize % wordSize ||| 2275545506) % wordSize) =
++      A * 2 ^ 96 + 2275545506 := by
++  have heq : (2 ^ 160 : Nat) * 2 ^ 96 = wordSize := by
++    simp only [wordSize]; rw [← Nat.pow_add]
++  have hlt : A * 2 ^ 96 < wordSize := by
++    have h1 := Nat.mul_lt_mul_of_pos_right h (by decide : 0 < 2 ^ 96)
++    rw [heq] at h1
++    exact h1
++  have hsum : A * 2 ^ 96 + 2275545506 < wordSize := by
++    have hseed : 2275545506 < 2 ^ 96 := by norm_num
++    have hle : A + 1 ≤ 2 ^ 160 := by omega
++    have hm : (A + 1) * 2 ^ 96 ≤ 2 ^ 160 * 2 ^ 96 :=
++      Nat.mul_le_mul_right (2 ^ 96) hle
++    rw [heq] at hm
++    have hs : (A + 1) * 2 ^ 96 = A * 2 ^ 96 + 2 ^ 96 := by rw [Nat.succ_mul]
++    have hlt' : A * 2 ^ 96 + 2275545506 < (A + 1) * 2 ^ 96 := by
++      rw [hs]; exact Nat.add_lt_add_left hseed _
++    exact Nat.lt_of_lt_of_le hlt' hm
++  have hseed : 2275545506 < 2 ^ 96 := by norm_num
++  rw [Nat.mod_mod, Nat.mod_eq_of_lt hlt]
++  have hsh : A * 2 ^ 96 = A <<< 96 := (Nat.shiftLeft_eq A 96).symm
++  have hsum' : A <<< 96 + 2275545506 < wordSize := by rw [← hsh]; exact hsum
++  rw [hsh, ← Nat.shiftLeft_add_eq_or_of_lt hseed A]
++  exact Nat.mod_eq_of_lt hsum'
++
++
++
++private theorem slotWord_eval (ρ : Val) (dst : WExpr) (h : dst.eval ρ < 2 ^ 160) :
++    (WExpr.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506)).eval ρ =
++      dst.eval ρ * 2 ^ 96 + 2275545506 := by
++  have h96 : 96 % wordSize = 96 := Nat.mod_eq_of_lt (by decide)
++  have hsm : 2275545506 % wordSize = 2275545506 := Nat.mod_eq_of_lt (by decide)
++  simp only [WExpr.eval, BinOp.eval, h96, hsm]
++  rw [if_pos (by decide : 96 < 256)]
++  exact slotWord_arith (dst.eval ρ) h
++
++private theorem slotHash_eq (ρ : Val) (dst : WExpr) (h : dst.eval ρ < 2 ^ 160) :
++    yulNorm (keccakWord (yulMemBytes (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506)
++      0 (dst.eval ρ)) 12 32)) =
++      (WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))).eval ρ := by
++  rw [bytes_mint_keccak (dst.eval ρ) h, keccakWord_solWordBytes]
++  change yulNorm (solWordHash (dst.eval ρ * 2 ^ 96 + 2275545506)) =
++    solWordHash ((WExpr.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506)).eval ρ) % wordSize
++  rw [slotWord_eval ρ dst h]
++  simp only [yulNorm, Nat.mod_mod]
++
++private theorem shr_mload_eq (ρ : Val) (dst amount : WExpr) (hto : dst.eval ρ < 2 ^ 160)
++    (ham : amount.eval ρ < 2 ^ 256) :
++    yulNorm (yulMemLoadWord (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506)
++      0 (dst.eval ρ)) 32 (amount.eval ρ)) 12 / 2 ^ 96) = dst.eval ρ := by
++  rw [loadWord_eq, bytes_mint_load (dst.eval ρ) (amount.eval ρ) hto ham]
++  have hseed : 2 ^ 96 = 256 ^ 12 := by norm_num
++  have hr : amount.eval ρ / 2 ^ 160 < 2 ^ 96 := by
++    have h2 : (2:Nat)^160 = 256^20 := by norm_num
++    have hdiv : amount.eval ρ / 2^160 < 2^96 := by
++      rw [Nat.div_lt_iff_lt_mul (by decide : 0 < 2^160)]
++      have : 2^96 * 2^160 = 2^256 := by rw [← Nat.pow_add]
++      rw [this]; exact ham
++    exact hdiv
++  have hWlt : dst.eval ρ * 2^96 + amount.eval ρ / 2^160 < 2^256 := by
++    have heq : (2 ^ 160 : Nat) * 2 ^ 96 = 2 ^ 256 := by rw [← Nat.pow_add]
++    have hle : dst.eval ρ + 1 ≤ 2 ^ 160 := by omega
++    have hm : (dst.eval ρ + 1) * 2 ^ 96 ≤ 2 ^ 160 * 2 ^ 96 :=
++      Nat.mul_le_mul_right (2 ^ 96) hle
++    rw [heq] at hm
++    have hs : (dst.eval ρ + 1) * 2 ^ 96 = dst.eval ρ * 2 ^ 96 + 2 ^ 96 := by rw [Nat.succ_mul]
++    have hlt' : dst.eval ρ * 2 ^ 96 + amount.eval ρ / 2^160 < (dst.eval ρ + 1) * 2 ^ 96 := by
++      rw [hs]; exact Nat.add_lt_add_left hr _
++    exact Nat.lt_of_lt_of_le hlt' hm
++  rw [bytesToWordBE_solWordBytes _ hWlt]
++  unfold yulNorm
++  have hdiv : (dst.eval ρ * 2 ^ 96 + amount.eval ρ / 2^160) / 2^96 = dst.eval ρ := by
++    rw [show dst.eval ρ * 2^96 = 2^96 * dst.eval ρ by rw [Nat.mul_comm]]
++    rw [Nat.mul_add_div (by decide : 0 < 2^96) (dst.eval ρ) (amount.eval ρ / 2^160)]
++    have hz : amount.eval ρ / 2^160 / 2^96 = 0 := Nat.div_eq_of_lt hr
++    rw [hz, Nat.add_zero]
++  rw [hdiv]
++  exact Nat.mod_eq_of_lt (by omega)
++
++private theorem solWordBytes_eq_wordToBytes (w : Nat) :
++    solWordBytes w = wordToBytesBE wordBytes w := by
++  rw [evWordToBytesBE_eq]
++  rfl
++
++private theorem normalizeBytes_solWordBytes (w : Nat) :
++    SolidCore.Solidity.Shared.Account.normalizeBytes (solWordBytes w) = solWordBytes w := by
++  rw [solWordBytes_eq_wordToBytes]
++  change (wordToBytesBE wordBytes w).map normByte = wordToBytesBE wordBytes w
++  exact normByte_wordToBytesBE wordBytes w
++
++private def mintEvent (dstVal amountVal : Nat) : Event :=
++  ⟨"", [], [],
++    [yulNorm 100389287136786176327247604509743168900146139575972864366142685224231313322991, 0,
++      yulNorm (yulMemLoadWord
++        (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506)
++          0 dstVal) 32 amountVal) 12 / 2 ^ 96)],
++    yulMemBytes (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506)
++      0 dstVal) 32 amountVal) 32 32⟩
++
++private theorem mintEvent_log (ρ : Val) (dst amount : WExpr)
++    (hto : dst.eval ρ < 2 ^ 160) (ham : amount.eval ρ < 2 ^ 256) :
++    logOf (mintEvent (dst.eval ρ) (amount.eval ρ)) =
++      Log.eval ρ ⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        .lit 0, dst], wordOBytes amount⟩ := by
++  simp only [mintEvent, logOf, Log.eval, List.map_cons, List.map_nil]
++  have htop1 : SolidCore.Solidity.Shared.norm
++      (yulNorm 100389287136786176327247604509743168900146139575972864366142685224231313322991) =
++      100389287136786176327247604509743168900146139575972864366142685224231313322991 := by
++    rw [SolidCore.Solidity.Shared.norm, modulus_eq, yulNorm,
++      Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < 2 ^ 256)]
++    exact Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < wordSize)
++  rw [htop1, shr_mload_eq ρ dst amount hto ham, bytes_mint_data (dst.eval ρ) (amount.eval ρ) ham]
++  have hnormdst : SolidCore.Solidity.Shared.norm (dst.eval ρ) = dst.eval ρ := by
++    rw [SolidCore.Solidity.Shared.norm, modulus_eq]
++    exact Nat.mod_eq_of_lt (by have := dst.eval_lt ρ; simpa [wordSize] using this)
++  rw [hnormdst, normalizeBytes_solWordBytes, solWordBytes_eq_wordToBytes, ← wordBytes_eval ρ amount]
++  simp only [WExpr.eval, List.map_cons, List.map_nil]
++  rw [Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < wordSize),
++    Nat.mod_eq_of_lt (by decide : (0:Nat) < wordSize)]
++  simp only [SolidCore.Solidity.Shared.norm, modulus_eq, Nat.zero_mod, Nat.mod_self]
++
++private theorem rawRevert_eq :
++    RevertData.fromRawBytes (yulMemBytes (yulMemStoreWord (fun _ => 0) 0 3855608151) 28 4) =
++      RevertData.raw [229, 207, 233, 87] := by
++  have h : yulMemBytes (yulMemStoreWord (fun _ => 0) 0 3855608151) 28 4 = [229, 207, 233, 87] := by
++    decide
++  rw [h]
++  unfold RevertData.fromRawBytes
++  simp [normByte, SolidCore.Solidity.Shared.Account.byte]
++
++private theorem stmtRel_addLog {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
++    (h : StmtRel ρ E ctx rt S) (log : Log) (event : Event)
++    (heq : logOf event = Log.eval ρ log) :
++    StmtRel ρ E ctx
++      {
++        rt with
++        state := {
++          rt.state with
++          events := SolidCore.Solidity.Shared.Log.append rt.state.events event
++        }
++      }
++      {
++        S with
++        logs := S.logs ++ [log]
++      } := by
++  refine ⟨h.fields, h.events, h.checked, h.sender, h.callValue, h.hash, h.ok, h.frames, ?_, ?_,
++    h.facts, ?_, ?_, h.errors⟩
++  · intro k hk
++    simpa only [State.loadSlot] using h.store k hk
++  · simp only [SolidCore.Solidity.Shared.Log.append, List.map_append, List.map_singleton, h.logs, heq]
++  · intro id ws hws
++    simpa only [Runtime.loadMemory?] using h.mem id ws hws
++  · intro k hk
++    simpa only [Runtime.nextMemory] using h.next k hk
++
++private theorem stmtRel_mint_success (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime)
++    (S : SymState) (dst amount : WExpr)
++    (hrel : StmtRel ρ E ctx rt S)
++    (hto : dst.eval ρ < 2 ^ 160) (ham : amount.eval ρ < 2 ^ 256) :
++    let w := S.writes.read (.lit 96006856662521017420)
++    let afterW := WExpr.bin .add w amount
++    let slotW := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))
++    let newBal := WExpr.bin .add ((S.writes.set (.lit 96006856662521017420) afterW).read slotW) amount
++    let st0 : State :=
++      (rt.state.storeSlot 96006856662521017420 (afterW.eval ρ)).storeSlot
++        (slotW.eval ρ) (newBal.eval ρ)
++    let rt' : Runtime :=
++      {
++        rt with
++        state := {
++          st0 with
++          events := SolidCore.Solidity.Shared.Log.append st0.events (mintEvent (dst.eval ρ) (amount.eval ρ))
++        }
++      }
++    StmtRel ρ E ctx rt'
++      {
++        S with
++        writes := ((S.writes.set (.lit 96006856662521017420) afterW).set slotW newBal)
++        logs := S.logs ++ [⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++          .lit 0, dst], wordOBytes amount⟩]
++      } := by
++  intro w afterW slotW newBal st0 rt'
++  have hts_lt : (96006856662521017420 : Nat) < wordSize := by decide
++  have h1 : StmtRel ρ E ctx
++      {
++        rt with
++        state := rt.state.storeSlot 96006856662521017420 (afterW.eval ρ)
++      }
++      {
++        S with
++        writes := S.writes.set (.lit 96006856662521017420) afterW
++      } := by
++    have h := StmtRel.write (hrel := hrel) (.lit 96006856662521017420) afterW
++    simpa only [WExpr.eval, Nat.mod_eq_of_lt hts_lt] using h
++  have h2 : StmtRel ρ E ctx
++      {
++        rt with
++        state := (rt.state.storeSlot 96006856662521017420 (afterW.eval ρ)).storeSlot
++          (slotW.eval ρ) (newBal.eval ρ)
++      }
++      {
++        S with
++        writes := (S.writes.set (.lit 96006856662521017420) afterW).set slotW newBal
++      } := by
++    have h := StmtRel.write (hrel := h1) slotW newBal
++    simpa using h
++  have hlog : logOf (mintEvent (dst.eval ρ) (amount.eval ρ)) =
++      Log.eval ρ ⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        .lit 0, dst], wordOBytes amount⟩ := mintEvent_log ρ dst amount hto ham
++  simpa only [rt', st0] using stmtRel_addLog h2 _ (mintEvent (dst.eval ρ) (amount.eval ρ)) hlog
++
++private theorem eval_mintYul (n : Nat) (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
++    (dst amount : WExpr) (y : SolidCore.Solidity.YulStmt)
++    (hmint : isMintYulBlock y = true)
++    (hdst : S.word? "to" = some dst) (ham : S.word? "amount" = some amount)
++    (hbound : bound E.facts dst < 2 ^ 160)
++    (hrel : StmtRel ρ E ctx rt S) :
++    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.yul y) = .done (.ok r) ∧
++      LeafRel ρ E ctx r ((mintYulBranch S dst amount).eval ρ) := by
++  obtain rfl := isMintYulBlock_spec hmint
++  have htoL : rt.locals.lookup? "to" = some (.word (dst.eval ρ)) := by
++    simpa only [Runtime.lookupLocal?] using lookup_word hrel.frames hdst
++  have hamL : rt.locals.lookup? "amount" = some (.word (amount.eval ρ)) := by
++    simpa only [Runtime.lookupLocal?] using lookup_word hrel.frames ham
++  have htoVal : dst.eval ρ < 2 ^ 160 := Nat.lt_of_le_of_lt (bound_sound hrel.facts dst) hbound
++  have hsupE : yulNorm (rt.state.loadSlot 96006856662521017420) =
++      (S.writes.read (.lit 96006856662521017420)).eval ρ := by
++    have hst := hrel.store 96006856662521017420 (by decide : 96006856662521017420 < wordSize)
++    have hev := Writes.eval_read hrel.ok (.lit 96006856662521017420)
++    have hlit : (WExpr.lit 96006856662521017420).eval ρ = 96006856662521017420 := by
++      simp only [WExpr.eval, Nat.mod_eq_of_lt (by decide : 96006856662521017420 < wordSize)]
++    have hsw : Writes.store ρ S.writes 96006856662521017420 < 2 ^ 256 := by
++      simpa [wordSize] using Writes.store_word hrel.ok 96006856662521017420 S.writes
++    rw [yulNorm, hst, Nat.mod_eq_of_lt hsw]
++    rw [hev S.writes, hlit]
++  have hafterE : yulNorm (yulNorm (rt.state.loadSlot 96006856662521017420) + amount.eval ρ) =
++      (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount).eval ρ := by
++    rw [hsupE]
++    simp only [WExpr.eval, BinOp.eval, yulNorm, Nat.mod_mod, wordSize]
++  have hafterY : yulNorm (WExpr.eval ρ (S.writes.read (.lit 96006856662521017420)) +
++      WExpr.eval ρ amount) =
++      WExpr.eval ρ (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount) := by
++    simp only [WExpr.eval, BinOp.eval, yulNorm, Nat.mod_mod, wordSize]
++  set P : Prop :=
++    WExpr.eval ρ (S.writes.read (.lit 96006856662521017420)) ≤
++      yulNorm (WExpr.eval ρ (S.writes.read (.lit 96006856662521017420)) + WExpr.eval ρ amount)
++  have htree : (WExpr.eval ρ (WExpr.bin .lt
++      (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount)
++      (S.writes.read (.lit 96006856662521017420))) = 0) ↔ P := by
++    dsimp only [P]
++    rw [hafterY]
++    have hlt : (WExpr.eval ρ (.bin .lt
++        (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount)
++        (S.writes.read (.lit 96006856662521017420))) = 0) ↔
++        ¬ (WExpr.eval ρ (.bin .add (S.writes.read (.lit 96006856662521017420)) amount) <
++          WExpr.eval ρ (S.writes.read (.lit 96006856662521017420))) := by
++      rw [WExpr.eval, BinOp.eval]
++      by_cases h : WExpr.eval ρ (.bin .add (S.writes.read (.lit 96006856662521017420)) amount) <
++          WExpr.eval ρ (S.writes.read (.lit 96006856662521017420))
++      · simp only [h, ↓reduceIte]
++        rw [Nat.mod_eq_of_lt (by decide : (1:Nat) < wordSize)]
++        simp
++      · simp only [h, ↓reduceIte, Nat.zero_mod]
++        simp
++    rw [hlt]
++    exact Nat.not_lt
++  simp only [mintYulStmt, Stmt.eval, YulStmt.eval, YulStmt.run, YulStmt.runList, YulExpr.eval,
++    List.lookup, Runtime.lookupLocal?, htoL, hamL]
++  by_cases hP : P
++  · simp [mintYulStmt, Stmt.eval, YulStmt.eval, YulStmt.run, YulStmt.runList, YulExpr.eval,
++      P, hP, htree, List.lookup, Runtime.lookupLocal?, htoL, hamL, LeafRel, Br.eval, mintYulBranch,
++      slotHash_eq ρ dst htoVal, shr_mload_eq ρ dst amount htoVal (amount.eval_lt ρ),
++      bytes_mint_data (dst.eval ρ) (amount.eval ρ) (amount.eval_lt ρ), hafterE, hsupE]
++    refine ⟨_, rfl, ?_⟩
++    simp only [LeafRel, Br.eval, mintYulBranch, htree, P, hP]
++    have hts_lt : (96006856662521017420 : Nat) < wordSize := by decide
++    have h1rel : StmtRel ρ E ctx
++        {
++          rt with
++          state := rt.state.storeSlot 96006856662521017420
++            (WExpr.eval ρ (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount))
++        }
++        {
++          S with
++          writes := S.writes.set (.lit 96006856662521017420)
++            (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount)
++        } := by
++      have h := StmtRel.write (hrel := hrel) (.lit 96006856662521017420)
++        (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount)
++      simpa only [WExpr.eval, Nat.mod_eq_of_lt hts_lt] using h
++    have hbalEq :
++        yulNorm
++          (((rt.state.storeSlot 96006856662521017420
++              (WExpr.eval ρ (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount))).loadSlot
++              (WExpr.eval ρ (WExpr.wordHash
++                (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))))) + WExpr.eval ρ amount) =
++          WExpr.eval ρ (WExpr.bin .add
++            (((S.writes.set (.lit 96006856662521017420)
++              (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount)).read
++              (WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))))) amount) := by
++      have hload := h1rel.store (WExpr.eval ρ (WExpr.wordHash
++          (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506)))) (WExpr.eval_lt ρ _)
++      rw [hload]
++      have hev := Writes.eval_read hrel.ok
++        (WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506)))
++        (S.writes.set (.lit 96006856662521017420)
++          (WExpr.bin .add (S.writes.read (.lit 96006856662521017420)) amount))
++      rw [← hev]
++      simp only [WExpr.eval, BinOp.eval, yulNorm, Nat.mod_mod]
++    have hgoal := stmtRel_mint_success ρ E ctx rt S dst amount hrel htoVal (amount.eval_lt ρ)
++    convert hgoal using 2
++    simp only [hafterY, hbalEq, mintEvent,
++      bytes_mint_data (dst.eval ρ) (amount.eval ρ) (amount.eval_lt ρ)]
++    rfl
++  · simp [mintYulStmt, Stmt.eval, YulStmt.eval, YulStmt.run, YulStmt.runList, YulExpr.eval,
++      P, hP, htree, List.lookup, Runtime.lookupLocal?, htoL, hamL, LeafRel, Br.eval, mintYulBranch,
++      hafterE, hsupE]
++    refine ⟨_, rfl, ?_⟩
++    simp only [LeafRel, Br.eval, mintYulBranch, htree, P, hP, Fail.data]
++    exact rawRevert_eq
 +
  theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
      ∀ n s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
@@ -878,7 +2502,7 @@ index 74aa825..3bb68fe 100644
      intro s S b h rt hrel
      cases s
      case skip =>
-@@ -5079,7 +5569,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5079,7 +6172,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
        · rw [Br.eval_mapS]
          exact hl.popScope
      case varDecl ty x init =>
@@ -888,7 +2512,7 @@ index 74aa825..3bb68fe 100644
        split at h
        case isFalse =>
          split at h
-@@ -5143,7 +5634,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5143,7 +6237,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
              rename_i hbv
              simp only [Option.some.injEq] at h
              subst h
@@ -897,7 +2521,7 @@ index 74aa825..3bb68fe 100644
              have hco : Ty.bool.coerceValue? (.word (v.eval ρ)) = some (.word (v.eval ρ)) := by
                rcases (show v.eval ρ = 0 ∨ v.eval ρ = 1 by omega) with h0 | h0 <;>
                  simp [Ty.coerceValue?, h0, wordEq, norm0, norm1]
-@@ -5300,18 +5791,21 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5300,22 +6394,25 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          exact eval_callI ρ E ctx rt S hrel n ih hfn hshape.1.1 hshape.1.2 hshape.2 hvs hb0 hb1
        rename_i hshape
        simp only [Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -923,7 +2547,12 @@ index 74aa825..3bb68fe 100644
        have hctx : ({ ctx with checked := true } : Context) = ctx := by
          rw [show true = ctx.checked from hrel.checked.symm]
        have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOf ρ (callFrame fn vs)] }
-@@ -5328,7 +5822,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+-          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, mem := S.mem, next := S.next } :=
++          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, callValue := S.callValue, mem := S.mem, next := S.next } :=
+         { hrel with frames := rfl }
+       obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
+       rw [hctx, hr0, bind_done_ok]
+@@ -5328,7 +6425,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
        exact ⟨.reverted rt (.panic code), by rw [Stmt.eval]; rfl, rfl⟩
      case requireStmt c r =>
        simp only [eraseStmt] at h
@@ -933,7 +2562,7 @@ index 74aa825..3bb68fe 100644
        rw [Stmt.eval]
        simp only [hx, bind_done_ok]
        rcases x with err | ⟨value, rt'⟩
-@@ -5343,7 +5838,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5343,7 +6441,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
            · cases r <;> rfl
      case assertStmt c =>
        simp only [eraseStmt] at h
@@ -942,7 +2571,7 @@ index 74aa825..3bb68fe 100644
        rw [Stmt.eval]
        simp only [hx, bind_done_ok]
        rcases x with err | ⟨value, rt'⟩
-@@ -5354,10 +5849,33 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5354,10 +6452,33 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          | ok word =>
            simp only
            split <;> rfl
@@ -974,10 +2603,10 @@ index 74aa825..3bb68fe 100644
        subst h
 -      exact ⟨.reverted rt (failOf r).data, by cases r <;> (rw [Stmt.eval]; rfl), rfl⟩
 +      exact ⟨.reverted rt ((failOf r).data ρ), by cases r <;> (rw [Stmt.eval]; rfl), by cases r <;> rfl⟩
-
+ 
      case assign target e =>
        cases target
-@@ -5805,9 +6323,23 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5805,9 +6926,23 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          obtain ⟨r, hr, hl⟩ := eval_unchecked ρ E ctx k body S b' hu rt hrel
          exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
        | none =>
@@ -1004,57 +2633,1172 @@ index 74aa825..3bb68fe 100644
      case memoryVarDecl ty x init =>
        cases init with
        | none =>
-diff --git a/SolidCore/Refinement/Generic/RuntimeFrom.lean b/SolidCore/Refinement/Generic/RuntimeFrom.lean
+@@ -6116,6 +7251,26 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+         simp only [Runtime.assignStorageRefValue?, hp, hassign]
+         rfl
+       · simp at h
++    case yul y =>
++      simp only [eraseStmt] at h
++      cases hmint : isMintYulBlock y with
++      | false => simp [hmint] at h
++      | true =>
++        simp only [hmint] at h
++        cases hdst : S.word? "to" with
++        | none => simp [hdst] at h
++        | some dst =>
++          simp only [hdst] at h
++          cases ham : S.word? "amount" with
++          | none => simp [ham] at h
++          | some amount =>
++            simp only [ham] at h
++            by_cases hbound : bound E.facts dst < 2 ^ 160
++            · simp only [if_pos hbound, Option.some.injEq] at h
++              subst h
++              obtain ⟨r, hr, hl⟩ := eval_mintYul n ρ E ctx rt S dst amount y hmint hdst ham hbound hrel
++              exact ⟨r, hr, hl⟩
++            · simp_all
+     all_goals simp [eraseStmt] at h
+ 
+ 
+diff --git a/SolidCore/Refinement/Generic/Stage.lean b/SolidCore/Refinement/Generic/Stage.lean
+index 53c3121..9ce9b68 100644
+--- a/SolidCore/Refinement/Generic/Stage.lean
++++ b/SolidCore/Refinement/Generic/Stage.lean
+@@ -98,10 +98,10 @@ theorem calldataWord_eq (call : Call) (off : BitVec 256) :
+ 
+ /-- The call of selector `sel` on the argument words `args` from the storage `σ` gives the
+ symbolic run its facts, with the argument words, the storage and SolidCore's slot hash
+-`⟨args, slotValue σ, solHash, callerWord⟩`. -/
++`⟨args, slotValue σ, solHash, callerWord, 0⟩`. -/
+ theorem callFacts (sel : Nat) (hsel : sel < 2 ^ 32) (args : List Nat)
+     (hargs : ∀ a ∈ args, a < 2 ^ 256) (σ : List (Nat × Nat)) :
+-    CallFacts sel args.length ⟨args, slotValue σ, solHash, callerWord⟩
++    CallFacts sel args.length ⟨args, slotValue σ, solHash, callerWord, 0⟩
+       { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } := by
+   have hcd := calldata_eq_cdOf sel args hargs
+   refine ⟨rfl, ?_, ?_, ?_, rfl, slotValue_store σ⟩
+@@ -159,7 +159,7 @@ theorem CallerOk.ask {o : Oracle} (h : CallerOk o) : SourceAsk .callerOnly o :=
+ 
+ /-- What the flags ask of the oracle, for the symbolic run on a call whose hash is `solHash`. -/
+ theorem SourceAsk.envAsk {env : EnvFlags} {o : Oracle} (h : SourceAsk env o) (args : List Nat)
+-    (store : Nat → Nat) : EnvAsk env o ⟨args, store, solHash, callerWord⟩ :=
++    (store : Nat → Nat) : EnvAsk env o ⟨args, store, solHash, callerWord, 0⟩ :=
+   ⟨fun hc => by
+     have := h.caller hc
+     unfold CallerOk at this
+diff --git a/SolidCore/Refinement/Generic/StageFrom.lean b/SolidCore/Refinement/Generic/StageFrom.lean
+index 8a91009..359e454 100644
+--- a/SolidCore/Refinement/Generic/StageFrom.lean
++++ b/SolidCore/Refinement/Generic/StageFrom.lean
+@@ -139,21 +139,32 @@ theorem callerFact_eval (ρ : Val) (h : ρ.caller < 2 ^ 160) :
+   rw [if_neg (by omega)]
+   rfl
+ 
+-/-- The state a call of `fn` starts in, with `msg.sender` the symbolic caller. -/
+-def initFrom (fn : FunctionDef) : SymState := { initState fn with caller := .caller }
++/-- The state a call of `fn` starts in, with `msg.sender` the symbolic caller and `msg.value`
++the word `value`. -/
++def initFromValue (fn : FunctionDef) (value : WExpr) : SymState :=
++  { initState fn with caller := .caller, callValue := value }
++
++/-- The state a call of `fn` starts in with no value. -/
++def initFrom (fn : FunctionDef) : SymState := initFromValue fn (.lit 0)
+ 
+ /-- `eraseFn` with `msg.sender` the symbolic caller `WExpr.caller`, which the facts bound by
+-`2 ^ 160 - 1`. -/
+-def eraseFnSym (E : EraseEnv) (fuel : Nat) (fn : FunctionDef) : Option Tree :=
++`2 ^ 160 - 1`, and `msg.value` the word `value`. -/
++def eraseFnSymValue (value : WExpr) (E : EraseEnv) (fuel : Nat) (fn : FunctionDef) : Option Tree :=
+   match widthsOfT fn.params fn.paramAbiCleanups with
+   | none => none
+   | some ws =>
+     if fn.returns.all retBinding && tagsOk fn then do
+-      let b ← eraseStmt { E with facts := callerFact :: argFacts ws 0 } fuel fn.body (initFrom fn)
++      let b ← eraseStmt { E with facts := callerFact :: argFacts ws 0 } fuel fn.body
++        (initFromValue fn value)
+       let t ← brTree fn (callerFact :: argFacts ws 0) b
+       some (paramGuards ws 0 t)
+     else none
+ 
++/-- `eraseFn` with `msg.sender` the symbolic caller `WExpr.caller`, which the facts bound by
++`2 ^ 160 - 1`, and no value. -/
++def eraseFnSym (E : EraseEnv) (fuel : Nat) (fn : FunctionDef) : Option Tree :=
++  eraseFnSymValue (.lit 0) E fuel fn
++
+ /-! ## SolidCore's run from any caller as the erased tree -/
+ 
+ theorem run_eq_at_from (a : Nat) {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.State}
+@@ -206,8 +217,8 @@ theorem source_run_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : TypeCheck
+     (hT : eraseFnSym (envOf c.core) fuel fn = some T) (args : List Nat)
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256) :
+     Source.runFrom a fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (T.eval ⟨args, slotValue σ, solHash, a⟩).obs := by
+-  unfold eraseFnSym at hT
++      some (T.eval ⟨args, slotValue σ, solHash, a, 0⟩).obs := by
++  unfold eraseFnSym eraseFnSymValue at hT
+   split at hT
+   · simp at hT
+   rename_i ws hw
+@@ -217,7 +228,7 @@ theorem source_run_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : TypeCheck
+   obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
+   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
+   obtain ⟨b, hb, t, ht, rfl⟩ := hT
+-  rw [paramGuards_eval ⟨args, slotValue σ, solHash, a⟩ t hargs ws 0, List.drop_zero]
++  rw [paramGuards_eval ⟨args, slotValue σ, solHash, a, 0⟩ t hargs ws 0, List.drop_zero]
+   have hdec := decode_argsT hw args hlen hargs
+   by_cases hclean : argsClean ws args = true
+   · rw [if_pos hclean]
+@@ -225,8 +236,8 @@ theorem source_run_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : TypeCheck
+     rw [Wide.callAt_of_args sel args hargs σ, run_eq_at_from a hd, Wide.map_ofNat_toNat args hargs]
+     exact And.right (abi_clean hsel hfind hw hret fuel _ a (getD_storage_cover hd hcov)
+       (by exact hd.events) .caller hlen hargs
+-      ((argFacts_hold ⟨args, slotValue σ, solHash, a⟩ hargs ws 0 (by simpa using hclean)).cons
+-        (callerFact_eval ⟨args, slotValue σ, solHash, a⟩ ha)) rfl htags hdec ht
++      ((argFacts_hold ⟨args, slotValue σ, solHash, a, 0⟩ hargs ws 0 (by simpa using hclean)).cons
++        (callerFact_eval ⟨args, slotValue σ, solHash, a, 0⟩ ha)) rfl htags hdec ht
+       (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel) _ rfl)
+   · rw [if_neg hclean]
+     rw [if_neg hclean] at hdec
+@@ -258,7 +269,7 @@ structure FromOk (a : Nat) (o : Oracle) : Prop where
+   hash : HashOk o
+ 
+ theorem FromOk.envAsk {a : Nat} {o : Oracle} (h : FromOk a o) (ha : a < 2 ^ 160) (args : List Nat)
+-    (store : Nat → Nat) : EnvAsk .allSym o ⟨args, store, solHash, a⟩ :=
++    (store : Nat → Nat) : EnvAsk .allSym o ⟨args, store, solHash, a, 0⟩ :=
+   ⟨fun _ => by
+     have : a < wordSize := Nat.lt_of_lt_of_le ha (by decide)
+     simp [EnvFlags.callerExpr, EnvFlags.allSym, WExpr.eval, h.caller, Nat.mod_eq_of_lt this],
+@@ -267,7 +278,7 @@ theorem FromOk.envAsk {a : Nat} {o : Oracle} (h : FromOk a o) (ha : a < 2 ^ 160)
+ /-- The call facts do not read the caller. -/
+ theorem callFactsFrom (sel : Nat) (hsel : sel < 2 ^ 32) (args : List Nat)
+     (hargs : ∀ a ∈ args, a < 2 ^ 256) (σ : List (Nat × Nat)) (a : Nat) :
+-    CallFacts sel args.length ⟨args, slotValue σ, solHash, a⟩
++    CallFacts sel args.length ⟨args, slotValue σ, solHash, a, 0⟩
+       { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } :=
+   have h := callFacts sel hsel args hargs σ
+   ⟨h.value, h.size, h.args, h.selector, h.store, h.ok⟩
+diff --git a/SolidCore/Refinement/Generic/StageIn.lean b/SolidCore/Refinement/Generic/StageIn.lean
+index b8b94e8..7fec71c 100644
+--- a/SolidCore/Refinement/Generic/StageIn.lean
++++ b/SolidCore/Refinement/Generic/StageIn.lean
+@@ -105,13 +105,13 @@ theorem source_runIn_clean (W : World) {fuel : Nat} {c : TypeCheck.CheckedContra
+     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+       .ok (tyVals (fn.params.map BindingDecl.ty) args)) :
+     Source.runIn W fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
++      some (T.eval ⟨args, slotValue σ, solHash, callerWord, 0⟩).obs := by
+   rw [SolidCore.Refinement.Wide.callAt_of_args sel args hargs σ,
+     runIn_eq_at W hd, SolidCore.Refinement.Wide.map_ofNat_toNat args hargs]
+   obtain ⟨⟨R, hR⟩, hobs⟩ := abi_clean hsel hfind hw hret fuel (ctxIn W c) callerAddress
+     (st0 := { d with storage := σ.foldl (fun acc kv => StorageMap.insertLoop acc kv.1 kv.2) d.storage })
+     (getD_storage_cover hd hcov) hd.events (.lit callerWord) hlen hargs
+-    (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0 (by simpa using hclean)) rfl htags
++    (argFacts_hold ⟨args, slotValue σ, solHash, callerWord, 0⟩ hargs ws 0 (by simpa using hclean)) rfl htags
+     hdec hT (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel)
+     (Wide.callAt sel (args.map (BitVec.ofNat 256)) σ) rfl
+   rw [callCalldata_done W.ans hsel hfind hdec ((call_tyVals hw hlen hargs _ _ _ _).trans hR)]
+@@ -127,7 +127,7 @@ theorem source_runIn (W : World) {fuel : Nat} {c : TypeCheck.CheckedContract} {d
+     (hT : eraseFn (envOf c.core) fuel fn = some T) (args : List Nat)
+     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256) :
+     Source.runIn W fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
++      some (T.eval ⟨args, slotValue σ, solHash, callerWord, 0⟩).obs := by
+   unfold eraseFn at hT
+   split at hT
+   · simp at hT
+@@ -138,7 +138,7 @@ theorem source_runIn (W : World) {fuel : Nat} {c : TypeCheck.CheckedContract} {d
+   obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
+   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
+   obtain ⟨b, hb, t, ht, rfl⟩ := hT
+-  rw [paramGuards_eval ⟨args, slotValue σ, solHash, callerWord⟩ t hargs ws 0, List.drop_zero]
++  rw [paramGuards_eval ⟨args, slotValue σ, solHash, callerWord, 0⟩ t hargs ws 0, List.drop_zero]
+   have hdec := decode_argsT hw args hlen hargs
+   by_cases hclean : argsClean ws args = true
+   · rw [if_pos hclean]
+diff --git a/SolidCore/Refinement/Generic/TraceErase.lean b/SolidCore/Refinement/Generic/TraceErase.lean
+index 05e7ae3..b5ddf9a 100644
+--- a/SolidCore/Refinement/Generic/TraceErase.lean
++++ b/SolidCore/Refinement/Generic/TraceErase.lean
+@@ -55,22 +55,24 @@ open SolidCore.Solidity.Source SolidCore.Refinement
+ 
+ /-- A word that reads no storage. -/
+ def WExpr.storageFree : WExpr → Bool
+-  | .lit _ | .arg _ | .caller => true
++  | .lit _ | .arg _ | .caller | .callValue => true
+   | .init _ | .sinit _ => false
+   | .un _ a => a.storageFree
+   | .bin _ a b => a.storageFree && b.storageFree
+   | .sel c a b => c.storageFree && a.storageFree && b.storageFree
+   | .hash a b => a.storageFree && b.storageFree
++  | .wordHash a => a.storageFree
+ 
+ /-- One more than the largest argument index a word reads (0 when it reads none). -/
+ def WExpr.argBound : WExpr → Nat
+   | .arg i => i + 1
+-  | .lit _ | .caller | .init _ => 0
++  | .lit _ | .caller | .callValue | .init _ => 0
+   | .sinit k => k.argBound
+   | .un _ a => a.argBound
+   | .bin _ a b => max a.argBound b.argBound
+   | .sel c a b => max c.argBound (max a.argBound b.argBound)
+   | .hash a b => max a.argBound b.argBound
++  | .wordHash a => a.argBound
+ 
+ def Scopes.argBound (sc : Scopes) : Nat :=
+   (sc.map fun L => (L.map fun p => p.2.argBound).foldr max 0).foldr max 0
+diff --git a/SolidCore/Refinement/Generic/TraceEraseRun.lean b/SolidCore/Refinement/Generic/TraceEraseRun.lean
+index 972efe6..bdc855e 100644
+--- a/SolidCore/Refinement/Generic/TraceEraseRun.lean
++++ b/SolidCore/Refinement/Generic/TraceEraseRun.lean
+@@ -38,6 +38,10 @@ theorem WExpr.eval_resumed (ρ : Val) (m : Nat) (a : TAns) : ∀ e : WExpr, e.st
+     e.argBound ≤ m → e.eval (ρ.resumed m a) = e.eval ρ
+   | .lit _, _, _ => rfl
+   | .caller, _, _ => rfl
++  | .callValue, _, _ => rfl
++  | .wordHash x, hf, hb => by
++    simp only [WExpr.storageFree, WExpr.argBound] at hf hb
++    simp only [WExpr.eval, WExpr.eval_resumed ρ m a x hf hb]
+   | .arg i, _, hb => by
+     simp only [WExpr.argBound] at hb
+     simp only [WExpr.eval, resumed_arg ρ m a (show i < m by omega)]
+@@ -196,6 +200,7 @@ theorem stmtRel_after_call {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runti
+   exact
+     { fields := hrel.fields, events := hrel.events, checked := hrel.checked
+       sender := by rw [caller_resumed ρ _ hS hcm]; exact hrel.sender
++      callValue := hrel.callValue
+       hash := hrel.hash
+       ok := resumed_ok ρ m resp
+       facts := Facts.hold_resumed _ hrel.facts hfs
+@@ -1324,8 +1329,8 @@ theorem source_callT (ans : Ans) (hall : ∀ h w q, (ans h (.external w (.call q
+     ∃ rs, Option.map (Source.observe call)
+         (Source.ABI.Oracle.callCalldata ans fuel c.core base st0 selfAddress callerAddress 0
+           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+-      some (rollback ⟨args, slotValue σ, solHash, callerWord⟩
+-        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord⟩ T')).obs := by
++      some (rollback ⟨args, slotValue σ, solHash, callerWord, 0⟩
++        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T')).obs := by
+   have hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) = .ok (args.map .word) := by
+     have := decode_args hw args hlen hargs
+     rw [if_pos hclean] at this
+@@ -1333,7 +1338,7 @@ theorem source_callT (ans : Ans) (hall : ∀ h w q, (ans h (.external w (.call q
+   rw [callCalldata_finish ans hsel hfind hdec]
+   set ctx := ABI.Contract.callContextAtWithBase c.core base selfAddress callerAddress 0
+     ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) with hctx
+-  set ρ : Val := ⟨args, slotValue σ, solHash, callerWord⟩ with hρ
++  set ρ : Val := ⟨args, slotValue σ, solHash, callerWord, 0⟩ with hρ
+   have hK0 : (argFacts ws 0).Hold ρ :=
+     argFacts_hold ρ hargs ws 0 (by simpa using hclean)
+   obtain ⟨rt, hrel0, hcall, hsto, -, -, hmut⟩ := call_entry_state (c := c) hw hret fuel base
+@@ -1480,8 +1485,8 @@ theorem source_callT_pos (ans : Ans) (hall : ∀ h w q, (ans h (.external w (.ca
+     Option.map (Source.observe call)
+         (Source.ABI.Oracle.callCalldata ans fuel c.core base st0 selfAddress callerAddress 0
+           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+-      some (rollback ⟨args, slotValue σ, solHash, callerWord⟩
+-        (TTree.eval (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord⟩ T')).obs := by
++      some (rollback ⟨args, slotValue σ, solHash, callerWord, 0⟩
++        (TTree.eval (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T')).obs := by
+   have hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) = .ok (args.map .word) := by
+     have := decode_args hw args hlen hargs
+     rw [if_pos hclean] at this
+@@ -1489,7 +1494,7 @@ theorem source_callT_pos (ans : Ans) (hall : ∀ h w q, (ans h (.external w (.ca
+   rw [callCalldata_finish ans hsel hfind hdec]
+   set ctx := ABI.Contract.callContextAtWithBase c.core base selfAddress callerAddress 0
+     ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) with hctx
+-  set ρ : Val := ⟨args, slotValue σ, solHash, callerWord⟩ with hρ
++  set ρ : Val := ⟨args, slotValue σ, solHash, callerWord, 0⟩ with hρ
+   have hK0 : (argFacts ws 0).Hold ρ :=
+     argFacts_hold ρ hargs ws 0 (by simpa using hclean)
+   obtain ⟨rt, hrel0, hcall, hsto, -, -, hmut⟩ := call_entry_state (c := c) hw hret fuel base
+diff --git a/SolidCore/Refinement/Generic/TraceStage.lean b/SolidCore/Refinement/Generic/TraceStage.lean
+index a75e1b4..48506a9 100644
+--- a/SolidCore/Refinement/Generic/TraceStage.lean
++++ b/SolidCore/Refinement/Generic/TraceStage.lean
+@@ -141,7 +141,7 @@ theorem stageT_fn {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL : L
+     by_cases hclean : argsClean ws args = true
+     · obtain ⟨rs, hrun⟩ := source_runS hL hd hsw hnd hsel hfind hw hret hb ht args hlen hargs hclean σ hcov w
+       refine ⟨rs, _, hrun, fun o henv hagr => ?_⟩
+-      have hA : OAnsT o (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord⟩ T2 := by
++      have hA : OAnsT o (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T2 := by
+         rw [calleeOf_eq]
+         exact oAnsT_of_agree hagr (ansAt_ok rs) T2 [] _
+       rw [symTreeT_sound hcf o m (henv.envAsk args _) hT2 (calleeOf rs) hA,
+@@ -153,7 +153,7 @@ theorem stageT_fn {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL : L
+         rw [if_neg hclean] at this
+         exact this
+       refine ⟨[], _, runS_rejected w σS hd hsel hfind args hargs hdec σ, fun o henv hagr => ?_⟩
+-      have hA : OAnsT o (calleeOf []) [] ⟨args, slotValue σ, solHash, callerWord⟩ T2 := by
++      have hA : OAnsT o (calleeOf []) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T2 := by
+         rw [calleeOf_eq]
+         exact oAnsT_of_agree hagr (ansAt_ok []) T2 [] _
+       rw [symTreeT_sound hcf o m (henv.envAsk args _) hT2 (calleeOf []) hA,
+@@ -345,7 +345,7 @@ theorem stageT_fn_pos {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL
+     by_cases hclean : argsClean ws args = true
+     · have hrun := source_runS_pos hL hd hsw hnd hsel hfind hw hret hb ht args hlen hargs hclean σ hcov w bA hbA
+       refine ⟨_, hrun, fun o henv hagr => ?_⟩
+-      have hA : OAnsT o (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord⟩ T2 :=
++      have hA : OAnsT o (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T2 :=
+         oAnsT_of_agree hagr hokA T2 [] _
+       rw [symTreeT_sound hcf o m (henv.envAsk args _) hT2 _ hA,
+         ← (TTree.agreeP_sound _ hag [] _).1, paramGuardsT_eval _ _ [] t hargsW ws 0]
+@@ -356,7 +356,7 @@ theorem stageT_fn_pos {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL
+         rw [if_neg hclean] at this
+         exact this
+       refine ⟨_, runS_rejected w σS hd hsel hfind args hargs hdec σ, fun o henv hagr => ?_⟩
+-      have hA : OAnsT o (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord⟩ T2 :=
++      have hA : OAnsT o (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T2 :=
+         oAnsT_of_agree hagr hokA T2 [] _
+       rw [symTreeT_sound hcf o m (henv.envAsk args _) hT2 _ hA,
+         ← (TTree.agreeP_sound _ hag [] _).1, paramGuardsT_eval _ _ [] t hargsW ws 0]
+diff --git a/SolidCore/Refinement/Generic/Tree.lean b/SolidCore/Refinement/Generic/Tree.lean
+index 6a30f45..63b0c5f 100644
+--- a/SolidCore/Refinement/Generic/Tree.lean
++++ b/SolidCore/Refinement/Generic/Tree.lean
+@@ -1,4 +1,5 @@
+ import SolarTV.Sem
++import SolidCore.Solidity.Keccak
+ 
+ /-!
+ # Symbolic outcomes of a call: the interface of the generic source stage
+@@ -76,6 +77,15 @@ def UnOp.eval : UnOp → Nat → Nat
+   | .iszero, a => if a = 0 then 1 else 0
+   | .not, a => wordSize - 1 - a
+ 
++/-- The 32 big-endian bytes of a word. -/
++def solWordBytes (w : Nat) : List Nat :=
++  (List.range 32).map fun i => w / 256 ^ (31 - i) % 256
++
++/-- Keccak-256 of the 32-byte word `w`, as a word reduced modulo `2 ^ 256`. -/
++def solWordHash (w : Nat) : Nat :=
++  EvmYul.SpongeHash.Keccak256.wordFromBytesBE
++    (EvmYul.SpongeHash.Keccak256.keccak256Bytes (solWordBytes w)) % wordSize
++
+ /-- A word of the call. -/
+ inductive WExpr where
+   | lit (n : Nat)
+@@ -91,6 +101,10 @@ inductive WExpr where
+   | hash (a b : WExpr)
+   /-- The account that sent the call (`msg.sender`), symbolic: `Val.caller`. -/
+   | caller
++  /-- The call value (`msg.value`), symbolic: `Val.callValue`. -/
++  | callValue
++  /-- Keccak-256 of the 32 big-endian bytes of the word. -/
++  | wordHash (a : WExpr)
+   deriving DecidableEq, Repr
+ 
+ /-- What a call reads: its argument words, the callee's storage before it, and the hash of two
+@@ -102,6 +116,8 @@ structure Val where
+   hash : Nat → Nat → Nat
+   /-- The caller's address, the value of `WExpr.caller`. -/
+   caller : Nat
++  /-- The call value, the value of `WExpr.callValue`. -/
++  callValue : Nat := 0
+ 
+ /-- The value of a word of the call, below `2 ^ 256`. -/
+ def WExpr.eval (ρ : Val) : WExpr → Nat
+@@ -114,6 +130,8 @@ def WExpr.eval (ρ : Val) : WExpr → Nat
+   | .sel c a b => if c.eval ρ = 0 then b.eval ρ else a.eval ρ
+   | .hash a b => ρ.hash (a.eval ρ) (b.eval ρ) % wordSize
+   | .caller => ρ.caller % wordSize
++  | .callValue => ρ.callValue % wordSize
++  | .wordHash a => solWordHash (a.eval ρ) % wordSize
+ 
+ theorem WExpr.eval_lt (ρ : Val) : ∀ e : WExpr, e.eval ρ < wordSize
+   | .sel c a b => by
+@@ -121,7 +139,8 @@ theorem WExpr.eval_lt (ρ : Val) : ∀ e : WExpr, e.eval ρ < wordSize
+     split
+     · exact WExpr.eval_lt ρ b
+     · exact WExpr.eval_lt ρ a
+-  | .lit _ | .arg _ | .init _ | .un _ _ | .bin _ _ _ | .sinit _ | .hash _ _ | .caller =>
++  | .lit _ | .arg _ | .init _ | .un _ _ | .bin _ _ _ | .sinit _ | .hash _ _ | .caller
++  | .callValue | .wordHash _ =>
+     Nat.mod_lt _ (by decide)
+ 
+ theorem eval_bin (ρ : Val) (op : BinOp) (a b : WExpr) :
+@@ -401,6 +420,8 @@ def WExpr.norm : WExpr → WExpr
+   | .sel c a b => mkSel c.norm a.norm b.norm
+   | .hash a b => .hash a.norm b.norm
+   | .caller => .caller
++  | .callValue => .callValue
++  | .wordHash a => .wordHash a.norm
+ 
+ theorem WExpr.eval_norm (ρ : Val) : ∀ e : WExpr, e.norm.eval ρ = e.eval ρ
+   | .lit n => by simp [WExpr.norm, WExpr.eval, Nat.mod_mod]
+@@ -415,6 +436,8 @@ theorem WExpr.eval_norm (ρ : Val) : ∀ e : WExpr, e.norm.eval ρ = e.eval ρ
+     simp only [WExpr.eval, WExpr.eval_norm ρ c, WExpr.eval_norm ρ a, WExpr.eval_norm ρ b]
+   | .hash a b => by simp only [WExpr.norm, WExpr.eval, WExpr.eval_norm ρ a, WExpr.eval_norm ρ b]
+   | .caller => rfl
++  | .callValue => rfl
++  | .wordHash a => by simp only [WExpr.norm, WExpr.eval, WExpr.eval_norm ρ a]
+ 
+ /-- A byte of output, a literal when its word is a constant. -/
+ def OByte.norm : OByte → OByte
+diff --git a/SolidCore/Refinement/Generic/Value.lean b/SolidCore/Refinement/Generic/Value.lean
+index 0ecf471..e8dae33 100644
+--- a/SolidCore/Refinement/Generic/Value.lean
++++ b/SolidCore/Refinement/Generic/Value.lean
+@@ -129,7 +129,7 @@ theorem source_run_value {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Sourc
+ theorem callFactsFromValue (sel : Nat) (hsel : sel < 2 ^ 32) (args : List Nat)
+     (hargs : ∀ a ∈ args, a < 2 ^ 256) (σ : List (Nat × Nat)) (a : Nat) {v : Nat} (hv0 : v ≠ 0)
+     (hv : v < 2 ^ 256) :
+-    CallFactsAt .paid sel args.length ⟨args, slotValue σ, solHash, a⟩
++    CallFactsAt .paid sel args.length ⟨args, slotValue σ, solHash, a, 0⟩
+       { calldata := Abi.calldata sel args, callvalue := v, storage := σ } :=
+   have hc0 := callFactsFrom sel hsel args hargs σ a
+   { value := by
+@@ -313,7 +313,7 @@ theorem stageValueCaller (o : Oracle) (henv : CallerOk o) {fuel mirFuel : Nat}
+ /-- A function the symbolic-caller erasure accepts has the widths of its parameters. -/
+ theorem eraseFnSym_widths {E : EraseEnv} {fuel : Nat} {fn : FunctionDef} {t : Tree}
+     (h : eraseFnSym E fuel fn = some t) : ∃ ws, widthsOfT fn.params fn.paramAbiCleanups = some ws := by
+-  unfold eraseFnSym at h
++  unfold eraseFnSym eraseFnSymValue at h
+   cases hw : widthsOfT fn.params fn.paramAbiCleanups with
+   | none => simp [hw] at h
+   | some ws => exact ⟨ws, rfl⟩
+diff --git a/SolidCore/Refinement/Keccak/Agree.lean b/SolidCore/Refinement/Keccak/Agree.lean
+index 9f2986f..908c847 100644
+--- a/SolidCore/Refinement/Keccak/Agree.lean
++++ b/SolidCore/Refinement/Keccak/Agree.lean
+@@ -289,6 +289,43 @@ theorem keccak256_64 (bs : List UInt8) (h : bs.length = 64) :
+ 
+ #print axioms keccak256_64
+ 
++theorem padding32 : (padding 136 32).data = #[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128] := by decide
++
++theorem pad32 (b0 : UInt8) (b1 : UInt8) (b2 : UInt8) (b3 : UInt8) (b4 : UInt8) (b5 : UInt8) (b6 : UInt8) (b7 : UInt8) (b8 : UInt8) (b9 : UInt8) (b10 : UInt8) (b11 : UInt8) (b12 : UInt8) (b13 : UInt8) (b14 : UInt8) (b15 : UInt8) (b16 : UInt8) (b17 : UInt8) (b18 : UInt8) (b19 : UInt8) (b20 : UInt8) (b21 : UInt8) (b22 : UInt8) (b23 : UInt8) (b24 : UInt8) (b25 : UInt8) (b26 : UInt8) (b27 : UInt8) (b28 : UInt8) (b29 : UInt8) (b30 : UInt8) (b31 : UInt8) :
++    pad 136 ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]⟩ =
++      ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128]⟩ := by
++  apply ByteArray.ext
++  rw [pad, ByteArray.data_append, show ByteArray.size ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]⟩ = 32 from rfl, padding32]
++  simp only [List.append_toArray, List.cons_append, List.nil_append]
++
++set_option maxRecDepth 100000 in
++set_option maxHeartbeats 4000000 in
++theorem absorb32 (b0 : UInt8) (b1 : UInt8) (b2 : UInt8) (b3 : UInt8) (b4 : UInt8) (b5 : UInt8) (b6 : UInt8) (b7 : UInt8) (b8 : UInt8) (b9 : UInt8) (b10 : UInt8) (b11 : UInt8) (b12 : UInt8) (b13 : UInt8) (b14 : UInt8) (b15 : UInt8) (b16 : UInt8) (b17 : UInt8) (b18 : UInt8) (b19 : UInt8) (b20 : UInt8) (b21 : UInt8) (b22 : UInt8) (b23 : UInt8) (b24 : UInt8) (b25 : UInt8) (b26 : UInt8) (b27 : UInt8) (b28 : UInt8) (b29 : UInt8) (b30 : UInt8) (b31 : UInt8) :
++    E.absorbBlockFrom (List.replicate 25 0) 0 (E.padKeccak [b0.toNat, b1.toNat, b2.toNat, b3.toNat, b4.toNat, b5.toNat, b6.toNat, b7.toNat, b8.toNat, b9.toNat, b10.toNat, b11.toNat, b12.toNat, b13.toNat, b14.toNat, b15.toNat, b16.toNat, b17.toNat, b18.toNat, b19.toNat, b20.toNat, b21.toNat, b22.toNat, b23.toNat, b24.toNat, b25.toNat, b26.toNat, b27.toNat, b28.toNat, b29.toNat, b30.toNat, b31.toNat]) =
++      toL (Internal.absorbBlock 136 State.zero (pad 136 ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]⟩) 0) := by
++  rw [pad32]
++  simp [E.padKeccak, E.rateBytes, E.absorbBlockFrom, E.absorbByte, E.byteShift, E.getD, E.setD, toL, Internal.absorbBlock,
++      Internal.blockLane, laneAt_toNat, byteAt_mk, State.zero, chainE, toNat_lt256]
++  all_goals decide
++
++theorem keccak32_explicit (b0 : UInt8) (b1 : UInt8) (b2 : UInt8) (b3 : UInt8) (b4 : UInt8) (b5 : UInt8) (b6 : UInt8) (b7 : UInt8) (b8 : UInt8) (b9 : UInt8) (b10 : UInt8) (b11 : UInt8) (b12 : UInt8) (b13 : UInt8) (b14 : UInt8) (b15 : UInt8) (b16 : UInt8) (b17 : UInt8) (b18 : UInt8) (b19 : UInt8) (b20 : UInt8) (b21 : UInt8) (b22 : UInt8) (b23 : UInt8) (b24 : UInt8) (b25 : UInt8) (b26 : UInt8) (b27 : UInt8) (b28 : UInt8) (b29 : UInt8) (b30 : UInt8) (b31 : UInt8) :
++    E.keccak256Bytes [b0.toNat, b1.toNat, b2.toNat, b3.toNat, b4.toNat, b5.toNat, b6.toNat, b7.toNat, b8.toNat, b9.toNat, b10.toNat, b11.toNat, b12.toNat, b13.toNat, b14.toNat, b15.toNat, b16.toNat, b17.toNat, b18.toNat, b19.toNat, b20.toNat, b21.toNat, b22.toNat, b23.toNat, b24.toNat, b25.toNat, b26.toNat, b27.toNat, b28.toNat, b29.toNat, b30.toNat, b31.toNat] =
++      (keccak256 ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]⟩).toList.map UInt8.toNat := by
++  rw [E.keccak256Bytes, show E.rateBytes = 136 from rfl, chunksOf_single _ (by simp [E.padKeccak, E.rateBytes])]
++  simp only [E.absorbBlocks, E.absorbBlock]
++  rw [absorb32, keccakF1600_toL, squeeze_toL, keccak256, spongeAbsorb]
++  have hc : blockCount RATE (ByteArray.size ⟨#[b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31]⟩) = 1 := by
++    simp [blockCount, RATE, ByteArray.size]
++  rw [hc]
++  rfl
++
++theorem keccak256_32 (bs : List UInt8) (h : bs.length = 32) :
++    E.keccak256Bytes (bs.map UInt8.toNat) = (keccak256 ⟨bs.toArray⟩).toList.map UInt8.toNat := by
++  match bs, h with
++  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: b8 :: b9 :: b10 :: b11 :: b12 :: b13 :: b14 :: b15 :: b16 :: b17 :: b18 :: b19 :: b20 :: b21 :: b22 :: b23 :: b24 :: b25 :: b26 :: b27 :: b28 :: b29 :: b30 :: b31 :: [], _ => exact keccak32_explicit b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31
++
++#print axioms keccak256_32
++
+ /-! Concrete agreement, checked by the kernel, on messages the 64-byte theorem does not cover: the
+ empty message, one byte short of a block, a whole block (the padding a block of its own) and two
+ blocks. Evidence for the general statement, which is not proved here. -/
+diff --git a/SolidCore/Refinement/Trace/SourceRun.lean b/SolidCore/Refinement/Trace/SourceRun.lean
+index 944190f..09ce649 100644
+--- a/SolidCore/Refinement/Trace/SourceRun.lean
++++ b/SolidCore/Refinement/Trace/SourceRun.lean
+@@ -58,8 +58,8 @@ theorem source_callS {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL
+     ∃ rs, Option.map (Source.observe call)
+         (Source.ABI.Oracle.callCalldata (ansOf σS) fuel c.core base st0 selfAddress callerAddress 0
+           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+-      some (rollback ⟨args, slotValue σ, solHash, callerWord⟩
+-        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord⟩ T')).obs :=
++      some (rollback ⟨args, slotValue σ, solHash, callerWord, 0⟩
++        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T')).obs :=
+   source_callT (ansOf σS) (ansOf_all σS) (ansOf_fit hL) hnd hstore hev hwf hsel hfind hw hret hb hT args
+     hlen hargs hclean call hcs
+ 
+@@ -111,8 +111,8 @@ theorem source_runS {code : List SolidCore.Solidity.Byte} {σS : Strategy} (hL :
+     (args : List Nat) (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+     (hclean : argsClean ws args = true) (σ : List (Nat × Nat)) (hcov : Covers s σ) (w : W0) :
+     ∃ rs, Source.runS w σS fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (rollback ⟨args, slotValue σ, solHash, callerWord⟩
+-        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord⟩ T')).obs := by
++      some (rollback ⟨args, slotValue σ, solHash, callerWord, 0⟩
++        (TTree.eval (calleeOf rs) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T')).obs := by
+   rw [Wide.callAt_of_args sel args hargs σ, runS_eq_at w σS hd, Wide.map_ofNat_toNat args hargs]
+   have hwfd : StorageMap.WF d.storage := by
+     intro p hp
+@@ -145,8 +145,8 @@ theorem source_runS_pos {code : List SolidCore.Solidity.Byte} {σS : Strategy} (
+     (hbA : ∀ h wo q (resp : CallResponse), q.kind = .call → ansOf σS h (.external wo (.call q)) = some resp →
+       tAgree (toTAns resp) (bA (callAnswers h).length)) :
+     Source.runS w σS fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+-      some (rollback ⟨args, slotValue σ, solHash, callerWord⟩
+-        (TTree.eval (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord⟩ T')).obs := by
++      some (rollback ⟨args, slotValue σ, solHash, callerWord, 0⟩
++        (TTree.eval (fun th _ _ => bA th.length) [] ⟨args, slotValue σ, solHash, callerWord, 0⟩ T')).obs := by
+   rw [Wide.callAt_of_args sel args hargs σ, runS_eq_at w σS hd, Wide.map_ofNat_toNat args hargs]
+   have hwfd : StorageMap.WF d.storage := by
+     intro p hp
+diff --git a/SolidCore/Solidity/Ast.lean b/SolidCore/Solidity/Ast.lean
+index b903e55..3f45633 100644
+--- a/SolidCore/Solidity/Ast.lean
++++ b/SolidCore/Solidity/Ast.lean
+@@ -5,6 +5,7 @@ Pure pre-validity AST types (expressions, statements, declarations, source
+ units). Elaboration to the executable core and the (Phase 4) observation layer
+ live in Interface.lean, which imports this module.
+ -/
++import SolidCore.Solidity.Yul
+ import SolidCore.Solidity.Shared.Precompile
+ import SolidCore.Solidity.Shared.Word
+ 
+@@ -440,6 +441,8 @@ inductive Stmt where
+   | continue
+   | unchecked : Stmt -> Stmt
+   | inlineAssembly : String -> Stmt
++  /-- An inline assembly block parsed into the Yul statements the source checker executes. -/
++  | yulBlock : YulStmt -> Stmt
+   /-- An inline assembly block of exactly one Yul assignment
+       `target := create2(value, add(code, 32), mload(code), salt)`, where `target` and `code` are
+       Solidity locals (`code` a `bytes memory`) and `value`, `salt` are Yul literals or
+diff --git a/SolidCore/Solidity/Interface/Contracts.lean b/SolidCore/Solidity/Interface/Contracts.lean
+index eef314d..1686f71 100644
+--- a/SolidCore/Solidity/Interface/Contracts.lean
++++ b/SolidCore/Solidity/Interface/Contracts.lean
+@@ -1122,6 +1122,7 @@ def Stmt.mentionedNamesFuel : Nat -> Stmt -> List Name
+       | Stmt.continue => []
+       | Stmt.unchecked body => go body
+       | Stmt.inlineAssembly _ => []
++      | Stmt.yulBlock _ => []
+       | Stmt.assemblyCreate2 t v c s => goExpr t ++ goExpr v ++ goExpr c ++ goExpr s
+       | Stmt.modifierPlaceholder => []
+ 
+diff --git a/SolidCore/Solidity/Interface/Expressions.lean b/SolidCore/Solidity/Interface/Expressions.lean
+index 17d9ce8..c6e78a1 100644
+--- a/SolidCore/Solidity/Interface/Expressions.lean
++++ b/SolidCore/Solidity/Interface/Expressions.lean
+@@ -2570,6 +2570,7 @@ def Stmt.annotateAbiInSeqFuel :
+       | Stmt.continue => (Stmt.continue, env)
+       | Stmt.unchecked body => (Stmt.unchecked (annotateStmt body), env)
+       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, env)
++      | Stmt.yulBlock y => (Stmt.yulBlock y, env)
+       | Stmt.assemblyCreate2 t v c s =>
+           (Stmt.assemblyCreate2 (annotateExpr t) (annotateExpr v) (annotateExpr c) (annotateExpr s), env)
+       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, env)
+@@ -3400,6 +3401,7 @@ def Stmt.resolveInterfaceIdsFuel : Nat -> InterfaceIdEnv -> Stmt -> Stmt
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -3688,6 +3690,7 @@ def Stmt.resolveSelectorsFuel :
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -3983,6 +3986,7 @@ def Stmt.resolveEventSelectorsFuel :
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -4169,6 +4173,7 @@ def Stmt.resolveFunctionAddressesFuel :
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -4347,6 +4352,7 @@ def Stmt.resolveNamedEventErrorArgsFuel :
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 t v c s
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -4651,6 +4657,7 @@ def Stmt.renameIdentsFuel : Nat -> NameAliasEnv -> Stmt -> Stmt
+   | fuel + 1, env, Stmt.unchecked body =>
+       Stmt.unchecked (Stmt.renameIdentsFuel fuel env body)
+   | _ + 1, _, Stmt.inlineAssembly code => Stmt.inlineAssembly code
++  | _, _, Stmt.yulBlock y => Stmt.yulBlock y
+   | fuel + 1, env, Stmt.assemblyCreate2 t v c s =>
+       Stmt.assemblyCreate2 (Expr.renameIdentsFuel fuel env t) (Expr.renameIdentsFuel fuel env v) (Expr.renameIdentsFuel fuel env c) (Expr.renameIdentsFuel fuel env s)
+   | _ + 1, _, Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -6556,6 +6563,7 @@ def Stmt.inlineInternalFunctionAliasesFuel
+         (Stmt.inlineInternalFunctionAliasesFuel
+           functions freeFunctions fuel aliasEnv body)
+   | _ + 1, _, Stmt.inlineAssembly code => Stmt.inlineAssembly code
++  | _, _, Stmt.yulBlock y => Stmt.yulBlock y
+   | fuel + 1, aliasEnv, Stmt.assemblyCreate2 t v c s =>
+       Stmt.assemblyCreate2 (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv t) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv v) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv c) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv s)
+   | _ + 1, _, Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+diff --git a/SolidCore/Solidity/Interface/Foundation.lean b/SolidCore/Solidity/Interface/Foundation.lean
+index bc05688..8cd2dc5 100644
+--- a/SolidCore/Solidity/Interface/Foundation.lean
++++ b/SolidCore/Solidity/Interface/Foundation.lean
+@@ -346,6 +346,7 @@ def Stmt.inlineConstantsFuel : Nat -> ConstantEnv -> Stmt -> Stmt
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (inlineStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (inlineExpr t) (inlineExpr v) (inlineExpr c) (inlineExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -535,6 +536,7 @@ def Stmt.rewriteSuperCallsFuel (contractName : Name) : Nat -> Stmt -> Stmt
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (rewriteStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (rewriteExpr t) (rewriteExpr v) (rewriteExpr c) (rewriteExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -744,6 +746,7 @@ def Stmt.rewriteBaseCallsFuel (baseNames stateNames : List Name) :
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (rewriteStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (rewriteExpr t) (rewriteExpr v) (rewriteExpr c) (rewriteExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -1234,6 +1237,7 @@ def Stmt.resolveUserTypesFuel : Nat -> UserTypeEnv -> Stmt -> Stmt
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -1573,6 +1577,7 @@ def Stmt.resolveEnumsFuel : Nat -> EnumEnv -> Stmt -> Stmt
+       | Stmt.continue => Stmt.continue
+       | Stmt.unchecked body => Stmt.unchecked (resolveStmt body)
+       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
++      | Stmt.yulBlock y => Stmt.yulBlock y
+       | Stmt.assemblyCreate2 t v c s =>
+           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
+@@ -2217,6 +2222,7 @@ def Stmt.resolveStructsInSeqFuel :
+       | Stmt.continue => (Stmt.continue, typeEnv)
+       | Stmt.unchecked body => (Stmt.unchecked (resolveStmt body), typeEnv)
+       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, typeEnv)
++      | Stmt.yulBlock y => (Stmt.yulBlock y, typeEnv)
+       | Stmt.assemblyCreate2 t v c s =>
+           (Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s), typeEnv)
+       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, typeEnv)
+diff --git a/SolidCore/Solidity/Interface/Statements.lean b/SolidCore/Solidity/Interface/Statements.lean
+index 8a768d2..775fa5a 100644
+--- a/SolidCore/Solidity/Interface/Statements.lean
++++ b/SolidCore/Solidity/Interface/Statements.lean
+@@ -3661,6 +3661,7 @@ def Stmt.lowerCore? (internalFuel : Nat) (ctx? : Option StmtLoweringCtx)
+   match stmt with
+   | Stmt.empty => some SolidCore.Solidity.Source.Stmt.skip
+   | Stmt.inlineAssembly "" => some SolidCore.Solidity.Source.Stmt.skip
++  | Stmt.yulBlock y => some (SolidCore.Solidity.Source.Stmt.yul y)
+   -- Inline assembly `target := create2(value, add(code, 32), mload(code), salt)` over locals
+   -- (checked by `checkAssemblyCreate2`): a Yul assignment writes the local's word as it is.
+   | Stmt.assemblyCreate2 (Expr.ident target) value (Expr.ident code) salt => do
+@@ -11592,6 +11593,7 @@ def Stmt.expandUsingInSeqFuel :
+       | Stmt.continue => (Stmt.continue, env)
+       | Stmt.unchecked body => (Stmt.unchecked (expandStmt body), env)
+       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, env)
++      | Stmt.yulBlock y => (Stmt.yulBlock y, env)
+       | Stmt.assemblyCreate2 t v c s =>
+           (Stmt.assemblyCreate2 (expandExpr t) (expandExpr v) (expandExpr c) (expandExpr s), env)
+       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, env)
+@@ -11886,6 +11888,7 @@ def Stmt.rewriteLibraryInternalCallsFuel (libraryName : Name)
+         (Stmt.rewriteLibraryInternalCallsFuel
+           libraryName libraryFunctions env fuel body)
+   | _ + 1, Stmt.inlineAssembly code => Stmt.inlineAssembly code
++  | _, Stmt.yulBlock y => Stmt.yulBlock y
+   | fuel + 1, Stmt.assemblyCreate2 t v c s =>
+       let go := Expr.rewriteLibraryInternalCallsFuel libraryName libraryFunctions env fuel
+       Stmt.assemblyCreate2 (go t) (go v) (go c) (go s)
+diff --git a/SolidCore/Solidity/Interpreter.lean b/SolidCore/Solidity/Interpreter.lean
+index 089a1d9..ede7db2 100644
+--- a/SolidCore/Solidity/Interpreter.lean
++++ b/SolidCore/Solidity/Interpreter.lean
+@@ -1,3 +1,4 @@
++import SolidCore.Solidity.Yul
+ import SolidCore.Solidity.Shared.Account
+ import SolidCore.Solidity.Shared.External
+ import SolidCore.Solidity.Shared.Block
+@@ -8893,6 +8894,8 @@ inductive Stmt where
+   | selfdestruct : Expr -> Stmt
+   | checked : Stmt -> Stmt
+   | unchecked : Stmt -> Stmt
++  /-- Execute an inline assembly block of the source fragment. -/
++  | yul : YulStmt -> Stmt
+   deriving Repr
+ 
+ inductive TryCatchClause where
+@@ -9395,6 +9398,7 @@ def Stmt.normalizeStorageValueUses : Stmt -> Stmt
+         (Expr.normalizeStorageValueUses StoragePosition.pointerUse expr)
+   | Stmt.checked stmt => Stmt.checked stmt.normalizeStorageValueUses
+   | Stmt.unchecked stmt => Stmt.unchecked stmt.normalizeStorageValueUses
++  | Stmt.yul y => Stmt.yul y
+ 
+ def Stmt.normalizeStorageValueUsesList : List Stmt -> List Stmt
+   | [] => []
+@@ -9897,6 +9901,211 @@ def internalCallFinish (fn : InternalFunction) (targets : List String)
+   | Result.continued r =>
+       pure (Result.reverted r RevertData.typeMismatch)
+ 
++structure YulState where
++  runtime : Runtime
++  locals : List (String × Word)
++  mem : Nat → Nat
++
++inductive YulRes where
++  | ok (state : YulState)
++  | halt (result : Result)
++
++def yulNorm (n : Nat) : Word := n % 2 ^ 256
++
++def yulMemStoreWord (mem : Nat → Nat) (offset value : Nat) : Nat → Nat :=
++  fun i =>
++    if offset ≤ i ∧ i < offset + 32 then
++      (yulNorm value / 256 ^ (31 - (i - offset))) % 256
++    else mem i
++
++def yulMemLoadWord (mem : Nat → Nat) (offset : Nat) : Word :=
++  yulNorm ((List.range 32).foldl
++    (fun acc k => acc * 256 + (mem (offset + k) % 256)) 0)
++
++def yulMemBytes (mem : Nat → Nat) (offset size : Nat) : List Byte :=
++  (List.range size).map fun k => mem (offset + k) % 256
++
++def YulExpr.eval (context : Context) (st : YulState) : YulExpr → Option Word
++  | .lit n => some (yulNorm n)
++  | .ident name =>
++      match st.locals.lookup name with
++      | some value => some (yulNorm value)
++      | none =>
++          match st.runtime.lookupLocal? name with
++          | some (.word value) => some (yulNorm value)
++          | _ => none
++  | .call name args =>
++      match name, args with
++      | "add", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x + y))
++          | _, _ => none
++      | "sub", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x + 2 ^ 256 - y))
++          | _, _ => none
++      | "mul", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x * y))
++          | _, _ => none
++      | "lt", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (if x < y then 1 else 0)
++          | _, _ => none
++      | "gt", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (if y < x then 1 else 0)
++          | _, _ => none
++      | "eq", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (if x = y then 1 else 0)
++          | _, _ => none
++      | "iszero", [a] =>
++          match YulExpr.eval context st a with
++          | some x => some (if x = 0 then 1 else 0)
++          | none => none
++      | "not", [a] =>
++          match YulExpr.eval context st a with
++          | some x => some (yulNorm (2 ^ 256 - 1 - x))
++          | none => none
++      | "and", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x &&& y))
++          | _, _ => none
++      | "or", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x ||| y))
++          | _, _ => none
++      | "xor", [a, b] =>
++          match YulExpr.eval context st a, YulExpr.eval context st b with
++          | some x, some y => some (yulNorm (x ^^^ y))
++          | _, _ => none
++      | "shl", [shift, value] =>
++          match YulExpr.eval context st shift, YulExpr.eval context st value with
++          | some s, some v => some (if s < 256 then yulNorm (v * 2 ^ s) else 0)
++          | _, _ => none
++      | "shr", [shift, value] =>
++          match YulExpr.eval context st shift, YulExpr.eval context st value with
++          | some s, some v => some (if s < 256 then yulNorm (v / 2 ^ s) else 0)
++          | _, _ => none
++      | "sload", [slot] =>
++          match YulExpr.eval context st slot with
++          | some s => some (st.runtime.state.loadSlot (yulNorm s))
++          | none => none
++      | "mload", [offset] =>
++          match YulExpr.eval context st offset with
++          | some o => some (yulMemLoadWord st.mem o)
++          | none => none
++      | "keccak256", [offset, size] =>
++          match YulExpr.eval context st offset, YulExpr.eval context st size with
++          | some o, some n => some (keccakWord (yulMemBytes st.mem o n))
++          | _, _ => none
++      | "caller", [] => some (yulNorm context.sender)
++      | "callvalue", [] => some (yulNorm context.value)
++      | "address", [] => some (yulNorm context.self)
++      | "timestamp", [] => some (yulNorm context.blockEnv.timestamp)
++      | "chainid", [] => some (yulNorm context.blockEnv.chainid)
++      | "codesize", [] => some 0
++      | "gas", [] => some 0
++      | "returndatasize", [] => some 0
++      | "staticcall", _ => some 0
++      | "call", _ => some 0
++      | _, _ => none
++
++mutual
++
++def YulStmt.run (context : Context) : YulStmt → YulState → YulRes
++  | .block body, st => YulStmt.runList context body st
++  | .expr e, st =>
++      match e with
++      | .call name args =>
++          match name, args with
++          | "mstore", [offsetArg, valueArg] =>
++              match YulExpr.eval context st offsetArg, YulExpr.eval context st valueArg with
++              | some offset, some v => .ok { st with mem := yulMemStoreWord st.mem offset v }
++              | _, _ => .halt (.reverted st.runtime RevertData.typeMismatch)
++          | "sstore", [slotArg, valueArg] =>
++              match YulExpr.eval context st slotArg, YulExpr.eval context st valueArg with
++              | some slot, some v =>
++                  .ok { st with runtime := { st.runtime with state := st.runtime.state.storeSlot slot v } }
++              | _, _ => .halt (.reverted st.runtime RevertData.typeMismatch)
++          | "log3", [offArg, sizeArg, t0Arg, t1Arg, t2Arg] =>
++              match YulExpr.eval context st offArg, YulExpr.eval context st sizeArg,
++                  YulExpr.eval context st t0Arg, YulExpr.eval context st t1Arg,
++                  YulExpr.eval context st t2Arg with
++              | some offset, some size, some t0, some t1, some t2 =>
++                  let event : Event :=
++                    { name := "", indexed := [], data := [],
++                      topics := [t0, t1, t2],
++                      dataBytes := yulMemBytes st.mem offset size }
++                  .ok { st with runtime :=
++                    { st.runtime with state :=
++                      { st.runtime.state with
++                        events := SolidCore.Solidity.Shared.Log.append st.runtime.state.events event } } }
++              | _, _, _, _, _ => .halt (.reverted st.runtime RevertData.typeMismatch)
++          | "revert", [offArg, sizeArg] =>
++              match YulExpr.eval context st offArg, YulExpr.eval context st sizeArg with
++              | some offset, some size =>
++                  .halt (.reverted st.runtime (RevertData.fromRawBytes (yulMemBytes st.mem offset size)))
++              | _, _ => .halt (.reverted st.runtime RevertData.typeMismatch)
++          | _, _ =>
++              match YulExpr.eval context st (.call name args) with
++              | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++              | some _ => .ok st
++      | _ =>
++          match YulExpr.eval context st e with
++          | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++          | some _ => .ok st
++  | .assign targets value, st =>
++      match YulExpr.eval context st value with
++      | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++      | some w =>
++          let rec assign : List String → YulState → Option YulState
++            | [], state => some state
++            | x :: xs, state =>
++                let locals :=
++                  if state.locals.lookup x |>.isSome then
++                    state.locals.map fun p => if p.1 = x then (x, w) else p
++                  else state.locals
++                if state.locals.lookup x |>.isSome then
++                  assign xs { state with locals := locals }
++                else
++                  match state.runtime.lookupLocal? x with
++                  | some _ =>
++                      match state.runtime.assignLocalRaw? x (.word w) with
++                      | some runtime => assign xs { state with runtime := runtime }
++                      | none => none
++                  | none => none
++          match assign targets st with
++          | some state => .ok state
++          | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++  | .decl names value, st =>
++      let init? := match value with
++        | none => some (0 : Word)
++        | some e => YulExpr.eval context st e
++      match init? with
++      | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++      | some w =>
++          .ok { st with locals := names.map (fun x => (x, w)) ++ st.locals }
++  | .ifStmt cond body, st =>
++      match YulExpr.eval context st cond with
++      | none => .halt (.reverted st.runtime RevertData.typeMismatch)
++      | some w => if w = 0 then .ok st else YulStmt.run context body st
++
++def YulStmt.runList (context : Context) : List YulStmt → YulState → YulRes
++  | [], st => .ok st
++  | s :: ss, st =>
++      match YulStmt.run context s st with
++      | .ok st' => YulStmt.runList context ss st'
++      | .halt r => .halt r
++
++end
++
++def YulStmt.eval (context : Context) (runtime : Runtime) (y : YulStmt) : Result :=
++  match YulStmt.run context y ⟨runtime, [], fun _ => 0⟩ with
++  | .ok st => .normal st.runtime
++  | .halt r => r
++
+ mutual
+ 
+ def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
+@@ -11044,6 +11253,7 @@ def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
+           Stmt.eval fuel table { context with checked := true } runtime body
+       | Stmt.unchecked body =>
+           Stmt.eval fuel table { context with checked := false } runtime body
++      | Stmt.yul body => pure (YulStmt.eval context runtime body)
+ 
+ def Stmt.evalList (fuel : Nat) (table : FunctionTable) (context : Context)
+     (runtime : Runtime) : List Stmt -> SolI Result
+diff --git a/SolidCore/Solidity/TypeCheck.lean b/SolidCore/Solidity/TypeCheck.lean
+index 18ee2d1..2d16c33 100644
+--- a/SolidCore/Solidity/TypeCheck.lean
++++ b/SolidCore/Solidity/TypeCheck.lean
+@@ -11296,6 +11296,8 @@ def checkStmt (env : CheckEnv) :
+       Except.ok { source := stmt }
+   | Solidity.Stmt.inlineAssembly _ =>
+       Except.error (TypeError.unsupported "inline assembly")
++  | stmt@(Solidity.Stmt.yulBlock _) =>
++      Except.ok { source := stmt }
+   | stmt@(Solidity.Stmt.assemblyCreate2 target value code salt) => do
+       requireLogOrCreateAllowed env "create2 in view or pure function"
+       checkAssemblyCreate2 env target value code salt
+@@ -13626,6 +13628,8 @@ def Stmt.pointerReturnFlowFuel :
+       Stmt.pointerReturnFlowFuel fuel env requirements placeholder assigned body
+   | _ + 1, _, _, _, _, Solidity.Stmt.inlineAssembly _ =>
+       { unsafeReturn := true }
++  | _ + 1, _, _, _, _, Solidity.Stmt.yulBlock _ =>
++      { unsafeReturn := true }
+   -- It writes an address local and only reads its other operands: no pointer flow.
+   | _ + 1, _, _, _, assigned, Solidity.Stmt.assemblyCreate2 _ _ _ _ =>
+       { normal? := some assigned }
+@@ -14073,6 +14077,8 @@ def Stmt.pointerLocalFlowFuel :
+       Stmt.pointerLocalFlowFuel fuel name assigned body
+   | _ + 1, _, _, Solidity.Stmt.inlineAssembly _ =>
+       { unsafeReturn := true }
++  | _ + 1, _, _, Solidity.Stmt.yulBlock _ =>
++      { unsafeReturn := true }
+   | _ + 1, _, assigned, Solidity.Stmt.assemblyCreate2 _ _ _ _ =>
+       { normal? := some assigned }
+   | _ + 1, _, assigned, Solidity.Stmt.modifierPlaceholder =>
+diff --git a/SolidCore/Solidity/Yul.lean b/SolidCore/Solidity/Yul.lean
 new file mode 100644
-index 0000000..a6b872e
+index 0000000..8fb59db
 --- /dev/null
-+++ b/SolidCore/Refinement/Generic/RuntimeFrom.lean
-@@ -0,0 +1,48 @@
-+import SolidCore.Refinement.Generic.StageFrom
-+import SolidCore.Refinement.Generic.LoopRun
++++ b/SolidCore/Solidity/Yul.lean
+@@ -0,0 +1,26 @@
++/-!
++Inline-assembly (Yul) syntax of the source-checker fragment.
++-/
 +
-+namespace SolidCore.Refinement.Generic.Loop
++namespace SolidCore
++namespace Solidity
 +
-+open SolidCore.Solidity SolidCore.Solidity.Source SolidCore.Refinement SolidCore.Refinement.Generic
++/-- A Yul expression of the inline-assembly fragment. -/
++inductive YulExpr where
++  | lit (n : Nat)
++  | ident (name : String)
++  | call (name : String) (args : List YulExpr)
++  deriving Repr
 +
-+/-- The symbolic erasure describes the actual Solidity ABI interpreter at an arbitrary
-+caller and starting runtime storage. A dirty argument produces the ABI rejection. -/
-+theorem runtime_run_from (a : Nat) (ha : a < 2 ^ 160)
-+    {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
-+    {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
-+    (hfind : c.core.findFunctionBySelector? sel = some fn) {T : Tree}
-+    (hT : eraseFnSym (envOf c.core) fuel fn = some T) (args : List Nat)
-+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256) :
-+    runtimeRunFrom a fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
-+      some (T.eval ⟨args, slotValue σ, solHash, a⟩).obs := by
-+  unfold eraseFnSym at hT
-+  split at hT
-+  · simp at hT
-+  rename_i ws hw
-+  split at hT
-+  case isFalse => simp at hT
-+  rename_i hret'
-+  obtain ⟨hret, htags⟩ := Bool.and_eq_true _ _ ▸ hret'
-+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hT
-+  obtain ⟨b, hb, t, ht, rfl⟩ := hT
-+  rw [paramGuards_eval ⟨args, slotValue σ, solHash, a⟩ t hargs ws 0, List.drop_zero]
-+  have hdec := decode_argsT hw args hlen hargs
-+  unfold runtimeRunFrom runtimeResultFrom?
-+  simp only [Dirty.bytes_calldata]
-+  by_cases hclean : argsClean ws args = true
-+  · rw [if_pos hclean] at hdec ⊢
-+    exact And.right (abi_clean hsel hfind hw hret fuel _ a (getD_storage_empty σ)
-+      rfl .caller hlen hargs
-+      ((argFacts_hold ⟨args, slotValue σ, solHash, a⟩ hargs ws 0
-+        (by simpa using hclean)).cons (callerFact_eval ⟨args, slotValue σ, solHash, a⟩ ha))
-+      rfl htags hdec ht (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel) _ rfl)
-+  · rw [if_neg hclean] at hdec ⊢
-+    simp only [ABI.Contract.callCalldataAtFromWithContext?, Dirty.readSelector_calldata _ hsel,
-+      hfind]
-+    rw [show ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args).drop
-+      ABI.selectorBytes = Dirty.argBytes args by
-+      simp [ABI.selectorBytes, EthLib.Base.natToBytes_length], hdec]
-+    simp [ABI.Contract.revertedCall?, ABI.Contract.encodeRevertData?, bind, Option.bind,
-+      Source.observe, Abi.rejected, Tree.eval, Res.obs]
++/-- A Yul statement of the inline-assembly fragment: blocks, expression statements, assignments,
++variable declarations and if statements. -/
++inductive YulStmt where
++  | block (body : List YulStmt)
++  | expr (e : YulExpr)
++  | assign (targets : List String) (value : YulExpr)
++  | decl (names : List String) (value : Option YulExpr)
++  | ifStmt (cond : YulExpr) (body : YulStmt)
++  deriving Repr
 +
-+end SolidCore.Refinement.Generic.Loop
++end Solidity
++end SolidCore
+diff --git a/scripts/solc_ast_to_lean_source.py b/scripts/solc_ast_to_lean_source.py
+index 83c3215..b399e75 100755
+--- a/scripts/solc_ast_to_lean_source.py
++++ b/scripts/solc_ast_to_lean_source.py
+@@ -1530,16 +1530,152 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] |
+ 
+ 
+ def without_create2_assembly(value: Any) -> Any:
+-    """The AST with every inline assembly block of the covered create2 shape left out, so the
+-    node guard rejects every other block."""
++    """The AST with every inline assembly block left out, so the node guard sees only the
++    Solidity constructs; the Yul renderer checks each block it translates."""
+     if isinstance(value, dict):
+         return {key: without_create2_assembly(child) for key, child in value.items()}
+     if isinstance(value, list):
+         return [without_create2_assembly(child) for child in value
+-                if not (isinstance(child, dict) and yul_create2_assignment(child) is not None)]
++                if not (isinstance(child, dict) and child.get("nodeType") == "InlineAssembly")]
+     return value
+ 
+ 
++def yul_literal_number(node: dict[str, Any]) -> int:
++    if node.get("nodeType") != "YulLiteral" or node.get("kind") != "number":
++        fail("unsupported Yul literal")
++    value = node.get("value")
++    if not isinstance(value, str):
++        fail("Yul number literal missing value")
++    try:
++        number = int(value, 0)
++    except ValueError:
++        fail(f"invalid Yul number literal {value!r}")
++    if number < 0 or number >= 2 ** 256:
++        fail(f"Yul number literal out of range: {value!r}")
++    return number
++
++
++def yul_constant_literal(node: dict[str, Any], references: dict[str, dict[str, Any]]) -> int | None:
++    """The literal a Solidity constant reference names, without compiling an expression."""
++    src = node.get("src")
++    reference = references.get(src)
++    if not isinstance(reference, dict):
++        return None
++    declaration = DECLARATION_BY_ID.get(reference.get("declaration"))
++    if not isinstance(declaration, dict):
++        return None
++    if not declaration.get("constant") or not declaration.get("stateVariable"):
++        return None
++    value = declaration.get("value")
++    if isinstance(value, dict) and value.get("nodeType") == "Literal" and value.get("kind") == "number":
++        return yul_literal_number({"nodeType": "YulLiteral", "kind": "number", "value": value.get("value")})
++    fail(f"Yul reference to non-literal constant {declaration.get('name')!r}")
++    return None
++
++
++def yul_expr_from_node(node: dict[str, Any], references: dict[str, dict[str, Any]]) -> str:
++    node_type = node.get("nodeType")
++    if node_type == "YulLiteral":
++        return f"YulExpr.lit {yul_literal_number(node)}"
++    if node_type == "YulIdentifier":
++        name = node.get("name")
++        if not isinstance(name, str):
++            fail("YulIdentifier missing name")
++        constant = yul_constant_literal(node, references)
++        if constant is not None:
++            return f"YulExpr.lit {constant}"
++        return f"YulExpr.ident {lean_string(name)}"
++    if node_type == "YulFunctionCall":
++        function = node.get("functionName")
++        if not isinstance(function, dict) or function.get("nodeType") != "YulIdentifier":
++            fail("YulFunctionCall functionName must be a YulIdentifier")
++        name = function.get("name")
++        args = node.get("arguments")
++        if not isinstance(name, str) or not isinstance(args, list):
++            fail("YulFunctionCall missing functionName or arguments")
++        return f"YulExpr.call {lean_string(name)} " + lean_list(
++            [yul_expr_from_node(arg, references) for arg in args]
++        )
++    fail(f"unsupported Yul expression node {node_type!r}")
++    return ""
++
++
++def yul_stmt_from_node(node: dict[str, Any], references: dict[str, dict[str, Any]]) -> str:
++    node_type = node.get("nodeType")
++    if node_type == "YulBlock":
++        statements = node.get("statements", [])
++        if not isinstance(statements, list):
++            fail("YulBlock.statements must be a list")
++        return "YulStmt.block " + lean_list(
++            [yul_stmt_from_node(stmt, references) for stmt in statements]
++        )
++    if node_type == "YulExpressionStatement":
++        expression = node.get("expression")
++        if not isinstance(expression, dict):
++            fail("YulExpressionStatement missing expression")
++        return f"YulStmt.expr ({yul_expr_from_node(expression, references)})"
++    if node_type == "YulAssignment":
++        targets = node.get("variableNames")
++        value = node.get("value")
++        if not isinstance(targets, list) or not isinstance(value, dict):
++            fail("YulAssignment missing variableNames or value")
++        names = []
++        for target in targets:
++            if not isinstance(target, dict) or target.get("nodeType") != "YulIdentifier":
++                fail("YulAssignment target must be a YulIdentifier")
++            name = target.get("name")
++            if not isinstance(name, str):
++                fail("YulAssignment target missing name")
++            names.append(lean_string(name))
++        return f"YulStmt.assign {lean_list(names)} ({yul_expr_from_node(value, references)})"
++    if node_type == "YulVariableDeclaration":
++        variables = node.get("variables", [])
++        if not isinstance(variables, list):
++            fail("YulVariableDeclaration.variables must be a list")
++        names = []
++        for variable in variables:
++            if not isinstance(variable, dict) or variable.get("nodeType") != "YulTypedName":
++                fail("YulVariableDeclaration variable must be a YulTypedName")
++            name = variable.get("name")
++            if not isinstance(name, str):
++                fail("YulVariableDeclaration variable missing name")
++            names.append(lean_string(name))
++        value = node.get("value")
++        if value is None:
++            rendered = "none"
++        elif isinstance(value, dict):
++            rendered = f"some ({yul_expr_from_node(value, references)})"
++        else:
++            fail("YulVariableDeclaration.value must be an expression or null")
++        return f"YulStmt.decl {lean_list(names)} ({rendered})"
++    if node_type == "YulIf":
++        condition = node.get("condition")
++        body = node.get("body")
++        if not isinstance(condition, dict) or not isinstance(body, dict):
++            fail("YulIf missing condition or body")
++        return (
++            "YulStmt.ifStmt ("
++            + yul_expr_from_node(condition, references)
++            + ") ("
++            + yul_stmt_from_node(body, references)
++            + ")"
++        )
++    fail(f"unsupported Yul statement node {node_type!r}")
++    return ""
++
++
++def yul_block_from_inline(node: dict[str, Any]) -> str:
++    block = node.get("AST")
++    references: dict[str, dict[str, Any]] = {}
++    for reference in node.get("externalReferences", []):
++        if not isinstance(reference, dict) or not isinstance(reference.get("src"), str):
++            fail("InlineAssembly externalReferences must be records with src")
++        references[reference["src"]] = reference
++    if not isinstance(block, dict) or block.get("nodeType") != "YulBlock":
++        fail("InlineAssembly.AST must be a YulBlock")
++    return yul_stmt_from_node(block, references)
++
++
+ def stmt_from_node(node: dict[str, Any]) -> str:
+     node_type = node.get("nodeType")
+     if node_type == "Block":
+@@ -1685,9 +1821,9 @@ def stmt_from_node(node: dict[str, Any]) -> str:
+         return "Stmt.modifierPlaceholder"
+     if node_type == "InlineAssembly":
+         create2 = yul_create2_assignment(node)
+-        if create2 is None:
+-            fail("inline assembly other than one create2 assignment is out of scope")
+-        return "Stmt.assemblyCreate2 " + " ".join(f"({part})" for part in create2)
++        if create2 is not None:
++            return "Stmt.assemblyCreate2 " + " ".join(f"({part})" for part in create2)
++        return f"Stmt.yulBlock ({yul_block_from_inline(node)})"
+     fail(f"unsupported statement node {node_type!r}")
+ 
+ 

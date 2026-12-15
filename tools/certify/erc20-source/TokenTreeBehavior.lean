@@ -8,12 +8,21 @@ open SolidCore.Refinement.Shapes EvmRules
 
 local notation "⟦" e "⟧[" ρ "]" => BitVec.ofNat 256 (WExpr.eval ρ e)
 
+private theorem evalTransferTopic (ρ : Val) :
+    WExpr.eval ρ (WExpr.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991) =
+      100389287136786176327247604509743168900146139575972864366142685224231313322991 := by
+  rfl
+
+private theorem evalZeroLit (ρ : Val) : WExpr.eval ρ (WExpr.lit 0) = 0 := rfl
+
 @[simp] private theorem wordNat (ρ : Val) (e : WExpr) : (BitVec.ofNat 256 (e.eval ρ)).toNat = e.eval ρ :=
   Nat.mod_eq_of_lt (e.eval_lt ρ)
 
 @[simp] private theorem wordEq (ρ : Val) (a b : WExpr) :
     (BitVec.ofNat 256 (a.eval ρ) = BitVec.ofNat 256 (b.eval ρ)) ↔ a.eval ρ = b.eval ρ := by
   rw [← BitVec.toNat_inj, wordNat, wordNat]
+
+private theorem totalSupplySlot_eq : (totalSupplySlot : EvmRules.Word) = BitVec.ofNat 256 2 := rfl
 
 private theorem pairBytes (a b : EvmRules.Word) :
     (((Mem.initial.store 0 a).store 32 b).read 0 64) =
@@ -238,11 +247,68 @@ private theorem evalDelegate (ρ : Val) (o : Oracle) (call : Call) (ho : HashOk 
         (Writes.set [] (approvalKey sender spender)
           (.bin .sub (Writes.read [] (approvalKey sender spender)) amount)) sender dst amount
 
+private theorem evalMint (ρ : Val) (o : Oracle) (call : Call) (ho : HashOk o)
+    (hh : ρ.hash = solHash) (hρ : ρ.Ok) (hs : ρ.store = slotValue call.storage)
+    (account amount : WExpr)
+    (hacc : ⟦account⟧[ρ] = calldataWord call 4)
+    (ham : ⟦amount⟧[ρ] = calldataWord call 36) :
+    ((mintTree account amount).eval ρ).obs = mintObservation o call := by
+  have hst : asStore ρ ([] : Writes) = (State.initial call).storage := by
+    unfold asStore
+    simp [Writes.store, State.initial, hs]
+  unfold mintTree mintObservation
+  rw [totalSupplySlot_eq]
+  simp only [guardZero, Tree.eval, boolWordEq, boolWordLt, evalLit,
+    asStore_read _ hρ,
+    asStore_set _ hρ, evalBalanceKey ρ o hh ho, wordAdd, hst, hacc, ham, wordZero, ite_not]
+  split_ifs
+  · simpa only [List.map_cons, List.map_nil, BitVec.ofNat_eq_ofNat, evalLit] using
+      evalReject ρ call hs 0xec442f05 [.lit 0]
+  · simpa only [List.flatMap_singleton, List.map_cons, List.map_nil, BitVec.ofNat_eq_ofNat,
+      evalLit] using
+      evalReject ρ call hs 0x4e487b71 [.lit 0x11]
+  · have haccNat : account.eval ρ = (calldataWord call 4).toNat := by
+      simpa only [wordNat] using congrArg BitVec.toNat hacc
+    have hamNat : amount.eval ρ = (calldataWord call 36).toNat := by
+      simpa only [wordNat] using congrArg BitVec.toNat ham
+    simp [haccNat, hamNat, hst, Res.obs, List.map_cons, List.map_nil, Log.eval,
+      evalPayload, evalLit, evalTransferTopic ρ, evalZeroLit ρ, storeEq ρ hρ, asStore_set _ hρ, asStore_read _ hρ,
+      wordAdd, evalBalanceKey ρ o hh ho, wordNat]
+
+private theorem evalBurn (ρ : Val) (o : Oracle) (call : Call) (ho : HashOk o)
+    (hh : ρ.hash = solHash) (hρ : ρ.Ok) (hs : ρ.store = slotValue call.storage)
+    (account amount : WExpr)
+    (hacc : ⟦account⟧[ρ] = calldataWord call 4)
+    (ham : ⟦amount⟧[ρ] = calldataWord call 36) :
+    ((burnTree account amount).eval ρ).obs = burnObservation o call := by
+  have hst : asStore ρ ([] : Writes) = (State.initial call).storage := by
+    unfold asStore
+    simp [Writes.store, State.initial, hs]
+  unfold burnTree burnObservation
+  rw [totalSupplySlot_eq]
+  simp only [guardZero, Tree.eval, boolWordEq, boolWordLt, evalLit,
+    asStore_read _ hρ,
+    asStore_set _ hρ, evalBalanceKey ρ o hh ho, wordSub, hst, hacc, ham, wordZero, ite_not]
+  split_ifs
+  · simpa only [List.map_cons, List.map_nil, BitVec.ofNat_eq_ofNat, evalLit] using
+      evalReject ρ call hs 0x96c6fd1e [.lit 0]
+  · rw [evalReject ρ call hs 0xe450d38c
+        [account, Writes.read [] (balanceKey account), amount]]
+    simp [hst, List.map_cons, List.map_nil, asStore_read _ hρ,
+      evalBalanceKey ρ o hh ho, hacc, ham]
+  · have haccNat : account.eval ρ = (calldataWord call 4).toNat := by
+      simpa only [wordNat] using congrArg BitVec.toNat hacc
+    have hamNat : amount.eval ρ = (calldataWord call 36).toNat := by
+      simpa only [wordNat] using congrArg BitVec.toNat ham
+    simp [haccNat, hamNat, hst, Res.obs, List.map_cons, List.map_nil, Log.eval,
+      evalPayload, evalLit, evalTransferTopic ρ, evalZeroLit ρ, storeEq ρ hρ, asStore_set _ hρ, asStore_read _ hρ,
+      wordSub, evalBalanceKey ρ o hh ho, wordNat]
+
 def abiCall (sel : Nat) (args : List Nat) (storage : List (Nat × Nat)) : Call :=
   ⟨Abi.calldata sel args, 0, storage⟩
 
 def valuation (caller : Nat) (args : List Nat) (storage : List (Nat × Nat)) : Val :=
-  ⟨args, slotValue storage, solHash, caller⟩
+  ⟨args, slotValue storage, solHash, caller, 0⟩
 
 def abiOffset (i : Nat) : EvmRules.Word := BitVec.ofNat 256 (4 + 32 * i)
 
@@ -342,5 +408,39 @@ theorem evalDelegatedRule (caller sender dst amount : Nat) (hc : caller < 2^160)
     (callerWordOf _ hc _ _) (abiArg _ (by decide) _ _ hw _ 0 (by simp) (by decide))
     (abiArg _ (by decide) _ _ hw _ 1 (by simp) (by decide))
     (abiArg _ (by decide) _ _ hw _ 2 (by simp) (by decide))
+
+theorem evalMintRule (caller account amount : Nat) (hc : caller < 2^160)
+    (ha : account < 2^160) (hm : amount < Generic.wordSize) (st : List (Nat × Nat)) :
+    (mintRule.eval (valuation caller [account, amount] st)).obs =
+      mintObservation (oracleFrom caller) (abiCall 0x40c10f19 [account, amount] st) := by
+  change amount < 2^256 at hm
+  have hw : ∀ w ∈ [account, amount], w < Generic.wordSize := by simp [Generic.wordSize]; omega
+  have clean : argsClean [2^160 - 1, 2^256 - 1] [account, amount] = true := by
+    simp [argsClean, argOk] <;> omega
+  have hlist : (valuation caller [account, amount] st).args = [account, amount] := rfl
+  unfold mintRule
+  rw [paramGuards_eval _ _ hw, List.drop_zero, hlist, if_pos clean,
+    evalMint (valuation caller [account, amount] st) _ (abiCall 0x40c10f19 [account, amount] st)
+      (oracleHash _ hc) rfl (slotValue_store st) rfl
+      (.arg 0) (.arg 1)
+      (abiArg 0x40c10f19 (by decide) caller [account, amount] hw st 0 (by simp) (by decide))
+      (abiArg 0x40c10f19 (by decide) caller [account, amount] hw st 1 (by simp) (by decide))]
+
+theorem evalBurnRule (caller account amount : Nat) (hc : caller < 2^160)
+    (ha : account < 2^160) (hm : amount < Generic.wordSize) (st : List (Nat × Nat)) :
+    (burnRule.eval (valuation caller [account, amount] st)).obs =
+      burnObservation (oracleFrom caller) (abiCall 0x9dc29fac [account, amount] st) := by
+  change amount < 2^256 at hm
+  have hw : ∀ w ∈ [account, amount], w < Generic.wordSize := by simp [Generic.wordSize]; omega
+  have clean : argsClean [2^160 - 1, 2^256 - 1] [account, amount] = true := by
+    simp [argsClean, argOk] <;> omega
+  have hlist : (valuation caller [account, amount] st).args = [account, amount] := rfl
+  unfold burnRule
+  rw [paramGuards_eval _ _ hw, List.drop_zero, hlist, if_pos clean,
+    evalBurn (valuation caller [account, amount] st) _ (abiCall 0x9dc29fac [account, amount] st)
+      (oracleHash _ hc) rfl (slotValue_store st) rfl
+      (.arg 0) (.arg 1)
+      (abiArg 0x9dc29fac (by decide) caller [account, amount] hw st 0 (by simp) (by decide))
+      (abiArg 0x9dc29fac (by decide) caller [account, amount] hw st 1 (by simp) (by decide))]
 
 end Certified.ERC20Symbolic.SourceProof

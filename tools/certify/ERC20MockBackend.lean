@@ -19,7 +19,8 @@ theorem guard_run (o : Oracle) (call : Call) (h : Certified.ERC20Symbolic.suppor
         call blockFuel := by
   rw [guarded_eq, SolidCore.Refinement.Solar.AssembleCtx.run_norm]
   unfold blockFuel
-  rcases h with hsel | hsel | hsel <;> unfold Certified.ERC20Symbolic.selector at hsel <;> sym_exec
+  rcases h with hsel | hsel | hsel | hsel | hsel <;>
+    unfold Certified.ERC20Symbolic.selector at hsel <;> sym_exec
 
 set_option maxHeartbeats 12000000 in
 set_option maxRecDepth 100000 in
@@ -29,7 +30,8 @@ theorem guard_ends (o : Oracle) (call : Call) (h : Certified.ERC20Symbolic.suppo
       call blockFuel).isSome = true := by
   rw [guarded_eq]
   unfold blockFuel
-  rcases h with hsel | hsel | hsel <;> unfold Certified.ERC20Symbolic.selector at hsel <;> sym_exec
+  rcases h with hsel | hsel | hsel | hsel | hsel <;>
+    unfold Certified.ERC20Symbolic.selector at hsel <;> sym_exec
 
 end SolarTV.Export.ERC20Symbolic.ERC20Mock.CtxGas
 
@@ -53,7 +55,7 @@ theorem delegated : Delegated := by
   obtain ⟨approved, h₁⟩ := single owner ho hno ag hag approve (Or.inr (Or.inl happrove))
   refine ⟨approved, h₁, ?_⟩
   intro call hcall _
-  exact single spender hs hns tg htg call (Or.inr (Or.inr hcall))
+  exact single spender hs hns tg htg call (Or.inr (Or.inr (Or.inl hcall)))
 
 set_option maxRecDepth 100000
 
@@ -77,7 +79,7 @@ theorem lift_observation {caller gas : Nat} {call : Call} {obs : Observable}
 
 theorem tokenEffects : TokenEffects := by
   intro caller ha hn gas hg
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro call hsel hv
     exact lift_observation ha hn hg (Or.inl hsel)
       (transfer_behavior _ call hsel hv.1 hv.2.1 (hv.2.2 4 (by simp)))
@@ -85,9 +87,15 @@ theorem tokenEffects : TokenEffects := by
     exact lift_observation ha hn hg (Or.inr (Or.inl hsel))
       (approve_behavior _ call hsel hv.1 hv.2.1 (hv.2.2 4 (by simp)))
   · intro call hsel hv
-    exact lift_observation ha hn hg (Or.inr (Or.inr hsel))
+    exact lift_observation ha hn hg (Or.inr (Or.inr (Or.inl hsel)))
       (delegated_behavior _ call hsel hv.1 hv.2.1
         (hv.2.2 4 (by simp)) (hv.2.2 36 (by simp)))
+  · intro call hsel hv
+    exact lift_observation ha hn hg (Or.inr (Or.inr (Or.inr (Or.inl hsel))))
+      (mint_behavior _ call hsel hv.1 hv.2.1 (hv.2.2 4 (by simp)))
+  · intro call hsel hv
+    exact lift_observation ha hn hg (Or.inr (Or.inr (Or.inr (Or.inr hsel))))
+      (burn_behavior _ call hsel hv.1 hv.2.1 (hv.2.2 4 (by simp)))
 
 theorem approvalFeedsTransfer : ApprovalFeedsTransfer := by
   intro owner spender approve call hspender howner success hnext

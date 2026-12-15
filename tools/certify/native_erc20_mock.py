@@ -38,6 +38,8 @@ SCENARIO = (
     ("approve(address,uint256)", 0x2000, True),
     ("transferFrom(address,address,uint256)", 0x3000, True),
     ("transferFrom(address,address,uint256)", 0x3000, False),
+    ("burn(address,uint256)", 0x2000, True),
+    ("burn(address,uint256)", 0x2000, False),
 )
 IMPORT = re.compile(r'^import\s+[^;]*?["\']([^"\']+)["\']\s*;', re.MULTILINE)
 
@@ -189,6 +191,8 @@ def cross_check(args, checkout, solc_sha, env):
         required = {(function, success) for function, _, success in SCENARIO} | {
             ("transfer(address,uint256)", False),
             ("approve(address,uint256)", False),
+            ("mint(address,uint256)", False),
+            ("burn(address,uint256)", False),
         }
         if not required <= checked:
             raise ValueError("the EVM2 matrix is missing a required success or revert")

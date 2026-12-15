@@ -41,11 +41,39 @@ def delegatedTree (spender sender dst amount : WExpr) : Tree :=
       (guardZero sender 0xe602df05 <| guardZero spender 0x94280d62 <|
         transferTree (Writes.set [] slot (.bin .sub available amount)) sender dst amount))
 
+def mintTree (account amount : WExpr) : Tree :=
+  let slot := balanceKey account
+  let supply := Writes.read [] (.lit 2)
+  let withSupply := Writes.set [] (.lit 2) (.bin .add supply amount)
+  let stored := withSupply.set slot (.bin .add (withSupply.read slot) amount)
+  guardZero account 0xec442f05 <|
+    .ite (.bin .lt (.bin .add supply amount) supply) (reject 0x4e487b71 [.lit 0x11])
+      (.halt true [] stored
+        [⟨[.lit 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+           .lit 0, account], wordOBytes amount⟩])
+
+def burnTree (account amount : WExpr) : Tree :=
+  let slot := balanceKey account
+  let balance := Writes.read [] slot
+  let debited := Writes.set [] slot (.bin .sub balance amount)
+  let stored := debited.set (.lit 2) (.bin .sub (debited.read (.lit 2)) amount)
+  guardZero account 0x96c6fd1e <|
+    .ite (.bin .lt balance amount) (reject 0xe450d38c [account, balance, amount])
+      (.halt true [] stored
+        [⟨[.lit 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+           account, .lit 0], wordOBytes amount⟩])
+
 def approveRule : Tree :=
   paramGuards [2^160 - 1, 2^256 - 1] 0 (approveTree .caller (.arg 0) (.arg 1))
 
 def transferRule : Tree :=
   paramGuards [2^160 - 1, 2^256 - 1] 0 (transferTree [] .caller (.arg 0) (.arg 1))
+
+def mintRule : Tree :=
+  paramGuards [2^160 - 1, 2^256 - 1] 0 (mintTree (.arg 0) (.arg 1))
+
+def burnRule : Tree :=
+  paramGuards [2^160 - 1, 2^256 - 1] 0 (burnTree (.arg 0) (.arg 1))
 
 def delegatedRule : Tree :=
   paramGuards [2^160 - 1, 2^160 - 1, 2^256 - 1] 0

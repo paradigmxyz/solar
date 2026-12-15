@@ -187,9 +187,11 @@ for SolidCore via `--lean-source`. Both EVM2 legs compile the original project.
 
 The sequence funds the owner with `mint`, then checks `transfer`, `approve`, and
 `transferFrom` from a distinct spender. A second `transferFrom` exceeds the
-remaining allowance and must revert. Each step uses the agreed storage from
-the previous step. The report records the callers, calldata, return or revert
-data, logs, and full resulting storage for all five calls.
+remaining allowance and must revert; a `burn` then removes part of the owner's
+balance and a second `burn` of more than the remaining balance must revert. Each
+step uses the agreed storage from the previous step. The report records the
+callers, calldata, return or revert data, logs, and full resulting storage for
+all seven calls.
 
 On macOS, run the certificate and the native kernel replay with the pinned solc
 and solidity-lean checkout. Build `solar` and the EVM2 runner as above, and have
@@ -211,10 +213,10 @@ runtime and kernel replay fingerprints to `record.json`.
 
 For the symbolic backend check, add `--symbolic-backend` and choose a fresh
 output directory. Lean compares the final EVM IR with the exact emitted bytes
-for `transfer`, `approve`, and `transferFrom` from every caller below `2^160`
-other than the contract, with arbitrary calldata and storage and gas from
-26,078,021. Lean checks that these calls never reach the dynamic string getter
-blocks outside the assembly check's scope.
+for `transfer`, `approve`, `transferFrom`, `mint`, and `burn` from every caller
+below `2^160` other than the contract, with arbitrary calldata and storage and
+gas from 26,078,021. Lean checks that these calls never reach the dynamic string
+getter blocks outside the assembly check's scope.
 
 For nonpayable calls with enough calldata and canonical addresses, Lean also
 checks the exact token effects. This covers the balance debit and credit,
@@ -227,7 +229,8 @@ when the owner and spender match.
 The mode runs the same calls in solidity-lean and on both solc's and Solar's
 bytecode in EVM2, with two sequences starting from the deployment state. Cases include
 self-transfer, zero spender, insufficient balance, allowance exhaustion,
-rollback after an allowance write, and the unlimited allowance sentinel.
+rollback after an allowance write, the unlimited allowance sentinel, mint and burn
+successes, zero-account rejections, overflow and insufficient-balance reverts.
 
 Add `--symbolic-source` in place of `--symbolic-backend` to replay the
 Solidity-to-runtime theorem. The driver imports the pinned ERC20Mock source and
@@ -242,6 +245,43 @@ caller and gas bounds apply. The second call in the approval sequence uses
 the full observed storage of the first call. The EVM2 matrix independently
 compares sampled calls and deployment on the original Solidity inputs. The
 receipt binds both the model patch and the kernel replay to the emitted bytes.
+
+### Native Solady WETH path certificate
+
+[WETH](native_solady_weth.py) certifies Solady's `deposit` and `receive` paths,
+which both run the inline-assembly `_mint` block of Solady's ERC20. The script
+extracts the pinned `src/tokens/ERC20.sol` and `src/tokens/WETH.sol` from
+`testdata/Solady.sol`, checks their digests and the `forge flatten` output, and
+compiles the project with the pinned solc and Solar at Osaka. Build `solar`, the
+EVM2 runner, `forge`, and `cast` as for ERC20Mock, then run:
+
+```sh
+uv run --no-project python tools/certify/native_solady_weth.py \
+  --lean-dir /path/to/solidity-lean --solar target/debug/solar \
+  --solc /path/to/solc-0.8.35 --diff tools/certify/diff/target/debug/solar-certify-diff \
+  --out target/certify/weth-native --symbolic-source
+```
+
+The EVM2 certificate `--solady-weth-paths` checks a fresh deployment with
+`deposit` of 100 and 0, a `receive` of 25, a `deposit` of 7, and the
+`TotalSupplyOverflow` reverts of `deposit` and `receive` with value `2^256 - 1`;
+the matrix checks two sequences and 13 compared calls, and the script runs the
+matrix mode. The Lean input comes from the source checker patch in
+[erc20-source/solidity-lean.patch](erc20-source/solidity-lean.patch),
+which gives SolidCore the static-error and unchecked-storage rules introduced
+for ERC20Mock and the Yul operations the mint block uses (including memory
+stores and loads, hashing, storage reads and writes, `log3`, and raw `revert`).
+The symbolic source theorem covers
+deposit and receive for every caller below `2^160` other than the contract,
+every call value below `2^256`, and arbitrary starting storage, with gas from
+22,984,006. The backend theorem checks the final exported EVM stage `evm11`
+and proves the supported calls never enter the blocks outside the assembly
+checker's fragment; its runtime block check executes only the receive and
+deposit routes. The runner replays the theorem in Lean's kernel, requires the
+fresh-byte control to fail on a changed byte, and records the Solady snapshot,
+source, runtime, EVM2, and replay fingerprints in `record.json`. Use
+`--symbolic-backend` in place of `--symbolic-source` to replay the backend
+theorem instead.
 
 ## Around Lean
 

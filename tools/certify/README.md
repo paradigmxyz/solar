@@ -131,6 +131,15 @@ an external call. The contract and the code it inlines have none of:
 A natspec spec may in addition read only `msg.value` from the environment. Nothing in the subset
 is selected by contract name or hash.
 
+The native certificates for ERC20Mock and Solady WETH run their own Lean source
+checkers outside this generic subset: the ERC20Mock checker adds static custom
+errors and unchecked storage updates, and the Solady WETH checker also covers
+the Yul subset of the inline-assembly `_mint` block (memory stores and loads,
+hashing, storage reads and writes, `log3`, and raw `revert`), with the Yul
+syntax in `SolidCore/Solidity/Yul.lean`. They are described under Native
+ERC20Mock and Native Solady WETH in
+[crates/certify/README.md](../../crates/certify/README.md).
+
 ### Constructor parameters
 
 A constructor whose parameters are all static `uintN` or `address` words is inside the subset on

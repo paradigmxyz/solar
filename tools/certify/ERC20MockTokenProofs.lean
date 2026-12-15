@@ -34,6 +34,30 @@ theorem transfer_behavior (o : Oracle) (call : Call)
   unfold observed transferObservation balanceSlot rejected pairHash payload program
   sym_exec
 
+set_option maxHeartbeats 2500000 in
+theorem mint_behavior (o : Oracle) (call : Call)
+    (hsel : selector call = 0x40c10f19) (hv : call.callvalue = 0)
+    (hsize : ¬ (BitVec.ofNat 256 call.calldata.size) < 68)
+    (haddr : ¬ (1461501637330902918203684832716283019655932542975 : EvmRules.Word) <
+      calldataWord call 4) :
+    observed o call = some (mintObservation o call) := by
+  unfold selector at hsel
+  unfold observed mintObservation balanceSlot rejected pairHash payload program
+  unfold totalSupplySlot
+  sym_exec
+
+set_option maxHeartbeats 2500000 in
+theorem burn_behavior (o : Oracle) (call : Call)
+    (hsel : selector call = 0x9dc29fac) (hv : call.callvalue = 0)
+    (hsize : ¬ (BitVec.ofNat 256 call.calldata.size) < 68)
+    (haddr : ¬ (1461501637330902918203684832716283019655932542975 : EvmRules.Word) <
+      calldataWord call 4) :
+    observed o call = some (burnObservation o call) := by
+  unfold selector at hsel
+  unfold observed burnObservation balanceSlot rejected pairHash payload program
+  unfold totalSupplySlot
+  sym_exec
+
 set_option maxHeartbeats 15000000 in
 theorem delegated_behavior (o : Oracle) (call : Call)
     (hsel : selector call = 0x23b872dd) (hv : call.callvalue = 0)
