@@ -49,10 +49,11 @@ fn @keep_aliasing_symbolic_offset_sload(arg0: i256) -> i256 {
     ret v8
 }
 
-// CHECK-LABEL: {{^[ +].*}}fn @do_not_speculate_symbolic_offset_sload{{[( ]}}
-// CHECK: {{^[ +].*}}jumpi arg1
+// The loop may run zero times, so the sload moves behind a copy of its entry test.
+// CHECK-LABEL: {{^[ +].*}}fn @guard_symbolic_offset_sload{{[( ]}}
+// CHECK: + {{.*}}jumpi arg1
 // CHECK: + {{v[0-9]+}} = sload
-fn @do_not_speculate_symbolic_offset_sload(arg0: i256, arg1: i1) -> i256 {
+fn @guard_symbolic_offset_sload(arg0: i256, arg1: i1) -> i256 {
   bb0:
     jump bb1
   bb1:
