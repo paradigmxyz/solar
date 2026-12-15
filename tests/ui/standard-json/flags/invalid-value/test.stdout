@@ -1,0 +1,14 @@
+{
+  "errors": [
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Exception",
+      "component": "general",
+      "severity": "error",
+      "errorCode": null,
+      "message": "invalid `settings.solar.flags`: invalid value 'bogus' for '--optimize <OPTIMIZATION>'",
+      "formattedMessage": "error: invalid `settings.solar.flags`: invalid value 'bogus' for '--optimize <OPTIMIZATION>'\n\n"
+    }
+  ]
+}

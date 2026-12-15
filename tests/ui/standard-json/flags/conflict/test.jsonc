@@ -1,0 +1,27 @@
+// CHECK: "errors": [
+// CHECK: "message": "invalid `settings.solar.flags`: `--optimize` conflicts with `settings.optimizer`"
+// CHECK-NOT: "sources"
+// CHECK-NOT: "contracts"
+{
+  "language": "Solidity",
+  "sources": {
+    "A.sol": {
+      "content": "contract A {}"
+    }
+  },
+  "settings": {
+    "optimizer": {
+      "enabled": false
+    },
+    "solar": {
+      "flags": ["optimize=size"]
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "evm.bytecode.object"
+        ]
+      }
+    }
+  }
+}

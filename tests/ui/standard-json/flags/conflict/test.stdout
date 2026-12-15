@@ -1,0 +1,14 @@
+{
+  "errors": [
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Exception",
+      "component": "general",
+      "severity": "error",
+      "errorCode": null,
+      "message": "invalid `settings.solar.flags`: `--optimize` conflicts with `settings.optimizer`",
+      "formattedMessage": "error: invalid `settings.solar.flags`: `--optimize` conflicts with `settings.optimizer`\n\n"
+    }
+  ]
+}

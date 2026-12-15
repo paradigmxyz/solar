@@ -1,0 +1,24 @@
+// CHECK: "errors": [
+// CHECK: "message": "invalid `settings.solar.flags`: empty flag"
+// CHECK-NOT: "sources"
+// CHECK-NOT: "contracts"
+{
+  "language": "Solidity",
+  "sources": {
+    "A.sol": {
+      "content": "contract A {}"
+    }
+  },
+  "settings": {
+    "solar": {
+      "flags": ["optimize=size", ""]
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "evm.bytecode.object"
+        ]
+      }
+    }
+  }
+}

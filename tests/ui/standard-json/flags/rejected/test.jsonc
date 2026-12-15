@@ -1,0 +1,30 @@
+// CHECK: "errors": [
+// CHECK: "message": "invalid `settings.solar.flags`: `--base-path` is not accepted, only `--optimize` and `--optimize-runs` are"
+// CHECK: "message": "invalid `settings.solar.flags`: `--language` is not accepted, use `language`"
+// CHECK: "message": "invalid `settings.solar.flags`: `--evm-version` is not accepted, use `settings.evmVersion`"
+// CHECK: "message": "invalid `settings.solar.flags`: `--stop-after` is not accepted, use `settings.stopAfter`"
+// CHECK: "message": "invalid `settings.solar.flags`: `--revert-strings` is not accepted, use `settings.debug.revertStrings`"
+// CHECK: "message": "invalid `settings.solar.flags`: `--libraries` is not accepted, use `settings.libraries`"
+// CHECK: "message": "invalid `settings.solar.flags`: `--emit` is not accepted, use `settings.outputSelection`"
+// CHECK-NOT: "sources"
+// CHECK-NOT: "contracts"
+{
+  "language": "Solidity",
+  "sources": {
+    "A.sol": {
+      "content": "contract A {}"
+    }
+  },
+  "settings": {
+    "solar": {
+      "flags": ["evm-version=berlin", "base-path=.", "optimize=size", "stop-after=parsing", "revert-strings=strip", "libraries=A=0x1111111111111111111111111111111111111111", "language=yul", "emit=abi"]
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "evm.bytecode.object"
+        ]
+      }
+    }
+  }
+}
