@@ -442,6 +442,10 @@ fn common_calldata_guard(
         }
         let bound = func.value_u64(bound)?;
         let reject_block = &func.blocks[*reject];
+        // Code before the guard or the revert must still run.
+        if entry.instructions != [*size, *condition] || !reject_block.instructions.is_empty() {
+            return None;
+        }
         let Some(Terminator::Revert { offset, size }) = reject_block.terminator.as_ref() else {
             return None;
         };
