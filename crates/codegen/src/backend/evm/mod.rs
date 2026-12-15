@@ -37,6 +37,7 @@ pub(crate) struct CodegenState {
     plans: PlanCache,
     pub(crate) debugify_output: crate::debugify::Output,
     pub(crate) coverage: std::sync::OnceLock<crate::coverage::CoverageMap>,
+    pub(crate) plugins: std::sync::OnceLock<Result<crate::pass_plugin::Registry, String>>,
 }
 
 impl CodegenState {
