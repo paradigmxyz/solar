@@ -10,10 +10,13 @@ set_option maxHeartbeats 6000000
 
 def depositCheck := checkDepositRule depositRule
 def receiveCheck := checkReceiveRule depositRule
+def transferCheck := checkTransferRule transferRule
 
 kernel_rfl deposit_check depositCheck true using
   selector_eq digest_eq SolidCore.Verify.VC.mkIdx_eq
 kernel_rfl receive_check receiveCheck true using
+  selector_eq digest_eq SolidCore.Verify.VC.mkIdx_eq
+kernel_rfl transfer_check transferCheck true using
   selector_eq digest_eq SolidCore.Verify.VC.mkIdx_eq
 
 end Certified.WETHSymbolic.SourceProof

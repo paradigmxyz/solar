@@ -180,6 +180,7 @@ private def replayWETH (hex : String) (source : Bool) : IO UInt32 := do
     let dep := runs.getUsedConstants
     let recv := runsRecv.getUsedConstants
     unless used.contains (proofNs ++ `Deposit) && used.contains (proofNs ++ `Receive) &&
+        used.contains (proofNs ++ `Transfer) &&
         dep.contains (proofNs ++ `sourceResultValue) && dep.contains (ns ++ `agrees) &&
         recv.contains (proofNs ++ `sourceReceiveValue) && recv.contains (ns ++ `agrees) do
       return ← refuse "native-replay" "the WETH statement does not bind the Solidity paths"

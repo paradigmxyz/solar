@@ -248,8 +248,9 @@ receipt binds both the model patch and the kernel replay to the emitted bytes.
 
 ### Native Solady WETH path certificate
 
-[WETH](native_solady_weth.py) certifies Solady's `deposit` and `receive` paths,
-which both run the inline-assembly `_mint` block of Solady's ERC20. The script
+[WETH](native_solady_weth.py) certifies Solady's `deposit`, `receive`, and
+`transfer` paths. `deposit` and `receive` run the inline-assembly `_mint` block of
+Solady's ERC20; `transfer` runs the inherited ERC20 transfer block. The script
 extracts the pinned `src/tokens/ERC20.sol` and `src/tokens/WETH.sol` from
 `testdata/Solady.sol`, checks their digests and the `forge flatten` output, and
 compiles the project with the pinned solc and Solar at Osaka. Build `solar`, the
@@ -263,28 +264,29 @@ uv run --no-project python tools/certify/native_solady_weth.py \
 ```
 
 The EVM2 certificate `--solady-weth-paths` checks a fresh deployment with
-`deposit` of 100 and 0, a `receive` of 25, a `deposit` of 7, and the
+`deposit` of 100 and 0, a `receive` of 25, a `deposit` of 7, a `transfer` of 30,
+a self-transfer of 5, a reverting transfer above the remaining balance, and the
 `TotalSupplyOverflow` reverts of `deposit` and `receive` with value `2^256 - 1`;
-the matrix checks two sequences and 13 compared calls, and the script runs the
+the matrix checks two sequences and 21 compared calls, and the script runs the
 matrix mode. The Lean input comes from the source checker patch in
 [erc20-source/solidity-lean.patch](erc20-source/solidity-lean.patch),
 which gives SolidCore the static-error and unchecked-storage rules introduced
-for ERC20Mock and the Yul operations the mint block uses (including memory
-stores and loads, hashing, storage reads and writes, `log3`, and raw `revert`).
-The importer accepts only that builtin allowlist; blocks using unsupported
-builtins stay opaque and cannot be erased, and unsupported evaluation fails
-closed instead of inventing a result.
-The symbolic source theorem covers
-deposit and receive for every caller below `2^160` other than the contract,
-every call value below `2^256`, and arbitrary starting storage, with gas from
-22,984,006. The backend theorem checks the final exported EVM stage `evm11`
-and proves the supported calls never enter the blocks outside the assembly
-checker's fragment; its runtime block check executes only the receive and
-deposit routes. The runner replays the theorem in Lean's kernel, requires the
-fresh-byte control to fail on a changed byte, and records the Solady snapshot,
-source, runtime, EVM2, and replay fingerprints in `record.json`. Use
-`--symbolic-backend` in place of `--symbolic-source` to replay the backend
-theorem instead.
+for ERC20Mock and the Yul operations the mint and transfer blocks use
+(including memory stores and loads, hashing, storage reads and writes, `log3`,
+and raw `revert`). The importer accepts only that builtin allowlist; blocks
+using unsupported builtins stay opaque and cannot be erased, and unsupported
+evaluation fails closed instead of inventing a result.
+The symbolic source theorem covers deposit, receive, and transfer for every
+caller below `2^160` other than the contract, every call value below `2^256`
+for the payable paths, every canonical transfer argument, and arbitrary
+starting storage, with gas from 25,636,006. The backend theorem checks the final
+exported EVM stage `evm11` and proves the supported calls never enter the blocks
+outside the assembly checker's fragment; its runtime block check executes only
+the receive, deposit, and transfer routes. The runner replays the theorem in
+Lean's kernel, requires the fresh-byte control to fail on a changed byte, and
+records the Solady snapshot, source, runtime, EVM2, and replay fingerprints in
+`record.json`. Use `--symbolic-backend` in place of `--symbolic-source` to
+replay the backend theorem instead.
 
 ## Around Lean
 

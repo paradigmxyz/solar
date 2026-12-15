@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and verify the pinned Solady WETH deposit and receive paths on macOS."""
+"""Prepare and verify the pinned Solady WETH deposit, receive, and transfer paths on macOS."""
 
 import argparse
 import json
@@ -33,8 +33,10 @@ ERC20_SHA256 = "0b96ce470f2ab3facccaa56c7aa9dd244dffb967ac9331f0747b5ad1c68f203d
 WETH_SHA256 = "0877e6516286a9afd60eac6700f5c032a0df1f9228bffa8763cf093ec6652bf0"
 FLAT_SHA256 = "512ba9ee19eb9cff0203e710db85d151f200d3f9ce70dac58a37688acc54dc20"
 # The blocks of evm11 outside the loop checker's fragment: each is unreachable from
-# the receive route and from the deposit selector.
-SKIP = ",".join(str(i) for i in range(36) if i not in {0, 1, 2, 4, 7, 12, 35})
+# the receive route, the deposit selector, and the transfer selector.
+SKIP = ",".join(
+    str(i) for i in range(36) if i not in {0, 1, 2, 4, 5, 7, 8, 12, 21, 22, 35}
+)
 MARKER = re.compile(r"^// (src/[^\n]+)\n", re.MULTILINE)
 
 
@@ -232,9 +234,13 @@ def cross_check(args, checkout, solc_sha, env):
         ("deposit()", False),
         ("receive()", True),
         ("receive()", False),
+        ("transfer(address,uint256)", True),
+        ("transfer(address,uint256)", False),
     }
     if not required <= checked:
-        raise ValueError("the EVM2 matrix is missing a deposit or receive outcome")
+        raise ValueError(
+            "the EVM2 matrix is missing a deposit, receive, or transfer outcome"
+        )
     if (
         report["engine"] != "evm2"
         or report["contract"] != CONTRACT
@@ -419,7 +425,7 @@ def main():
     modes.add_argument(
         "--symbolic-source",
         action="store_true",
-        help="prove the symbolic Solidity to emitted runtime for deposit and receive",
+        help="prove the symbolic Solidity to emitted runtime for deposit, receive, and transfer",
     )
     parser.add_argument("--memory-mb", type=int, default=10000)
     args = parser.parse_args()

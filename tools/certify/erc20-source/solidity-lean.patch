@@ -997,7 +997,7 @@ index 1a8e1be..da1fe75 100644
    by_cases hclean : argsClean ws args = true
    · rw [if_pos hclean]
 diff --git a/SolidCore/Refinement/Generic/SourceStmt.lean b/SolidCore/Refinement/Generic/SourceStmt.lean
-index 74aa825..9e5e454 100644
+index 74aa825..44f0e66 100644
 --- a/SolidCore/Refinement/Generic/SourceStmt.lean
 +++ b/SolidCore/Refinement/Generic/SourceStmt.lean
 @@ -6,31 +6,38 @@ import SolidCore.Refinement.Generic.Event
@@ -1097,7 +1097,7 @@ index 74aa825..9e5e454 100644
    | .var x => S.word? x
    | .castOp .uintCleanup b e =>
      if b = 256 then wrapRead S e
-@@ -721,6 +750,134 @@ check), increments and decrements of storage fields as statements (`v++`, `--v`:
+@@ -721,6 +750,200 @@ check), increments and decrements of storage fields as statements (`v++`, `--v`:
  the word 1), expression statements of an expression of the fragment (`y;`: its overflow checks, then
  the state unchanged), returns, `if`, panics and SafeMath's `unchecked` blocks
  (`eraseUnchecked`). -/
@@ -1229,10 +1229,76 @@ index 74aa825..9e5e454 100644
 +        [⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
 +           .lit 0, dst], wordOBytes amount⟩] }))
 +
++/-- The inline-assembly block of Solady's `ERC20.transfer` at pin 0.1.26. -/
++def transferYulStmt : SolidCore.Solidity.YulStmt :=
++  .block [
++    .expr (.call "mstore" [.lit 12, .lit 2275545506]),
++    .expr (.call "mstore" [.lit 0, .call "caller" []]),
++    .decl ["fromBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++    .decl ["fromBalance"] (some (.call "sload" [.ident "fromBalanceSlot"])),
++    .ifStmt (.call "gt" [.ident "amount", .ident "fromBalance"])
++      (.block [
++        .expr (.call "mstore" [.lit 0, .lit 4107696312]),
++        .expr (.call "revert" [.lit 28, .lit 4])]),
++    .expr (.call "sstore"
++      [.ident "fromBalanceSlot", .call "sub" [.ident "fromBalance", .ident "amount"]]),
++    .expr (.call "mstore" [.lit 0, .ident "to"]),
++    .decl ["toBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++    .expr (.call "sstore"
++      [.ident "toBalanceSlot",
++        .call "add" [.call "sload" [.ident "toBalanceSlot"], .ident "amount"]]),
++    .expr (.call "mstore" [.lit 32, .ident "amount"]),
++    .expr (.call "log3" [.lit 32, .lit 32,
++      .lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++      .call "caller" [], .call "shr" [.lit 96, .call "mload" [.lit 12]]])
++  ]
++
++/-- Whether a Yul block is exactly Solady's `ERC20.transfer` block. -/
++def isTransferYulBlock : SolidCore.Solidity.YulStmt → Bool
++  | .block [
++      .expr (.call "mstore" [.lit 12, .lit 2275545506]),
++      .expr (.call "mstore" [.lit 0, .call "caller" []]),
++      .decl ["fromBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++      .decl ["fromBalance"] (some (.call "sload" [.ident "fromBalanceSlot"])),
++      .ifStmt (.call "gt" [.ident "amount", .ident "fromBalance"])
++        (.block [
++          .expr (.call "mstore" [.lit 0, .lit 4107696312]),
++          .expr (.call "revert" [.lit 28, .lit 4])]),
++      .expr (.call "sstore"
++        [.ident "fromBalanceSlot", .call "sub" [.ident "fromBalance", .ident "amount"]]),
++      .expr (.call "mstore" [.lit 0, .ident "to"]),
++      .decl ["toBalanceSlot"] (some (.call "keccak256" [.lit 12, .lit 32])),
++      .expr (.call "sstore"
++        [.ident "toBalanceSlot",
++          .call "add" [.call "sload" [.ident "toBalanceSlot"], .ident "amount"]]),
++      .expr (.call "mstore" [.lit 32, .ident "amount"]),
++      .expr (.call "log3" [.lit 32, .lit 32,
++        .lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        .call "caller" [], .call "shr" [.lit 96, .call "mload" [.lit 12]]])
++    ] => true
++  | _ => false
++
++/-- The erasure of Solady's `ERC20.transfer` assembly block: balance debit and credit, the
++insufficient-balance revert and the transfer log. -/
++def transferYulBranch (S : SymState) (dst amount : WExpr) : Br :=
++  let sender := S.caller
++  let fromSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) sender) (.lit 2275545506))
++  let fromBalance := S.writes.read fromSlot
++  let debited := S.writes.set fromSlot (.bin .sub fromBalance amount)
++  let toSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))
++  let stored := debited.set toSlot (.bin .add (debited.read toSlot) amount)
++  .ite (.bin .lt fromBalance amount)
++    (.leaf (.reverted (.raw [244, 214, 120, 184])))
++    (.leaf (.normal { S with
++      writes := stored
++      logs := S.logs ++
++        [⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++           sender, dst], wordOBytes amount⟩] }))
++
  def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
    | 0, _, _ => none
    | n + 1, s, S =>
-@@ -813,7 +970,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -813,7 +1036,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
              | none => some (.leaf (.normal { S with scopes := S.scopes.declare x (.lit 0) }))
              | some e => do
                let (gs, v) ← eraseExpr E.fields S e
@@ -1241,7 +1307,7 @@ index 74aa825..9e5e454 100644
                else none
            else none
          -- `bytes32 h = e` of a `bytes32` the fragment computes (`eraseB32`): a new `bytes32` local
-@@ -844,6 +1001,12 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -844,6 +1067,12 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
      | .requireStmt c r => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (failOf r)))
      | .assertStmt c => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (.panic 0x01)))
      | .revertError r => some (.leaf (.reverted (failOf r)))
@@ -1254,7 +1320,7 @@ index 74aa825..9e5e454 100644
      | .assign (.storageIndex x i) e => do
        let (gs, v) ← eraseExpr E.fields S e
        let (gi, key) ← eraseExpr E.fields S i
-@@ -874,28 +1037,30 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -874,28 +1103,30 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
          (.leaf (.normal { S with writes := S.writes.set (mkHash k2 (mkHash k1 (.lit k))) v })))
      | .internalCall targets callee args => do
        let fn ← E.tbl.lookup? callee
@@ -1292,13 +1358,12 @@ index 74aa825..9e5e454 100644
              tags := refTags fn, mem := S.mem, next := S.next }
          let b' ← b.bindLeaf (callLeafR fn targets S)
          some (guards gs b')
-@@ -903,6 +1068,19 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -903,6 +1134,31 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
      | .captureReturn names body => do
        let b ← eraseStmt E n body S
        b.bindLeaf (captureLeaf names)
 +    | .yul y =>
 +      match isMintYulBlock y with
-+      | false => none
 +      | true =>
 +        match S.word? "to" with
 +        | none => none
@@ -1309,10 +1374,23 @@ index 74aa825..9e5e454 100644
 +            if bound E.facts dst < 2 ^ 160 then
 +              some (mintYulBranch S dst amount)
 +            else none
++      | false =>
++        match isTransferYulBlock y with
++        | false => none
++        | true =>
++          match S.word? "to" with
++          | none => none
++          | some dst =>
++            match S.word? "amount" with
++            | none => none
++            | some amount =>
++              if bound E.facts S.caller < 2 ^ 160 ∧ bound E.facts dst < 2 ^ 160 then
++                some (transferYulBranch S dst amount)
++              else none
      | .emitEvent name es => do
        let decl ← E.events.find? (fun d => d.name == name)
        let t ← decl.topic?
-@@ -914,7 +1092,11 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -914,7 +1170,11 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
            [⟨.lit t :: evTopics decl.fields ws, (evData decl.fields ws).flatMap wordOBytes⟩] })))
        else none
      | .unchecked body =>
@@ -1325,7 +1403,7 @@ index 74aa825..9e5e454 100644
      -- `T[n] memory a;` of words: a new local referring to a new memory object of `n` zero words at
      -- the next memory id
      | .memoryVarDecl ty x none => do
-@@ -1043,6 +1225,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+@@ -1043,6 +1303,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
              some (guards gs (.leaf (.normal { S with mem := (id, ws.set j v) :: S.mem })))
            else none
      | _ => none
@@ -1334,7 +1412,7 @@ index 74aa825..9e5e454 100644
  
  
  /-! ## The relation between SolidCore's runtime and a symbolic state -/
-@@ -1084,6 +1268,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -1084,6 +1346,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    events : ctx.eventDecls = E.events
    checked : ctx.checked = true
    sender : ctx.sender = S.caller.eval ρ
@@ -1342,7 +1420,7 @@ index 74aa825..9e5e454 100644
    hash : ρ.hash = solHash
    ok : ρ.Ok
    frames : rt.locals = S.scopes.map (frameOfT ρ S.tags)
-@@ -1093,6 +1278,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -1093,6 +1356,7 @@ structure StmtRel (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    mem : ∀ id ws, S.mem.lookup id = some ws → rt.loadMemory? id = some (memArr ρ ws) := by
      intro _ _ h; cases h
    next : ∀ k, S.next = some k → rt.nextMemory = k := by intro _ h; cases h <;> rfl
@@ -1350,7 +1428,7 @@ index 74aa825..9e5e454 100644
  
  theorem frame_lookup (ρ : Val) (L : Locals) (x : String) :
      Frame.lookup? (frameOf ρ L) x = (L.get? x).map fun e => Value.word (e.eval ρ) := by
-@@ -1346,6 +1532,7 @@ theorem StmtRel.expr {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+@@ -1346,6 +1610,7 @@ theorem StmtRel.expr {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
    fields := h.fields
    checked := h.checked
    sender := h.sender
@@ -1358,7 +1436,7 @@ index 74aa825..9e5e454 100644
    hash := h.hash
    ok := h.ok
    locals x e he := lookup_word h.frames he
-@@ -1374,7 +1561,7 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
+@@ -1374,7 +1639,7 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
      StmtRel ρ E ctx { rt with state := rt.state.storeSlot (k.eval ρ) (v.eval ρ) }
        { S with writes := S.writes.set k v } :=
    { fields := hrel.fields, events := hrel.events, checked := hrel.checked, sender := hrel.sender
@@ -1367,7 +1445,7 @@ index 74aa825..9e5e454 100644
      store := fun q hq => by
        rw [loadSlot_storeSlot _ _ _ _ (k.eval_lt ρ) (v.eval_lt ρ) hq, Writes.store_set,
          hrel.store q hq, Nat.mod_eq_of_lt hq]
-@@ -1384,7 +1571,8 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
+@@ -1384,7 +1649,8 @@ theorem StmtRel.write {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {
      logs := by simp [State.storeSlot, hrel.logs]
      facts := hrel.facts
      mem := hrel.mem
@@ -1377,7 +1455,7 @@ index 74aa825..9e5e454 100644
  
  /-- Forgetting the next memory id keeps the relation. -/
  theorem StmtRel.forgetNext {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
-@@ -2368,7 +2556,11 @@ def LeafRel (ρ : Val) (E : EraseEnv) (ctx : Context) : Result → Leaf → Prop
+@@ -2368,7 +2634,11 @@ def LeafRel (ρ : Val) (E : EraseEnv) (ctx : Context) : Result → Leaf → Prop
    | .normal rt, .normal S => StmtRel ρ E ctx rt S
    | .returned rt vs, .returned S ws ts =>
      StmtRel ρ E ctx rt S ∧ vs = retVals ρ ts ws
@@ -1390,7 +1468,7 @@ index 74aa825..9e5e454 100644
    | _, _ => False
  
  /-- Split on whether the overflow conditions `c` fire: then the statement reverts with
-@@ -2414,11 +2606,12 @@ theorem Br.bind_eval (ρ : Val) {b b' : Br} {k : SymState → Option Br} (h : b.
+@@ -2414,11 +2684,12 @@ theorem Br.bind_eval (ρ : Val) {b b' : Br} {k : SymState → Option Br} (h : b.
      · simp only [hc, ↓reduceIte]; exact ihe he
      · simp only [hc, ↓reduceIte]; exact iht ht
  
@@ -1408,7 +1486,7 @@ index 74aa825..9e5e454 100644
    intro ss
    induction ss with
    | nil =>
-@@ -2451,6 +2644,13 @@ theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
+@@ -2451,6 +2722,13 @@ theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
        cases p <;> cases r1 <;> simp only [LeafRel] at hl1
        all_goals exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
  
@@ -1422,7 +1500,7 @@ index 74aa825..9e5e454 100644
  theorem StmtRel.popScope {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
      (hr : StmtRel ρ E ctx rt S) : StmtRel ρ E ctx rt.popScope S.pop :=
    { hr with frames := by simp [Runtime.popScope, SymState.pop, hr.frames, List.map_drop] }
-@@ -2996,6 +3196,20 @@ theorem materialize_words (ctx : Context) (rt : Runtime) (ρ : Val) : ∀ ws : L
+@@ -2996,6 +3274,20 @@ theorem materialize_words (ctx : Context) (rt : Runtime) (ρ : Val) : ∀ ws : L
        Runtime.materializeForValueUseFuel, materialize_words ctx rt ρ ws, bind, Except.bind, pure,
        Except.pure]
  
@@ -1443,7 +1521,7 @@ index 74aa825..9e5e454 100644
  /-- SolidCore emits a log of the fragment as the log the erasure appends. -/
  theorem emit_words (ρ : Val) (ctx : Context) (rt : Runtime) {name : String} {decl : EventDecl}
      {t : Nat} (hfind : ctx.eventDecl? name = some decl) (ht : decl.topic? = some t)
-@@ -3125,6 +3339,38 @@ theorem initialFrame_words (ρ : Val) (fn : InternalFunction) (vs : List WExpr)
+@@ -3125,6 +3417,38 @@ theorem initialFrame_words (ρ : Val) (fn : InternalFunction) (vs : List WExpr)
      frameOf, List.map_append, List.map_map]
    rfl
  
@@ -1482,7 +1560,7 @@ index 74aa825..9e5e454 100644
  theorem deref_word' (rt : Runtime) (v : Nat) : rt.derefMemoryValueDeep (.word v) = .ok (.word v) := by
    simp [Runtime.derefMemoryValueDeep, Runtime.derefMemoryValueWithFuel]
  
-@@ -3166,7 +3412,7 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
+@@ -3166,7 +3490,7 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
      subst ht
      simp only [Option.some.injEq] at h
      subst h
@@ -1491,7 +1569,7 @@ index 74aa825..9e5e454 100644
    · rename_i ht
      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
      obtain ⟨sc, hsc, rfl⟩ := h
-@@ -3175,9 +3421,9 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
+@@ -3175,9 +3499,9 @@ theorem callAssign_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runtim
      have hne : targets.isEmpty = false := by cases targets <;> simp_all
      refine ⟨.normal { rt1 with locals := sc.map (frameOfT ρ S.tags) }, ?_,
        (show StmtRel ρ E ctx { rt1 with locals := sc.map (frameOfT ρ S.tags) }
@@ -1503,7 +1581,7 @@ index 74aa825..9e5e454 100644
      simp only [internalCallAssign, hne, Bool.false_eq_true, ↓reduceIte, this]
      rfl
  
-@@ -3408,6 +3654,11 @@ theorem eval_wrapRead (ρ : Val) (ctx : Context) (rt : Runtime) (S : SymState)
+@@ -3408,6 +3732,11 @@ theorem eval_wrapRead (ρ : Val) (ctx : Context) (rt : Runtime) (S : SymState)
    intro e w fuel h hf
    obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 1 := ⟨fuel - 1, by omega⟩
    cases e
@@ -1515,7 +1593,7 @@ index 74aa825..9e5e454 100644
    case var x =>
      simp only [wrapRead] at h
      have hl := hloc x w h
-@@ -3544,7 +3795,8 @@ theorem eval_require {ρ : Val} {E : EraseEnv} {ctx ctx' : Context} {rt rt' : Ru
+@@ -3544,7 +3873,8 @@ theorem eval_require {ρ : Val} {E : EraseEnv} {ctx ctx' : Context} {rt rt' : Ru
    rw [Stmt.eval]
    simp only [hc, bind_done_ok, Value.expectWord, norm_lt (v.eval_lt ρ), Br.eval, wordTruthy]
    by_cases hv : v.eval ρ = 0
@@ -1525,7 +1603,7 @@ index 74aa825..9e5e454 100644
      cases rs <;> simp [hv] <;> rfl
    · refine ⟨.normal rt', ?_, by simp only [hv, ↓reduceIte, LeafRel]; exact hrel⟩
      simp [hv, SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt (v.eval_lt ρ)]
-@@ -4059,7 +4311,7 @@ theorem eval_assignB32Eff (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtim
+@@ -4059,7 +4389,7 @@ theorem eval_assignB32Eff (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtim
      { rt with memory := MemoryMap.insertLoop rt.memory id (memArr ρ ws),
                locals := L'.map (frameOfT ρ S.tags) }
    have hrel' : StmtRel ρ E ctx rt2 { S with scopes := L', mem := (id, ws) :: S.mem } :=
@@ -1534,7 +1612,7 @@ index 74aa825..9e5e454 100644
    obtain ⟨p, q, j, z, -, -, -, -, -, rfl, -⟩ := encTupEff?_spec he
    refine ⟨.normal rt2, ?_, hrel'⟩
    rw [Stmt.eval]
-@@ -4176,13 +4428,14 @@ theorem eval_cond (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
+@@ -4176,13 +4506,14 @@ theorem eval_cond (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
  /-- A statement guarded by a condition: `require` or `assert`, whose failing side reverts with `f`. -/
  theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
      (hrel : StmtRel ρ E ctx rt S) {n : Nat} {c : Expr} {f : Fail} {b : Br} {s : Stmt}
@@ -1550,7 +1628,7 @@ index 74aa825..9e5e454 100644
            | .error err => .done (.ok (.reverted rt' err))
          | .error err => .done (.ok (.reverted rt err))))
      (h : condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted f)) = some b) :
-@@ -4195,8 +4448,8 @@ theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime}
+@@ -4195,8 +4526,8 @@ theorem eval_guardStmt {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime}
      simp only [Value.expectWord, wordTruthy, norm_lt hw]
      by_cases hw0 : w = 0
      · subst hw0
@@ -1561,7 +1639,7 @@ index 74aa825..9e5e454 100644
      · refine ⟨.normal rt, by simp [hw0], ?_⟩
        simp only [hw0, ↓reduceIte, Br.eval, LeafRel]
        exact hrel
-@@ -4350,9 +4603,9 @@ theorem callAssignI_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runti
+@@ -4350,9 +4681,9 @@ theorem callAssignI_ok {ρ : Val} {E : EraseEnv} {ctx : Context} {rt rt1 : Runti
      have hne' : targets.isEmpty = false := by cases targets <;> simp_all
      refine ⟨.normal { rt1 with locals := sc.map (frameOfT ρ S.tags) }, ?_,
        (show StmtRel ρ E ctx { rt1 with locals := sc.map (frameOfT ρ S.tags) }
@@ -1573,7 +1651,7 @@ index 74aa825..9e5e454 100644
      simp only [internalCallAssign, hne', Bool.false_eq_true, ↓reduceIte, this]
      rfl
    · simp at h
-@@ -4408,7 +4661,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4408,7 +4739,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
      (hr : fn.returns.all intDecl = true) (hl : args.length = fn.params.length)
      (hvs : args.mapM (eraseIntExpr S) = some vs)
      (hb0 : eraseStmt E n fn.body
@@ -1582,7 +1660,7 @@ index 74aa825..9e5e454 100644
          tags := intTags fn, mem := S.mem, next := S.next } = some b0)
      (hb1 : b0.bindLeaf (callLeafI fn targets S) = some b) :
      ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
-@@ -4422,7 +4675,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4422,7 +4753,7 @@ theorem eval_callI (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    have hctx : ({ ctx with checked := true } : Context) = ctx := by
      rw [show true = ctx.checked from hrel.checked.symm]
    have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (intTags fn) (callFrame fn vs)] }
@@ -1591,7 +1669,7 @@ index 74aa825..9e5e454 100644
          tags := intTags fn, mem := S.mem, next := S.next } :=
      { hrel with frames := rfl }
    obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
-@@ -4666,7 +4919,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+@@ -4666,7 +4997,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
        subst hnil
        simp only [Option.some.injEq] at h
        subst h
@@ -1600,7 +1678,7 @@ index 74aa825..9e5e454 100644
      · rename_i hne
        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
        obtain ⟨S', hS', rfl⟩ := h
-@@ -4681,7 +4934,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
+@@ -4681,7 +5012,7 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
        · simp only [internalCallAssign, hne', Bool.false_eq_true, ↓reduceIte, ha]
          rfl
        · rw [hS'eq]
@@ -1609,7 +1687,7 @@ index 74aa825..9e5e454 100644
    | .reverted rt1 err, .reverted p, c, h1, h => by
      simp only [callLeafR, Option.some.injEq] at h
      subst h
-@@ -4702,7 +4955,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4702,7 +5033,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
      (hfn : E.tbl.lookup? callee = some fn) (hok : refCallOk fn args = true)
      (hargs : eraseExprs E.fields S args = some (gs, vs))
      (hb0 : eraseStmt E n fn.body
@@ -1618,7 +1696,7 @@ index 74aa825..9e5e454 100644
          tags := refTags fn, mem := S.mem, next := S.next } = some b0)
      (hb1 : b0.bindLeaf (callLeafR fn targets S) = some b) :
      ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
-@@ -4719,7 +4972,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4719,7 +5050,7 @@ theorem eval_callR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    have hctx : ({ ctx with checked := true } : Context) = ctx := by
      rw [show true = ctx.checked from hrel.checked.symm]
    have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (refTags fn) (callFrame fn vs)] }
@@ -1627,7 +1705,7 @@ index 74aa825..9e5e454 100644
          tags := refTags fn, mem := S.mem, next := S.next } :=
      { hrel with frames := rfl }
    obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
-@@ -4877,7 +5130,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4877,7 +5208,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
      (hfn : E.tbl.lookup? callee = some fn) (hok : memCallOk fn args = true)
      (hargs : eraseArgsM E.fields S fn.params args = some (gs, vs))
      (hb0 : eraseStmt E n fn.body
@@ -1636,7 +1714,7 @@ index 74aa825..9e5e454 100644
          tags := memTags fn, mem := S.mem, next := S.next } = some b0)
      (hb1 : b0.bindLeaf (callLeaf fn targets S) = some b) :
      ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
-@@ -4896,7 +5149,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
+@@ -4896,7 +5227,7 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
    have hctx : ({ ctx with checked := true } : Context) = ctx := by
      rw [show true = ctx.checked from hrel.checked.symm]
    have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (memTags fn) (callFrame fn vs)] }
@@ -1645,7 +1723,7 @@ index 74aa825..9e5e454 100644
          tags := memTags fn, mem := S.mem, next := S.next } :=
      { hrel with frames := rfl }
    obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
-@@ -5055,13 +5308,853 @@ theorem eval_uncheckedI (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (bod
+@@ -5055,13 +5386,1104 @@ theorem eval_uncheckedI (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (bod
      exact (show StmtRel ρ E ctx { rt.pushScope with locals := L.map (frameOfT ρ S.push.tags) }
        { S.push with scopes := L } from { hrel' with frames := rfl }).popScope
  
@@ -1971,6 +2049,13 @@ index 74aa825..9e5e454 100644
 +  · unfold mintYulStmt; rfl
 +  · simp at h
 +
++private theorem isTransferYulBlock_spec {y : SolidCore.Solidity.YulStmt}
++    (h : isTransferYulBlock y = true) : y = transferYulStmt := by
++  unfold isTransferYulBlock at h
++  split at h
++  · unfold transferYulStmt; rfl
++  · simp at h
++
 +@[simp] private theorem yulNorm_zero : yulNorm 0 = 0 := by decide
 +@[simp] private theorem yulNorm_4 : yulNorm 4 = 4 := by decide
 +@[simp] private theorem yulNorm_12 : yulNorm 12 = 12 := by decide
@@ -1980,6 +2065,9 @@ index 74aa825..9e5e454 100644
 +@[simp] private theorem yulNorm_ts : yulNorm 96006856662521017420 = 96006856662521017420 := by decide
 +@[simp] private theorem yulNorm_seed : yulNorm 2275545506 = 2275545506 := by decide
 +@[simp] private theorem yulNorm_sel : yulNorm 3855608151 = 3855608151 := by decide
++@[simp] private theorem yulNorm_insuff : yulNorm 4107696312 = 4107696312 := by decide
++@[simp] private theorem yulNorm_topic : yulNorm 100389287136786176327247604509743168900146139575972864366142685224231313322991 =
++    100389287136786176327247604509743168900146139575972864366142685224231313322991 := by decide
 +@[simp] private theorem yulNorm_idem (n : Nat) : yulNorm (yulNorm n) = yulNorm n := by simp [yulNorm]
 +@[simp] private theorem yulNorm_eval (ρ : Val) (e : WExpr) : yulNorm (e.eval ρ) = e.eval ρ :=
 +  Nat.mod_eq_of_lt (e.eval_lt ρ)
@@ -2283,6 +2371,78 @@ index 74aa825..9e5e454 100644
 +    Nat.mod_eq_of_lt (by decide : (0:Nat) < wordSize)]
 +  simp only [SolidCore.Solidity.Shared.norm, modulus_eq, Nat.zero_mod, Nat.mod_self]
 +
++@[simp] private theorem yulMemStoreWord_same (mem : Nat → Nat) (off v w : Nat) :
++    yulMemStoreWord (yulMemStoreWord mem off v) off w = yulMemStoreWord mem off w := by
++  funext i
++  unfold yulMemStoreWord
++  by_cases h : off ≤ i ∧ i < off + 32 <;> simp [h]
++
++private theorem evalAddExpr (ρ : Val) (a b : WExpr) :
++    yulNorm (a.eval ρ + b.eval ρ) = (WExpr.bin .add a b).eval ρ := by
++  simp only [WExpr.eval, BinOp.eval, yulNorm, wordSize, Nat.mod_mod]
++
++private theorem evalSubExpr (ρ : Val) (a b : WExpr) :
++    yulNorm (a.eval ρ + 2 ^ 256 - b.eval ρ) = (WExpr.bin .sub a b).eval ρ := by
++  have hb : b.eval ρ < 2 ^ 256 := b.eval_lt ρ
++  have heq : a.eval ρ + 2 ^ 256 - b.eval ρ = a.eval ρ + (wordSize - b.eval ρ) := by
++    simp only [wordSize]; omega
++  simp only [WExpr.eval, BinOp.eval, yulNorm, wordSize, Nat.mod_mod, heq]
++
++private def transferMem (senderVal dstVal amountVal : Nat) : Nat → Nat :=
++  yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0)
++    12 2275545506) 0 senderVal) 0 dstVal) 32 amountVal
++
++private theorem transferMem_eq (senderVal dstVal amountVal : Nat) :
++    transferMem senderVal dstVal amountVal =
++      yulMemStoreWord (yulMemStoreWord (yulMemStoreWord (fun _ => 0)
++        12 2275545506) 0 dstVal) 32 amountVal := by
++  unfold transferMem
++  rw [yulMemStoreWord_same]
++
++private def transferEvent (senderVal dstVal amountVal : Nat) : Event :=
++  ⟨"", [], [],
++    [yulNorm 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++     yulNorm senderVal,
++     yulNorm (yulMemLoadWord (transferMem senderVal dstVal amountVal) 12 / 2 ^ 96)],
++    yulMemBytes (transferMem senderVal dstVal amountVal) 32 32⟩
++
++private theorem transferEvent_log (ρ : Val) (sender dst amount : WExpr)
++    (hs : sender.eval ρ < 2 ^ 160) (hd : dst.eval ρ < 2 ^ 160)
++    (ha : amount.eval ρ < 2 ^ 256) :
++    logOf (transferEvent (sender.eval ρ) (dst.eval ρ) (amount.eval ρ)) =
++      Log.eval ρ ⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        sender, dst], wordOBytes amount⟩ := by
++  simp only [transferEvent, logOf, Log.eval, List.map_cons, List.map_nil]
++  have htop1 : SolidCore.Solidity.Shared.norm
++      (yulNorm 100389287136786176327247604509743168900146139575972864366142685224231313322991) =
++      100389287136786176327247604509743168900146139575972864366142685224231313322991 := by
++    rw [SolidCore.Solidity.Shared.norm, modulus_eq, yulNorm,
++      Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < 2 ^ 256)]
++    exact Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < wordSize)
++  have hsenN : SolidCore.Solidity.Shared.norm (yulNorm (sender.eval ρ)) = sender.eval ρ := by
++    rw [show yulNorm (sender.eval ρ) = sender.eval ρ from yulNorm_eval ρ sender]
++    rw [SolidCore.Solidity.Shared.norm, modulus_eq]
++    exact Nat.mod_eq_of_lt (by have := sender.eval_lt ρ; simpa [wordSize] using this)
++  have hdstN : SolidCore.Solidity.Shared.norm (dst.eval ρ) = dst.eval ρ := by
++    rw [SolidCore.Solidity.Shared.norm, modulus_eq]
++    exact Nat.mod_eq_of_lt (by have := dst.eval_lt ρ; simpa [wordSize] using this)
++  rw [htop1, hsenN, transferMem_eq, shr_mload_eq ρ dst amount hd ha,
++    bytes_mint_data (dst.eval ρ) (amount.eval ρ) ha, hdstN]
++  rw [normalizeBytes_solWordBytes, solWordBytes_eq_wordToBytes, ← wordBytes_eval ρ amount]
++  simp only [WExpr.eval, Nat.mod_eq_of_lt
++    (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < wordSize)]
++
++private theorem rawRevert_transfer_eq (mem : Nat → Nat) :
++    RevertData.fromRawBytes (yulMemBytes (yulMemStoreWord mem 0 4107696312) 28 4) =
++      RevertData.raw [244, 214, 120, 184] := by
++  have h : yulMemBytes (yulMemStoreWord mem 0 4107696312) 28 4 = [244, 214, 120, 184] := by
++    simp only [yulMemBytes, List.range_succ, List.range_zero, List.map_cons, List.map_nil,
++      yulMemStoreWord, yulNorm]
++    norm_num
++  rw [h]
++  unfold RevertData.fromRawBytes
++  simp [normByte, SolidCore.Solidity.Shared.Account.byte]
++
 +private theorem rawRevert_eq :
 +    RevertData.fromRawBytes (yulMemBytes (yulMemStoreWord (fun _ => 0) 0 3855608151) 28 4) =
 +      RevertData.raw [229, 207, 233, 87] := by
@@ -2372,6 +2532,57 @@ index 74aa825..9e5e454 100644
 +      Log.eval ρ ⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
 +        .lit 0, dst], wordOBytes amount⟩ := mintEvent_log ρ dst amount hto ham
 +  simpa only [rt', st0] using stmtRel_addLog h2 _ (mintEvent (dst.eval ρ) (amount.eval ρ)) hlog
++
++private theorem stmtRel_transfer_success (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime)
++    (S : SymState) (dst amount : WExpr)
++    (hrel : StmtRel ρ E ctx rt S)
++    (hsender : S.caller.eval ρ < 2 ^ 160) (hdst : dst.eval ρ < 2 ^ 160)
++    (ham : amount.eval ρ < 2 ^ 256) :
++    let sender := S.caller
++    let fromSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) sender) (.lit 2275545506))
++    let fromBalance := S.writes.read fromSlot
++    let debit := WExpr.bin .sub fromBalance amount
++    let debited := S.writes.set fromSlot debit
++    let toSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))
++    let newBal := WExpr.bin .add (debited.read toSlot) amount
++    let stored := debited.set toSlot newBal
++    let st0 : State :=
++      (rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ)).storeSlot
++        (toSlot.eval ρ) (newBal.eval ρ)
++    let rt' : Runtime :=
++      {
++        rt with
++        state := {
++          st0 with
++          events := SolidCore.Solidity.Shared.Log.append st0.events
++            (transferEvent (sender.eval ρ) (dst.eval ρ) (amount.eval ρ))
++        }
++      }
++    StmtRel ρ E ctx rt'
++      {
++        S with
++        writes := stored
++        logs := S.logs ++
++          [⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++            sender, dst], wordOBytes amount⟩]
++      } := by
++  intro sender fromSlot fromBalance debit debited toSlot newBal stored st0 rt'
++  have h1 : StmtRel ρ E ctx
++      { rt with state := rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ) }
++      { S with writes := debited } := by
++    have h := StmtRel.write (hrel := hrel) fromSlot debit
++    simpa only [debited] using h
++  have h2 : StmtRel ρ E ctx
++      { rt with state := st0 }
++      { S with writes := stored } := by
++    have h := StmtRel.write (hrel := h1) toSlot newBal
++    simpa only [st0, stored] using h
++  have hlog := transferEvent_log ρ sender dst amount hsender hdst ham
++  simpa only [rt'] using
++    stmtRel_addLog h2
++      ⟨[.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991,
++        sender, dst], wordOBytes amount⟩
++      (transferEvent (sender.eval ρ) (dst.eval ρ) (amount.eval ρ)) hlog
 +
 +private theorem eval_mintYul (n : Nat) (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
 +    (dst amount : WExpr) (y : SolidCore.Solidity.YulStmt)
@@ -2483,6 +2694,124 @@ index 74aa825..9e5e454 100644
 +    simp only [LeafRel, Br.eval, mintYulBranch, htree, P, hP, Fail.data]
 +    exact rawRevert_eq
 +
++private theorem eval_transferYul (n : Nat) (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime)
++    (S : SymState) (dst amount : WExpr) (y : SolidCore.Solidity.YulStmt)
++    (htransfer : isTransferYulBlock y = true)
++    (hdst : S.word? "to" = some dst) (ham : S.word? "amount" = some amount)
++    (hcallerBound : bound E.facts S.caller < 2 ^ 160)
++    (hbound : bound E.facts dst < 2 ^ 160)
++    (hrel : StmtRel ρ E ctx rt S) :
++    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.yul y) = .done (.ok r) ∧
++      LeafRel ρ E ctx r ((transferYulBranch S dst amount).eval ρ) := by
++  obtain rfl := isTransferYulBlock_spec htransfer
++  have htoL : rt.locals.lookup? "to" = some (.word (dst.eval ρ)) := by
++    simpa only [Runtime.lookupLocal?] using lookup_word hrel.frames hdst
++  have hamL : rt.locals.lookup? "amount" = some (.word (amount.eval ρ)) := by
++    simpa only [Runtime.lookupLocal?] using lookup_word hrel.frames ham
++  have htoVal : dst.eval ρ < 2 ^ 160 := Nat.lt_of_le_of_lt (bound_sound hrel.facts dst) hbound
++  have hsenVal : S.caller.eval ρ < 2 ^ 160 :=
++    Nat.lt_of_le_of_lt (bound_sound hrel.facts S.caller) hcallerBound
++  let sender := S.caller
++  let fromSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) sender) (.lit 2275545506))
++  let fromBalance := S.writes.read fromSlot
++  let debit := WExpr.bin .sub fromBalance amount
++  let debited := S.writes.set fromSlot debit
++  let toSlot := WExpr.wordHash (.bin .or (.bin .shl (.lit 96) dst) (.lit 2275545506))
++  let newBal := WExpr.bin .add (debited.read toSlot) amount
++  let stored := debited.set toSlot newBal
++  have hfromHash : yulNorm (keccakWord (yulMemBytes
++      (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506) 0 (sender.eval ρ)) 12 32)) =
++      fromSlot.eval ρ := by
++    simpa only [fromSlot, sender] using slotHash_eq ρ sender hsenVal
++  have hfromLoadEq : rt.state.loadSlot (fromSlot.eval ρ) = fromBalance.eval ρ := by
++    rw [hrel.store (fromSlot.eval ρ) (fromSlot.eval_lt ρ)]
++    exact (Writes.eval_read hrel.ok fromSlot S.writes).symm
++  have hfromBalE : yulNorm (rt.state.loadSlot (fromSlot.eval ρ)) = fromBalance.eval ρ := by
++    rw [hfromLoadEq]
++    exact yulNorm_eval ρ fromBalance
++  have htoHash : yulNorm (keccakWord (yulMemBytes
++      (yulMemStoreWord (yulMemStoreWord (fun _ => 0) 12 2275545506)
++        0 (dst.eval ρ)) 12 32)) = toSlot.eval ρ := by
++    simpa only [toSlot] using slotHash_eq ρ dst htoVal
++  have hdebitEq : yulNorm (fromBalance.eval ρ + 2 ^ 256 - amount.eval ρ) = debit.eval ρ :=
++    evalSubExpr ρ fromBalance amount
++  have hrel1 : StmtRel ρ E ctx
++      { rt with state := rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ) }
++      { S with writes := debited } := by
++    have h := StmtRel.write (hrel := hrel) fromSlot debit
++    simpa only [debited] using h
++  have htoLoadEq : (rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ)).loadSlot
++        (toSlot.eval ρ) = (debited.read toSlot).eval ρ := by
++    have hload := hrel1.store (toSlot.eval ρ) (toSlot.eval_lt ρ)
++    exact hload.trans (Writes.eval_read hrel.ok toSlot debited).symm
++  have htoBalE : yulNorm ((rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ)).loadSlot
++        (toSlot.eval ρ)) = (debited.read toSlot).eval ρ := by
++    rw [htoLoadEq]
++    exact yulNorm_eval ρ (debited.read toSlot)
++  have haddEq : yulNorm ((debited.read toSlot).eval ρ + amount.eval ρ) = newBal.eval ρ :=
++    evalAddExpr ρ (debited.read toSlot) amount
++  have hrel2 : StmtRel ρ E ctx
++      {
++        rt with
++        state := (rt.state.storeSlot (fromSlot.eval ρ) (debit.eval ρ)).storeSlot
++          (toSlot.eval ρ) (newBal.eval ρ)
++      }
++      { S with writes := stored } := by
++    have h := StmtRel.write (hrel := hrel1) toSlot newBal
++    simpa only [stored] using h
++  have hfinalShr : yulNorm (yulMemLoadWord (yulMemStoreWord (yulMemStoreWord
++      (yulMemStoreWord (fun _ => 0) 12 2275545506) 0 (dst.eval ρ))
++        32 (amount.eval ρ)) 12 / 2 ^ 96) = dst.eval ρ :=
++    shr_mload_eq ρ dst amount htoVal (amount.eval_lt ρ)
++  have htree : ((WExpr.bin .lt fromBalance amount).eval ρ = 0) ↔
++      ¬ fromBalance.eval ρ < amount.eval ρ := by
++    rw [WExpr.eval, BinOp.eval]
++    by_cases h : fromBalance.eval ρ < amount.eval ρ
++    · simp only [h, ↓reduceIte, wordSize, Nat.mod_eq_of_lt (by decide : (1 : Nat) < 2 ^ 256)]
++      simp
++    · simp [h]
++  have hbeq1 : ("amount" == "fromBalance") = false := by decide
++  have hbeq2 : ("amount" == "fromBalanceSlot") = false := by decide
++  have hbeq3 : ("amount" == "toBalanceSlot") = false := by decide
++  have hbeq4 : ("to" == "fromBalance") = false := by decide
++  have hbeq5 : ("to" == "fromBalanceSlot") = false := by decide
++  have hbeq6 : ("fromBalanceSlot" == "toBalanceSlot") = false := by decide
++  have hbeq7 : ("fromBalanceSlot" == "fromBalance") = false := by decide
++  have hbeq8 : ("to" == "toBalanceSlot") = false := by decide
++  have hnot10 : ¬ (1 : Nat) = 0 := by decide
++  by_cases hP : fromBalance.eval ρ < amount.eval ρ
++  · dsimp only [sender, fromSlot, fromBalance, debit, debited, toSlot, newBal, stored] at *
++    simp only [transferYulStmt, Stmt.eval, YulStmt.eval, YulStmt.run, YulStmt.runList, YulExpr.eval,
++      List.lookup, List.lookup_cons, List.lookup_nil, List.lookup_cons_self,
++      beq_self_eq_true, hbeq1, hbeq2, hbeq3, hbeq4, hbeq5, hbeq6, hbeq7, hbeq8,
++      List.map_cons, List.map_nil, List.append_nil, List.nil_append, List.cons_append,
++      Runtime.lookupLocal?, htoL, hamL, hrel.sender, yulNorm_eval,
++      yulNorm_zero, yulNorm_4, yulNorm_12, yulNorm_28, yulNorm_32, yulNorm_96,
++      yulNorm_seed, yulNorm_insuff, yulNorm_topic, yulNorm_idem,
++      hfromHash, hfromBalE, htoHash, htoBalE, hdebitEq, haddEq, hfinalShr,
++      yulMemStoreWord_same, ↓reduceIte, if_neg hnot10, hP]
++    refine ⟨_, rfl, ?_⟩
++    simp only [LeafRel, Br.eval, transferYulBranch, htree, hP]
++    exact rawRevert_transfer_eq _
++  · dsimp only [sender, fromSlot, fromBalance, debit, debited, toSlot, newBal, stored] at *
++    simp only [transferYulStmt, Stmt.eval, YulStmt.eval, YulStmt.run, YulStmt.runList, YulExpr.eval,
++      List.lookup, List.lookup_cons, List.lookup_nil, List.lookup_cons_self,
++      beq_self_eq_true, hbeq1, hbeq2, hbeq3, hbeq4, hbeq5, hbeq6, hbeq7, hbeq8,
++      List.map_cons, List.map_nil, List.append_nil, List.nil_append, List.cons_append,
++      Runtime.lookupLocal?, htoL, hamL, hrel.sender, yulNorm_eval,
++      yulNorm_zero, yulNorm_4, yulNorm_12, yulNorm_28, yulNorm_32, yulNorm_96,
++      yulNorm_seed, yulNorm_insuff, yulNorm_topic, yulNorm_idem,
++      hfromHash, hfromBalE, htoHash, htoBalE, hdebitEq, haddEq, hfinalShr,
++      yulMemStoreWord_same, ↓reduceIte, hP]
++    refine ⟨_, rfl, ?_⟩
++    simp only [LeafRel, Br.eval, transferYulBranch, htree, hP, ↓reduceIte, not_false_eq_true, not_true_eq_false]
++    have hgoal := stmtRel_transfer_success ρ E ctx rt S dst amount hrel hsenVal htoVal
++      (amount.eval_lt ρ)
++    dsimp only [sender, fromSlot, fromBalance, debit, debited, toSlot, newBal, stored] at hgoal
++    convert hgoal using 2
++    simp only [htoLoadEq, haddEq, transferEvent, transferMem, yulMemStoreWord_same, hfinalShr,
++      yulNorm_topic, yulNorm_eval, if_pos (by decide : 96 < 256)]
++
  theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
      ∀ n s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
        ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ) := by
@@ -2502,7 +2831,7 @@ index 74aa825..9e5e454 100644
      intro s S b h rt hrel
      cases s
      case skip =>
-@@ -5079,7 +6172,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5079,7 +6501,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
        · rw [Br.eval_mapS]
          exact hl.popScope
      case varDecl ty x init =>
@@ -2512,7 +2841,7 @@ index 74aa825..9e5e454 100644
        split at h
        case isFalse =>
          split at h
-@@ -5143,7 +6237,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5143,7 +6566,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
              rename_i hbv
              simp only [Option.some.injEq] at h
              subst h
@@ -2521,7 +2850,7 @@ index 74aa825..9e5e454 100644
              have hco : Ty.bool.coerceValue? (.word (v.eval ρ)) = some (.word (v.eval ρ)) := by
                rcases (show v.eval ρ = 0 ∨ v.eval ρ = 1 by omega) with h0 | h0 <;>
                  simp [Ty.coerceValue?, h0, wordEq, norm0, norm1]
-@@ -5300,22 +6394,25 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5300,22 +6723,25 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          exact eval_callI ρ E ctx rt S hrel n ih hfn hshape.1.1 hshape.1.2 hshape.2 hvs hb0 hb1
        rename_i hshape
        simp only [Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -2552,7 +2881,7 @@ index 74aa825..9e5e454 100644
          { hrel with frames := rfl }
        obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
        rw [hctx, hr0, bind_done_ok]
-@@ -5328,7 +6425,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5328,7 +6754,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
        exact ⟨.reverted rt (.panic code), by rw [Stmt.eval]; rfl, rfl⟩
      case requireStmt c r =>
        simp only [eraseStmt] at h
@@ -2562,7 +2891,7 @@ index 74aa825..9e5e454 100644
        rw [Stmt.eval]
        simp only [hx, bind_done_ok]
        rcases x with err | ⟨value, rt'⟩
-@@ -5343,7 +6441,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5343,7 +6770,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
            · cases r <;> rfl
      case assertStmt c =>
        simp only [eraseStmt] at h
@@ -2571,7 +2900,7 @@ index 74aa825..9e5e454 100644
        rw [Stmt.eval]
        simp only [hx, bind_done_ok]
        rcases x with err | ⟨value, rt'⟩
-@@ -5354,10 +6452,33 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5354,10 +6781,33 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          | ok word =>
            simp only
            split <;> rfl
@@ -2606,7 +2935,7 @@ index 74aa825..9e5e454 100644
  
      case assign target e =>
        cases target
-@@ -5805,9 +6926,23 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -5805,9 +7255,23 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          obtain ⟨r, hr, hl⟩ := eval_unchecked ρ E ctx k body S b' hu rt hrel
          exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
        | none =>
@@ -2633,14 +2962,13 @@ index 74aa825..9e5e454 100644
      case memoryVarDecl ty x init =>
        cases init with
        | none =>
-@@ -6116,6 +7251,26 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
+@@ -6116,6 +7580,46 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
          simp only [Runtime.assignStorageRefValue?, hp, hassign]
          rfl
        · simp at h
 +    case yul y =>
 +      simp only [eraseStmt] at h
 +      cases hmint : isMintYulBlock y with
-+      | false => simp [hmint] at h
 +      | true =>
 +        simp only [hmint] at h
 +        cases hdst : S.word? "to" with
@@ -2657,6 +2985,27 @@ index 74aa825..9e5e454 100644
 +              obtain ⟨r, hr, hl⟩ := eval_mintYul n ρ E ctx rt S dst amount y hmint hdst ham hbound hrel
 +              exact ⟨r, hr, hl⟩
 +            · simp_all
++      | false =>
++        simp only [hmint] at h
++        cases htrans : isTransferYulBlock y with
++        | false => simp [htrans] at h
++        | true =>
++          simp only [htrans] at h
++          cases hdst : S.word? "to" with
++          | none => simp [hdst] at h
++          | some dst =>
++            simp only [hdst] at h
++            cases ham : S.word? "amount" with
++            | none => simp [ham] at h
++            | some amount =>
++              simp only [ham] at h
++              by_cases hbounds : bound E.facts S.caller < 2 ^ 160 ∧ bound E.facts dst < 2 ^ 160
++              · simp only [if_pos hbounds, Option.some.injEq] at h
++                subst h
++                obtain ⟨r, hr, hl⟩ := eval_transferYul n ρ E ctx rt S dst amount y htrans hdst ham
++                  hbounds.1 hbounds.2 hrel
++                exact ⟨r, hr, hl⟩
++              · simp_all
      all_goals simp [eraseStmt] at h
  
  

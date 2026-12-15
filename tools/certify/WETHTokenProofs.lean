@@ -39,6 +39,32 @@ def rawMintObservation (o : Oracle) (call : Call) : Observable :=
         0, (rawTopic o call).toNat], payload amount)],
       fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
 
+/-- The memory after a balance store at offset 12 and a word at offset 0. -/
+def rawLoadMemFor (dst amount : Word) : Mem :=
+  (((Mem.initial.store 12 2275545506).store 0 dst).expand 12 32).store 32 amount
+
+def rawTransferToSlot (o : Oracle) (call : Call) : Word :=
+  o.keccak (((Mem.initial.store 12 2275545506).store 0 (calldataWord call 4)).read 12 32)
+
+/-- The transfer observation as the symbolic execution of `evm11` writes it, before memory
+stores are related to the caller, destination and balance slot. -/
+def rawTransferObservation (o : Oracle) (call : Call) : Observable :=
+  let sender : Word := BitVec.setWidth 256 o.caller
+  let dst : Word := calldataWord call 4
+  let amount : Word := calldataWord call 36
+  let st := (State.initial call).storage
+  let fromSlot := rawBalanceSlot o
+  let fromBalance := st fromSlot
+  let toSlot := rawTransferToSlot o call
+  if fromBalance < amount then rejected call (BitVec.ofNat 256 0xf4d678b8) []
+  else
+    let debited := update st fromSlot (Evm.sub fromBalance amount)
+    let stored := update debited toSlot (Evm.add (debited toSlot) amount)
+    ⟨true, payload 1,
+      [([0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+        sender.toNat, (Evm.shr 96 ((rawLoadMemFor dst amount).load 12)).toNat], payload amount)],
+      fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
+
 set_option maxRecDepth 1000000 in
 private theorem byte_or_shl_seed_lt20 (caller : Word) (i : Nat) (hi : i < 20) :
     SolarTV.Memory.byte caller (12 + i) =
@@ -249,10 +275,128 @@ private theorem rawTopic_eq (o : Oracle) (call : Call) :
   rw [hload, Mem.load_store_same]
   exact shr_or_shl_shr caller amount (setWidth_getLsbD_ge o)
 
+private theorem read_seed_eq (dst : Word) :
+    (((Mem.initial.store 12 2275545506).store 0 dst).read 12 32) =
+      Mem.wordBytes (Evm.or (Evm.shl 96 dst) (BitVec.ofNat 256 2275545506)) := by
+  set caller : Word := dst with hcaller
+  have hsplit := Mem.read_append ((Mem.initial.store 12 2275545506).store 0 caller) 12 20 12
+  rw [show (20 + 12 : Nat) = 32 from rfl] at hsplit
+  have h1 : (((Mem.initial.store 12 2275545506).store 0 caller).read 12 20) =
+      (List.range 20).map (fun i => SolarTV.Memory.byte caller (12 + i)) := by
+    rw [Mem.store_eq_write]
+    rw [Mem.read_write_inside _ 0 32 _ 12 20 (by decide) (by decide)]
+  have h2 : (((Mem.initial.store 12 2275545506).store 0 caller).read 32 12) =
+      ((Mem.initial.store 12 2275545506).read 32 12) := by
+    rw [Mem.read_store_disjoint _ 0 caller 32 12 (Or.inr (by decide))]
+  have h3 : (Mem.initial.store 12 2275545506).read 32 12 =
+      (List.range 12).map (fun i => SolarTV.Memory.byte (BitVec.ofNat 256 2275545506) (20 + i)) := by
+    rw [Mem.store_eq_write]
+    rw [Mem.read_write_inside _ 12 32 _ 32 12 (by decide) (by decide)]
+    apply List.map_congr_left
+    intro i hi
+    simp
+  rw [hsplit, h1, h2, h3]
+  unfold Mem.wordBytes
+  rw [show List.range 32 = List.range 20 ++ List.map (· + 20) (List.range 12) from by decide]
+  rw [List.map_append]
+  congr 1
+  · apply List.map_congr_left
+    intro i hi
+    have hi : i < 20 := List.mem_range.mp hi
+    exact byte_or_shl_seed_lt20 caller i hi
+  · rw [List.map_map]
+    apply List.map_congr_left
+    intro i hi
+    have hi : i < 12 := List.mem_range.mp hi
+    exact byte_or_shl_seed_ge20 caller i hi
+
+private theorem rawLoadReadFor_eq (dst amount : Word) :
+    ((rawLoadMemFor dst amount).read 12 32) =
+      Mem.wordBytes (Evm.or (Evm.shl 96 dst) (Evm.shr 160 amount)) := by
+  set caller : Word := dst with hcaller
+  set amt : Word := amount with hamount
+  unfold rawLoadMemFor
+  change (((((Mem.initial.store 12 2275545506).store 0 caller).expand 12 32).store 32 amt).read 12 32) = _
+  have hsplit := Mem.read_append ((((Mem.initial.store 12 2275545506).store 0 caller).expand 12 32).store 32 amt) 12 20 12
+  rw [show (20 + 12 : Nat) = 32 from rfl] at hsplit
+  have h1 : (((((Mem.initial.store 12 2275545506).store 0 caller).expand 12 32).store 32 amt).read 12 20) =
+      (List.range 20).map (fun i => SolarTV.Memory.byte caller (12 + i)) := by
+    rw [Mem.store_eq_write]
+    rw [Mem.read_write_disjoint _ 32 32 _ 12 20 (Or.inl (by decide))]
+    rw [Mem.read_expand]
+    rw [Mem.store_eq_write]
+    rw [Mem.read_write_inside _ 0 32 _ 12 20 (by decide) (by decide)]
+  have h2 : (((((Mem.initial.store 12 2275545506).store 0 caller).expand 12 32).store 32 amt).read 32 12) =
+      (List.range 12).map (fun i => SolarTV.Memory.byte amt i) := by
+    rw [Mem.store_eq_write]
+    rw [Mem.read_write_inside _ 32 32 _ 32 12 (by decide) (by decide)]
+    apply List.map_congr_left
+    intro i hi
+    simp
+  rw [hsplit, h1, h2]
+  unfold Mem.wordBytes
+  rw [show List.range 32 = List.range 20 ++ List.map (· + 20) (List.range 12) from by decide]
+  rw [List.map_append]
+  congr 1
+  · apply List.map_congr_left
+    intro i hi
+    have hi : i < 20 := List.mem_range.mp hi
+    exact byte_or_shl_shr_lt20 caller amt i hi
+  · rw [List.map_map]
+    apply List.map_congr_left
+    intro i hi
+    have hi : i < 12 := List.mem_range.mp hi
+    exact byte_or_shl_shr_ge20 caller amt i hi
+
+private theorem word_lt_two_pow_160 {w : Word}
+    (h : ¬ (BitVec.ofNat 256 (2 ^ 160 - 1) : Word) < w) : w.toNat < 2 ^ 160 := by
+  rw [BitVec.lt_def] at h
+  have hmax : (BitVec.ofNat 256 (2 ^ 160 - 1) : Word).toNat = 2 ^ 160 - 1 := by
+    rw [BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt (by norm_num)
+  omega
+
+private theorem getLsbD_false_of_toNat_lt {w : Word} (h : w.toNat < 2 ^ 160)
+    (j : Nat) (hj : 160 ≤ j) : w.getLsbD j = false := by
+  unfold BitVec.getLsbD
+  exact Nat.testBit_lt_two_pow
+    (Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) hj))
+
+private theorem rawTopicFor_eq (dst amount : Word)
+    (hbits : ∀ j, 160 ≤ j → dst.getLsbD j = false) :
+    Evm.shr 96 ((rawLoadMemFor dst amount).load 12) = dst := by
+  have hload : (rawLoadMemFor dst amount).load 12 =
+      Mem.load (Mem.initial.store 12
+        (Evm.or (Evm.shl 96 dst) (Evm.shr 160 amount))) 12 := by
+    unfold Mem.load
+    rw [rawLoadReadFor_eq]
+    rw [Mem.read_store_same]
+  rw [hload, Mem.load_store_same]
+  exact shr_or_shl_shr dst amount hbits
+
+private theorem rawTransferToSlot_eq (o : Oracle) (call : Call) :
+    rawTransferToSlot o call = balanceSlot o (calldataWord call 4) := by
+  unfold rawTransferToSlot balanceSlot wordHash
+  apply congrArg o.keccak
+  rw [read_seed_eq]
+  rw [Mem.read_store_same]
+
+private theorem rawTransferTopic_eq (o : Oracle) (call : Call)
+    (haddr : ¬ (BitVec.ofNat 256 (2 ^ 160 - 1) : Word) < calldataWord call 4) :
+    Evm.shr 96 ((rawLoadMemFor (calldataWord call 4) (calldataWord call 36)).load 12) =
+      calldataWord call 4 :=
+  rawTopicFor_eq _ _ (getLsbD_false_of_toNat_lt (word_lt_two_pow_160 haddr))
+
 theorem rawMintObservation_eq (o : Oracle) (call : Call) :
     rawMintObservation o call = mintObservation o call := by
   unfold rawMintObservation mintObservation
   rw [rawBalanceSlot_eq, rawTopic_eq]
+
+theorem rawTransferObservation_eq (o : Oracle) (call : Call)
+    (haddr : ¬ (BitVec.ofNat 256 (2 ^ 160 - 1) : Word) < calldataWord call 4) :
+    rawTransferObservation o call = transferObservation o call := by
+  dsimp only [rawTransferObservation, transferObservation]
+  rw [rawBalanceSlot_eq, rawTransferToSlot_eq, rawTransferTopic_eq o call haddr]
 
 
 set_option maxHeartbeats 2500000 in
@@ -283,5 +427,23 @@ theorem receive_behavior (o : Oracle) (call : Call)
     (hsize : call.calldata.size = 0) :
     observed o call = some (mintObservation o call) := by
   rw [receive_behavior_raw o call hsize, rawMintObservation_eq]
+
+set_option maxHeartbeats 5000000 in
+theorem transfer_behavior_raw (o : Oracle) (call : Call)
+    (hsel : selector call = 0xa9059cbb) (hv : call.callvalue = 0)
+    (hsize : ¬ BitVec.ofNat 256 call.calldata.size < 68)
+    (haddr : ¬ (BitVec.ofNat 256 (2 ^ 160 - 1) : Word) < calldataWord call 4) :
+    observed o call = some (rawTransferObservation o call) := by
+  unfold selector at hsel
+  unfold observed rawTransferObservation rawBalanceSlot rawTransferToSlot rawLoadMemFor
+    rejected payload program
+  sym_exec
+
+theorem transfer_behavior (o : Oracle) (call : Call)
+    (hsel : selector call = 0xa9059cbb) (hv : call.callvalue = 0)
+    (hsize : ¬ BitVec.ofNat 256 call.calldata.size < 68)
+    (haddr : ¬ (BitVec.ofNat 256 (2 ^ 160 - 1) : Word) < calldataWord call 4) :
+    observed o call = some (transferObservation o call) := by
+  rw [transfer_behavior_raw o call hsel hv hsize haddr, rawTransferObservation_eq o call haddr]
 
 end Certified.WETHSymbolic

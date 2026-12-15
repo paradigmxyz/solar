@@ -17,14 +17,24 @@ def selector (call : Call) : EvmRules.Word :=
 
 def depositSelector : EvmRules.Word := 0xd0e30db0
 
-/-- Empty calldata takes the receive route; the deposit selector with at least four bytes takes
-the deposit route. -/
+def transferSelector : EvmRules.Word := 0xa9059cbb
+
+/-- A nonpayable transfer call with enough input bytes and a canonical address argument. -/
+def canonicalTransfer (call : Call) : Prop :=
+  call.callvalue = 0 ∧ selector call = transferSelector ∧
+    ¬ BitVec.ofNat 256 call.calldata.size < 68 ∧
+    ¬ (1461501637330902918203684832716283019655932542975 : EvmRules.Word) <
+      calldataWord call 4
+
+/-- Empty calldata takes the receive route, the deposit selector takes the deposit route, and a
+canonical transfer call takes the transfer route. -/
 def supported (call : Call) : Prop :=
   call.calldata.size = 0 ∨
     (selector call = depositSelector ∧
-      ¬ BitVec.ofNat 256 call.calldata.size < 4)
+      ¬ BitVec.ofNat 256 call.calldata.size < 4) ∨
+    canonicalTransfer call
 
-def gasBound : Nat := 22984006
+def gasBound : Nat := 25636006
 
 def agrees (caller gas : Nat) (call : Call) (obs : Observable) : Prop :=
   (evmirSem (oracleFrom caller)).run program call = some obs ∧
@@ -69,6 +79,26 @@ def mintObservation (o : Oracle) (call : Call) : Observable :=
         0, dst.toNat], payload amount)],
       fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
 
+/-- Transfer debits the caller and credits the destination, in that order, so a self-transfer
+leaves the balance unchanged. An insufficient balance reverts with the custom error before any
+write. -/
+def transferObservation (o : Oracle) (call : Call) : Observable :=
+  let sender : EvmRules.Word := o.caller.setWidth 256
+  let dst : EvmRules.Word := calldataWord call 4
+  let amount : EvmRules.Word := calldataWord call 36
+  let st := (State.initial call).storage
+  let fromSlot := balanceSlot o sender
+  let fromBalance := st fromSlot
+  if fromBalance < amount then rejected call (BitVec.ofNat 256 0xf4d678b8) []
+  else
+    let debited := update st fromSlot (Evm.sub fromBalance amount)
+    let dstSlot := balanceSlot o dst
+    let stored := update debited dstSlot (Evm.add (debited dstSlot) amount)
+    ⟨true, payload 1,
+      [([0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef,
+        sender.toNat, dst.toNat], payload amount)],
+      fun i => (stored (BitVec.ofNat 256 i)).toNat⟩
+
 def canonicalDeposit (call : Call) : Prop :=
   call.callvalue < 2 ^ 256 ∧ selector call = depositSelector ∧
     ¬ BitVec.ofNat 256 call.calldata.size < 4
@@ -76,13 +106,15 @@ def canonicalDeposit (call : Call) : Prop :=
 def canonicalReceive (call : Call) : Prop :=
   call.callvalue < 2 ^ 256 ∧ call.calldata.size = 0
 
-/-- The exact runtime realizes the mint observation for deposit and receive calls. -/
+/-- The exact runtime realizes the mint and transfer observations for the supported paths. -/
 def TokenEffects : Prop :=
   ∀ caller, caller < 2 ^ 160 → caller ≠ selfAddress → ∀ gas, gasBound ≤ gas →
     (∀ call, canonicalDeposit call →
       agrees caller gas call (mintObservation (oracleFrom caller) call)) ∧
     (∀ call, canonicalReceive call →
-      agrees caller gas call (mintObservation (oracleFrom caller) call))
+      agrees caller gas call (mintObservation (oracleFrom caller) call)) ∧
+    (∀ call, canonicalTransfer call →
+      agrees caller gas call (transferObservation (oracleFrom caller) call))
 
 def Statement : Prop :=
   runtime.data.toList.map UInt8.toNat = runtimeBytes ∧ Single ∧ TokenEffects

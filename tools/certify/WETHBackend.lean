@@ -19,10 +19,12 @@ theorem guard_run (o : Oracle) (call : Call) (h : Certified.WETHSymbolic.support
         call blockFuel := by
   rw [guarded_eq, SolidCore.Refinement.Solar.AssembleCtx.run_norm]
   unfold blockFuel
-  rcases h with hsize | ⟨hsel, hsize⟩
+  rcases h with hsize | ⟨hsel, hsize⟩ | ⟨hv, hsel, hsize, haddr⟩
   · have hbit : BitVec.ofNat 256 call.calldata.size = 0 := by simp [hsize]
     simp only [hbit] at * <;> sym_exec
   · unfold Certified.WETHSymbolic.selector Certified.WETHSymbolic.depositSelector at hsel
+    sym_exec
+  · unfold Certified.WETHSymbolic.selector Certified.WETHSymbolic.transferSelector at hsel
     sym_exec
 
 set_option maxHeartbeats 12000000 in
@@ -33,10 +35,12 @@ theorem guard_ends (o : Oracle) (call : Call) (h : Certified.WETHSymbolic.suppor
       call blockFuel).isSome = true := by
   rw [guarded_eq]
   unfold blockFuel
-  rcases h with hsize | ⟨hsel, hsize⟩
+  rcases h with hsize | ⟨hsel, hsize⟩ | ⟨hv, hsel, hsize, haddr⟩
   · have hbit : BitVec.ofNat 256 call.calldata.size = 0 := by simp [hsize]
     simp only [hbit] at * <;> sym_exec
   · unfold Certified.WETHSymbolic.selector Certified.WETHSymbolic.depositSelector at hsel
+    sym_exec
+  · unfold Certified.WETHSymbolic.selector Certified.WETHSymbolic.transferSelector at hsel
     sym_exec
 
 end SolarTV.Export.WETHSymbolic.WETH.CtxGas
@@ -78,15 +82,19 @@ theorem lift_observation {caller gas : Nat} {call : Call} {obs : Observable}
 
 theorem tokenEffects : TokenEffects := by
   intro caller ha hn gas hg
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · intro call hv
-    have hsupp : supported call := Or.inr ⟨hv.2.1, hv.2.2⟩
+    have hsupp : supported call := Or.inr (Or.inl ⟨hv.2.1, hv.2.2⟩)
     exact lift_observation ha hn hg hsupp
       (deposit_behavior _ call hv.2.1 hv.2.2)
   · intro call hv
     have hsupp : supported call := Or.inl hv.2
     exact lift_observation ha hn hg hsupp
       (receive_behavior (oracleFrom caller) call hv.2)
+  · intro call hv
+    have hsupp : supported call := Or.inr (Or.inr hv)
+    exact lift_observation ha hn hg hsupp
+      (transfer_behavior (oracleFrom caller) call hv.2.1 hv.1 hv.2.2.1 hv.2.2.2)
 
 set_option maxRecDepth 100000 in
 theorem final : Statement := ⟨rfl, single, tokenEffects⟩

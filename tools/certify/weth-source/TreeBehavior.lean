@@ -21,6 +21,11 @@ private theorem evalTransferTopic (ρ : Val) :
   simp only [WExpr.eval, transferEventTopic,
     Nat.mod_eq_of_lt (by decide : 100389287136786176327247604509743168900146139575972864366142685224231313322991 < 2 ^ 256)]
 
+private theorem evalTransferTopicLit (ρ : Val) :
+    WExpr.eval ρ (.lit 100389287136786176327247604509743168900146139575972864366142685224231313322991) =
+      100389287136786176327247604509743168900146139575972864366142685224231313322991 :=
+  evalTransferTopic ρ
+
 private theorem evalZeroLit (ρ : Val) : WExpr.eval ρ (.lit 0) = 0 := rfl
 
 @[simp] private theorem evalPayload (ρ : Val) (w : WExpr) :
@@ -78,6 +83,12 @@ private theorem wordAdd (ρ : Val) (a b : WExpr) :
   apply BitVec.eq_of_toNat_eq
   simp [WExpr.eval, BinOp.eval, Evm.add, BitVec.toNat_add,
     Nat.mod_eq_of_lt (a.eval_lt ρ), Nat.mod_eq_of_lt (b.eval_lt ρ), Nat.mod_mod]
+
+private theorem wordSub (ρ : Val) (a b : WExpr) :
+    ⟦WExpr.bin .sub a b⟧[ρ] = Evm.sub ⟦a⟧[ρ] ⟦b⟧[ρ] := by
+  apply BitVec.eq_of_toNat_eq
+  simp [WExpr.eval, BinOp.eval, Evm.sub, BitVec.toNat_sub,
+    Nat.mod_eq_of_lt (a.eval_lt ρ), Nat.mod_eq_of_lt (b.eval_lt ρ), Nat.mod_mod, Nat.add_comm]
 
 private theorem wordOr (ρ : Val) (a b : WExpr) :
     ⟦WExpr.bin .or a b⟧[ρ] = Evm.or ⟦a⟧[ρ] ⟦b⟧[ρ] := by
@@ -249,6 +260,41 @@ private theorem evalMint (ρ : Val) (o : Oracle) (call : Call)
       evalBalanceKey ρ o hword, hst, hdst, hdstNat, ham, BitVec.ofNat_toNat,
       BitVec.setWidth_eq]
 
+private theorem evalTransfer (ρ : Val) (o : Oracle) (call : Call)
+    (hword : ∀ w : EvmRules.Word,
+      o.keccak ((Mem.initial.store 0 w).read 0 32) =
+        BitVec.ofNat 256 (solWordHash w.toNat))
+    (hρ : ρ.Ok) (hs : ρ.store = slotValue call.storage)
+    (sender dst amount : WExpr)
+    (hsender : ⟦sender⟧[ρ] = o.caller.setWidth 256)
+    (hdst : ⟦dst⟧[ρ] = calldataWord call 4)
+    (ham : ⟦amount⟧[ρ] = calldataWord call 36) :
+    ((transferTree sender dst amount).eval ρ).obs = transferObservation o call := by
+  have hst : asStore ρ [] = (State.initial call).storage := by
+    unfold asStore
+    simp [Writes.store, State.initial, hs]
+  unfold transferTree transferObservation
+  simp only [Tree.eval, boolWordLt, evalLit, transferEventTopic, asStore_read _ hρ,
+    asStore_set _ hρ, evalBalanceKey ρ o hword, wordAdd, wordSub, hst, hsender, hdst, ham,
+    wordNat, Nat.mod_mod, ite_not]
+  have hsenderNat : sender.eval ρ = (o.caller.setWidth 256).toNat := by
+    simpa only [wordNat] using congrArg BitVec.toNat hsender
+  have hdstNat : dst.eval ρ = (calldataWord call 4).toNat := by
+    simpa only [wordNat] using congrArg BitVec.toNat hdst
+  have hamNat : amount.eval ρ = (calldataWord call 36).toNat := by
+    simpa only [wordNat] using congrArg BitVec.toNat ham
+  by_cases hfail : (State.initial call).storage (balanceSlot o (o.caller.setWidth 256)) <
+      calldataWord call 36
+  · simp only [hfail, true_iff, if_true, Res.obs, Bool.false_eq_true, Bool.true_eq,
+      ↓reduceIte, List.map_nil, rejected, List.flatMap_nil, List.append_nil,
+      rejectCode ρ 0xf4d678b8, hs]
+  · simp only [BitVec.ofNat_eq_ofNat] at hfail
+    simp only [hfail, if_false, Res.obs, Bool.false_eq_true, Bool.true_eq, ↓reduceIte,
+      List.map_cons, List.map_nil, Log.eval, evalPayload, evalLit, evalTransferTopicLit ρ,
+      storeEq ρ hρ, asStore_set _ hρ, asStore_read _ hρ, wordAdd, wordSub,
+      evalBalanceKey ρ o hword, hst, hsender, hdst, ham, hsenderNat, hdstNat, hamNat,
+      BitVec.ofNat_toNat, BitVec.ofNat_eq_ofNat, BitVec.setWidth_eq]
+
 def valuationValue (caller value : Nat) (args : List Nat) (st : List (Nat × Nat)) : Val :=
   ⟨args, slotValue st, solHash, caller, value⟩
 
@@ -277,5 +323,45 @@ theorem evalDepositRule (caller value : Nat) (hc : caller < 2^160)
   rw [paramGuards_eval _ _ (by simp [valuationValue, wordNat])]
   simp only [List.drop_zero, argsClean, if_true]
   exact evalMint _ _ call hword hρ hstore .caller .callValue hdst ham
+
+theorem evalTransferRule (caller dst amount : Nat) (hc : caller < 2^160)
+    (hd : dst < 2^160) (hm : amount < 2^256) (st : List (Nat × Nat)) :
+    (transferRule.eval (valuationValue caller 0 [dst, amount] st)).obs =
+      transferObservation (oracleFrom caller)
+        (⟨Abi.calldata 0xa9059cbb [dst, amount], 0, st⟩ : Call) := by
+  have hword := oracle_wordHash caller hc
+  have hρ : (valuationValue caller 0 [dst, amount] st).Ok := slotValue_store st
+  have hsender : ⟦WExpr.caller⟧[valuationValue caller 0 [dst, amount] st] =
+      (oracleFrom caller).caller.setWidth 256 := by
+    apply BitVec.eq_of_toNat_eq
+    rw [wordNat]
+    simp only [valuationValue, WExpr.eval, oracleFrom, BitVec.toNat_setWidth,
+      BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt hc, Nat.mod_eq_of_lt (by omega : caller < 2 ^ 256)]
+  have hw : ∀ w ∈ [dst, amount], w < Generic.wordSize := by
+    simp [Generic.wordSize]; omega
+  have hfacts := callFacts 0xa9059cbb (by decide) [dst, amount] hw st
+  have hdst : ⟦WExpr.arg 0⟧[valuationValue caller 0 [dst, amount] st] =
+      calldataWord (⟨Abi.calldata 0xa9059cbb [dst, amount], 0, st⟩ : Call) 4 := by
+    apply BitVec.eq_of_toNat_eq
+    rw [wordNat]
+    have h := hfacts.args 0 (by simp) (by decide : (4 : Nat) < Generic.wordSize)
+    simpa [valuationValue, WExpr.eval, Generic.wordSize, Nat.mod_mod, List.getD] using h.symm
+  have ham : ⟦WExpr.arg 1⟧[valuationValue caller 0 [dst, amount] st] =
+      calldataWord (⟨Abi.calldata 0xa9059cbb [dst, amount], 0, st⟩ : Call) 36 := by
+    apply BitVec.eq_of_toNat_eq
+    rw [wordNat]
+    have h := hfacts.args 1 (by simp) (by decide : (36 : Nat) < Generic.wordSize)
+    simpa [valuationValue, WExpr.eval, Generic.wordSize, Nat.mod_mod, List.getD] using h.symm
+  unfold transferRule
+  have clean : argsClean [2^160 - 1, 2^256 - 1] [dst, amount] = true := by
+    simp only [argsClean, argOk_eq, Generic.wordSize]
+    have hdle : dst ≤ 2^160 - 1 := by omega
+    have hmle : amount ≤ 2^256 - 1 := by omega
+    norm_num at hdle hmle ⊢
+    omega
+  rw [paramGuards_eval _ _ hw, List.drop_zero]
+  simp only [valuationValue, List.length_cons, List.length_nil, List.drop_zero, clean, if_true]
+  exact evalTransfer _ _ _ hword hρ rfl .caller (.arg 0) (.arg 1) hsender hdst ham
 
 end Certified.WETHSymbolic.SourceProof

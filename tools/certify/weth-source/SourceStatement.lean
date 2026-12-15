@@ -30,7 +30,12 @@ def Receive : Prop :=
     gasBound ≤ gas →
     ∃ obs, runsReceive caller gas value st obs
 
+def Transfer : Prop :=
+  ∀ caller dst amount st gas, caller < 2^160 → caller ≠ selfAddress → dst < 2^160 →
+    amount < 2^256 → gasBound ≤ gas →
+    ∃ obs, runs caller gas 0xa9059cbb [dst, amount] 0 st obs
+
 def Statement : Prop :=
-  runtime.data.toList.map UInt8.toNat = runtimeBytes ∧ Deposit ∧ Receive
+  runtime.data.toList.map UInt8.toNat = runtimeBytes ∧ Deposit ∧ Receive ∧ Transfer
 
 end Certified.WETHSymbolic.SourceProof
