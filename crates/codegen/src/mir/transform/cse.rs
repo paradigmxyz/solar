@@ -27,8 +27,12 @@
 //! such as `calldatasize` and `caller` that are fixed for the call frame merge like any other
 //! expression; the backend rereads a cheap one at each use instead of copying a long-lived
 //! stack value. Slot hashes also write scratch memory; a repeated fixed-width hash can
-//! disappear only while its input and written ranges remain unchanged. Variable-width hashes can
-//! overwrite their source or the FMP itself, so they remain effectful until physical lowering.
+//! disappear only while its input and written ranges remain unchanged, because dropping it also
+//! drops its scratch write. The exception is the scratch write of another slot hash: a slot
+//! depends only on its operands, and every slot hash writes its own scratch words before it
+//! reads them, so `m[a][b]` keeps the outer `m[a]` across the inner hash. Only inline assembly
+//! could read the residue a dropped hash leaves. Variable-width hashes can overwrite their source
+//! or the FMP itself, so they remain effectful until physical lowering.
 //! Check availability before applying the retained instruction's clobbers so an identical write
 //! does not invalidate itself.
 //!
@@ -40,7 +44,8 @@
 //!
 //! Safety contract:
 //! - cache only pure expressions, classified reads, and idempotent slot hashes.
-//! - invalidate slot hashes when either their input or scratch memory may change.
+//! - invalidate slot hashes when scratch memory may change, except by the scratch write of another
+//!   slot hash.
 //! - invalidate memory reads by overlapping memory writes and unknown memory effects
 //! - invalidate storage reads by possibly-aliasing writes or calls that may re-enter and mutate the
 //!   current contract
@@ -410,6 +415,9 @@ type SideEffectClobbers = FxHashMap<InstId, (usize, Range<usize>)>;
 enum Clobber {
     /// A write to one location or to an entire address space.
     Write(Access),
+    /// The scratch write of a slot hash. It invalidates every state-dependent expression a
+    /// [`Self::Write`] would, except cached slot hashes, whose values ignore the scratch words.
+    SlotHashWrite(Access),
     /// An effect that may change account balances or deployed code.
     AccountEnvironment,
 }
@@ -1392,7 +1400,15 @@ impl CommonSubexprEliminator {
     ) {
         let effects =
             self.alias().instruction_mod_ref_with_replacements(func, inst_id, replacements);
-        clobbers.extend(effects.writes().iter().map(|&write| Clobber::Write(write)));
+        let is_slot_hash = matches!(
+            kind,
+            InstKind::MappingSlot(..)
+                | InstKind::StorageArrayDataSlot(..)
+                | InstKind::StorageArrayElementSlot { .. }
+        );
+        clobbers.extend(effects.writes().iter().map(|&write| {
+            if is_slot_hash { Clobber::SlotHashWrite(write) } else { Clobber::Write(write) }
+        }));
         if kind.may_change_account_state() {
             clobbers.push(Clobber::AccountEnvironment);
         }
@@ -1404,6 +1420,9 @@ impl CommonSubexprEliminator {
             Clobber::Write(write) => {
                 expr_cache.retain_stateful(|key, _| self.survives(func, key, write))
             }
+            Clobber::SlotHashWrite(write) => expr_cache.retain_stateful(|key, _| {
+                Self::is_slot_expr(key) || self.survives(func, key, write)
+            }),
             Clobber::AccountEnvironment => {
                 expr_cache.retain_stateful(|key, _| !Self::is_account_environment_expr(key));
             }
@@ -1452,16 +1471,18 @@ impl CommonSubexprEliminator {
         }
     }
 
-    fn is_memory_expr(key: &ExprKey) -> bool {
+    fn is_slot_expr(key: &ExprKey) -> bool {
         matches!(
             key,
-            ExprKey::MLoad(_)
-                | ExprKey::Keccak256(_)
-                | ExprKey::MappingSlot(..)
+            ExprKey::MappingSlot(..)
                 | ExprKey::StorageArrayDataSlot(..)
                 | ExprKey::StorageArrayElementSlot(..)
-                | ExprKey::RestoringCall(..)
         )
+    }
+
+    fn is_memory_expr(key: &ExprKey) -> bool {
+        Self::is_slot_expr(key)
+            || matches!(key, ExprKey::MLoad(_) | ExprKey::Keccak256(_) | ExprKey::RestoringCall(..))
     }
 
     fn is_pure_call(&self, kind: &InstKind) -> bool {
