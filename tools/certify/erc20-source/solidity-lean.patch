@@ -3321,7 +3321,7 @@ index 8a768d2..775fa5a 100644
        let go := Expr.rewriteLibraryInternalCallsFuel libraryName libraryFunctions env fuel
        Stmt.assemblyCreate2 (go t) (go v) (go c) (go s)
 diff --git a/SolidCore/Solidity/Interpreter.lean b/SolidCore/Solidity/Interpreter.lean
-index 089a1d9..ede7db2 100644
+index 089a1d9..bf51b2d 100644
 --- a/SolidCore/Solidity/Interpreter.lean
 +++ b/SolidCore/Solidity/Interpreter.lean
 @@ -1,3 +1,4 @@
@@ -3346,7 +3346,7 @@ index 089a1d9..ede7db2 100644
  
  def Stmt.normalizeStorageValueUsesList : List Stmt -> List Stmt
    | [] => []
-@@ -9897,6 +9901,211 @@ def internalCallFinish (fn : InternalFunction) (targets : List String)
+@@ -9897,6 +9901,207 @@ def internalCallFinish (fn : InternalFunction) (targets : List String)
    | Result.continued r =>
        pure (Result.reverted r RevertData.typeMismatch)
  
@@ -3454,17 +3454,13 @@ index 089a1d9..ede7db2 100644
 +      | "address", [] => some (yulNorm context.self)
 +      | "timestamp", [] => some (yulNorm context.blockEnv.timestamp)
 +      | "chainid", [] => some (yulNorm context.blockEnv.chainid)
-+      | "codesize", [] => some 0
-+      | "gas", [] => some 0
-+      | "returndatasize", [] => some 0
-+      | "staticcall", _ => some 0
-+      | "call", _ => some 0
 +      | _, _ => none
 +
 +mutual
 +
 +def YulStmt.run (context : Context) : YulStmt → YulState → YulRes
 +  | .block body, st => YulStmt.runList context body st
++  | .unsupported, st => .halt (.reverted st.runtime RevertData.typeMismatch)
 +  | .expr e, st =>
 +      match e with
 +      | .call name args =>
@@ -3558,7 +3554,7 @@ index 089a1d9..ede7db2 100644
  mutual
  
  def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
-@@ -11044,6 +11253,7 @@ def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
+@@ -11044,6 +11249,7 @@ def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
            Stmt.eval fuel table { context with checked := true } runtime body
        | Stmt.unchecked body =>
            Stmt.eval fuel table { context with checked := false } runtime body
@@ -3599,10 +3595,10 @@ index 18ee2d1..2d16c33 100644
    | _ + 1, _, assigned, Solidity.Stmt.modifierPlaceholder =>
 diff --git a/SolidCore/Solidity/Yul.lean b/SolidCore/Solidity/Yul.lean
 new file mode 100644
-index 0000000..8fb59db
+index 0000000..b012a1f
 --- /dev/null
 +++ b/SolidCore/Solidity/Yul.lean
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,28 @@
 +/-!
 +Inline-assembly (Yul) syntax of the source-checker fragment.
 +-/
@@ -3625,15 +3621,17 @@ index 0000000..8fb59db
 +  | assign (targets : List String) (value : YulExpr)
 +  | decl (names : List String) (value : Option YulExpr)
 +  | ifStmt (cond : YulExpr) (body : YulStmt)
++  /-- A block outside the modeled Yul fragment; evaluation fails closed. -/
++  | unsupported
 +  deriving Repr
 +
 +end Solidity
 +end SolidCore
 diff --git a/scripts/solc_ast_to_lean_source.py b/scripts/solc_ast_to_lean_source.py
-index 83c3215..b399e75 100755
+index 83c3215..2ba8bff 100755
 --- a/scripts/solc_ast_to_lean_source.py
 +++ b/scripts/solc_ast_to_lean_source.py
-@@ -1530,16 +1530,152 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] |
+@@ -1530,16 +1530,291 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] |
  
  
  def without_create2_assembly(value: Any) -> Any:
@@ -3774,6 +3772,143 @@ index 83c3215..b399e75 100755
 +    return ""
 +
 +
++YUL_EXPR_BUILTINS = frozenset({
++    "add", "sub", "mul", "lt", "gt", "eq", "iszero", "not", "and", "or", "xor",
++    "shl", "shr", "sload", "mload", "keccak256", "caller", "callvalue",
++    "address", "timestamp", "chainid",
++})
++YUL_STMT_BUILTINS = frozenset({"mstore", "sstore", "log3", "revert"})
++YUL_BUILTIN_ARITY = {
++    "add": 2, "sub": 2, "mul": 2, "lt": 2, "gt": 2, "eq": 2, "and": 2,
++    "or": 2, "xor": 2, "shl": 2, "shr": 2, "sload": 1, "mload": 1,
++    "keccak256": 2, "caller": 0, "callvalue": 0, "address": 0,
++    "timestamp": 0, "chainid": 0, "iszero": 1, "not": 1,
++    "mstore": 2, "sstore": 2, "log3": 5, "revert": 2,
++}
++
++
++def yul_supported_literal(node: dict[str, Any]) -> bool:
++    if node.get("kind") != "number":
++        return False
++    value = node.get("value")
++    if not isinstance(value, str):
++        return False
++    try:
++        number = int(value, 0)
++    except ValueError:
++        return False
++    return 0 <= number < 2 ** 256
++
++
++def yul_supported_identifier(node: dict[str, Any], references: dict[str, dict[str, Any]]) -> bool:
++    if not isinstance(node.get("name"), str):
++        return False
++    src = node.get("src")
++    reference = references.get(src) if isinstance(src, str) else None
++    if not isinstance(reference, dict):
++        return True
++    declaration = DECLARATION_BY_ID.get(reference.get("declaration"))
++    if isinstance(declaration, dict) and declaration.get("constant") and declaration.get("stateVariable"):
++        value = declaration.get("value")
++        return (
++            isinstance(value, dict)
++            and value.get("nodeType") == "Literal"
++            and value.get("kind") == "number"
++            and yul_supported_literal({"kind": "number", "value": value.get("value")})
++        )
++    return True
++
++
++def yul_supported_expr(node: Any, references: dict[str, dict[str, Any]]) -> bool:
++    if not isinstance(node, dict):
++        return False
++    node_type = node.get("nodeType")
++    if node_type == "YulLiteral":
++        return yul_supported_literal(node)
++    if node_type == "YulIdentifier":
++        return yul_supported_identifier(node, references)
++    if node_type == "YulFunctionCall":
++        function = node.get("functionName")
++        args = node.get("arguments")
++        if (
++            not isinstance(function, dict)
++            or function.get("nodeType") != "YulIdentifier"
++            or not isinstance(function.get("name"), str)
++            or not isinstance(args, list)
++        ):
++            return False
++        name = function["name"]
++        return (
++            name in YUL_EXPR_BUILTINS
++            and len(args) == YUL_BUILTIN_ARITY[name]
++            and all(yul_supported_expr(arg, references) for arg in args)
++        )
++    return False
++
++
++def yul_supported_stmt(node: Any, references: dict[str, dict[str, Any]]) -> bool:
++    if not isinstance(node, dict):
++        return False
++    node_type = node.get("nodeType")
++    if node_type == "YulBlock":
++        statements = node.get("statements", [])
++        return isinstance(statements, list) and all(
++            yul_supported_stmt(stmt, references) for stmt in statements
++        )
++    if node_type == "YulExpressionStatement":
++        expression = node.get("expression")
++        if not isinstance(expression, dict):
++            return False
++        if expression.get("nodeType") == "YulFunctionCall":
++            function = expression.get("functionName")
++            args = expression.get("arguments")
++            if (
++                not isinstance(function, dict)
++                or function.get("nodeType") != "YulIdentifier"
++                or not isinstance(function.get("name"), str)
++                or not isinstance(args, list)
++            ):
++                return False
++            name = function["name"]
++            return (
++                name in (YUL_EXPR_BUILTINS | YUL_STMT_BUILTINS)
++                and len(args) == YUL_BUILTIN_ARITY[name]
++                and all(yul_supported_expr(arg, references) for arg in args)
++            )
++        return yul_supported_expr(expression, references)
++    if node_type == "YulAssignment":
++        targets = node.get("variableNames")
++        value = node.get("value")
++        return (
++            isinstance(targets, list)
++            and all(
++                isinstance(target, dict)
++                and target.get("nodeType") == "YulIdentifier"
++                and isinstance(target.get("name"), str)
++                for target in targets
++            )
++            and yul_supported_expr(value, references)
++        )
++    if node_type == "YulVariableDeclaration":
++        variables = node.get("variables")
++        value = node.get("value")
++        return (
++            isinstance(variables, list)
++            and all(
++                isinstance(variable, dict)
++                and variable.get("nodeType") == "YulTypedName"
++                and isinstance(variable.get("name"), str)
++                for variable in variables
++            )
++            and (value is None or yul_supported_expr(value, references))
++        )
++    if node_type == "YulIf":
++        return yul_supported_expr(node.get("condition"), references) and yul_supported_stmt(
++            node.get("body"), references
++        )
++    return False
++
++
 +def yul_block_from_inline(node: dict[str, Any]) -> str:
 +    block = node.get("AST")
 +    references: dict[str, dict[str, Any]] = {}
@@ -3783,13 +3918,15 @@ index 83c3215..b399e75 100755
 +        references[reference["src"]] = reference
 +    if not isinstance(block, dict) or block.get("nodeType") != "YulBlock":
 +        fail("InlineAssembly.AST must be a YulBlock")
++    if not yul_supported_stmt(block, references):
++        return "YulStmt.unsupported"
 +    return yul_stmt_from_node(block, references)
 +
 +
  def stmt_from_node(node: dict[str, Any]) -> str:
      node_type = node.get("nodeType")
      if node_type == "Block":
-@@ -1685,9 +1821,9 @@ def stmt_from_node(node: dict[str, Any]) -> str:
+@@ -1685,9 +1960,9 @@ def stmt_from_node(node: dict[str, Any]) -> str:
          return "Stmt.modifierPlaceholder"
      if node_type == "InlineAssembly":
          create2 = yul_create2_assignment(node)
