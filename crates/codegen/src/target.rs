@@ -34,9 +34,6 @@ use solar_evmir::gas::since;
 use solar_sema::Gcx;
 use std::{cmp::Ordering, ops};
 
-mod stack;
-pub(crate) use stack::StackCosts;
-
 pub(crate) use solar_evmir::gas::{GasTier, Warmth};
 
 /// Encoded size of an opcode including its immediate bytes.
@@ -130,6 +127,39 @@ impl std::iter::Sum for Cost {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::ZERO, Self::plus)
     }
+}
+
+/// Static sequence estimates for stack scheduling and frame traffic.
+///
+/// These costs compose the opcode table's fork-independent prices. Frame loads
+/// use representative address widths because the final spill addresses and
+/// labels are not known while planning. They exclude memory expansion, which
+/// operand plans cannot change by allocating new spill slots. Actual immediate
+/// materialization and physical stack operations still use the selected target.
+/// Keep the estimates here so the scheduler owns layouts and actions, not prices.
+pub(crate) struct StackCosts;
+
+impl StackCosts {
+    /// Discard a resident word.
+    pub(crate) const POP: Cost = Cost::fixed_opcode(op::POP);
+    /// Estimate for a cheap, stable context read.
+    pub(crate) const NULLARY_READ: Cost = Cost::fixed_opcode(op::CALLDATASIZE);
+    /// Push a representative direct address, then load its word.
+    pub(crate) const DIRECT_LOAD: Cost =
+        Cost::fixed_opcode(op::PUSH2).plus(Cost::fixed_opcode(op::MLOAD));
+    /// Push a representative direct address, then store the top word there.
+    pub(crate) const DIRECT_STORE: Cost =
+        Cost::fixed_opcode(op::PUSH2).plus(Cost::fixed_opcode(op::MSTORE));
+    /// Push a conservative deferred target address and jump to it.
+    pub(crate) const CONTROL_FLOW_JUMP: Cost =
+        Cost::fixed_opcode(op::PUSH3).plus(Cost::fixed_opcode(op::JUMP));
+    /// Introduce a cleanup trampoline's destination.
+    pub(crate) const JUMPDEST: Cost = Cost::fixed_opcode(op::JUMPDEST);
+    /// Jump to a block placed elsewhere and land on its destination.
+    pub(crate) const EDGE_JUMP: Cost = Self::CONTROL_FLOW_JUMP.plus(Self::JUMPDEST);
+    /// Push the return address, jump to an internal callee's destination, and jump back.
+    pub(crate) const INTERNAL_CALL: Cost =
+        Self::CONTROL_FLOW_JUMP.plus(Self::CONTROL_FLOW_JUMP).plus(Self::JUMPDEST);
 }
 
 /// What a branch's test becomes when the branch turns around.
@@ -3068,5 +3098,32 @@ mod tests {
         let lookup = Cost::new(195, 146);
         assert!(!gas.switch_lookup_pays(&keys, &blocks, lookup, false));
         assert!(!size.switch_lookup_pays(&keys, &blocks, lookup, false));
+    }
+    #[test]
+    fn stack_estimates_match_opcode_schedule() {
+        for version in [
+            EvmVersion::Homestead,
+            EvmVersion::Istanbul,
+            EvmVersion::Berlin,
+            EvmVersion::Osaka,
+            EvmVersion::Amsterdam,
+        ] {
+            let target = Target::with(version, OptimizationMode::Gas, 200);
+            for (cost, sequence) in [
+                (StackCosts::POP, &[op::POP][..]),
+                (StackCosts::NULLARY_READ, &[op::CALLDATASIZE][..]),
+                (StackCosts::DIRECT_LOAD, &[op::PUSH2, op::MLOAD][..]),
+                (StackCosts::DIRECT_STORE, &[op::PUSH2, op::MSTORE][..]),
+                (StackCosts::CONTROL_FLOW_JUMP, &[op::PUSH3, op::JUMP][..]),
+                (StackCosts::JUMPDEST, &[op::JUMPDEST][..]),
+                (StackCosts::EDGE_JUMP, &[op::PUSH3, op::JUMP, op::JUMPDEST][..]),
+                (
+                    StackCosts::INTERNAL_CALL,
+                    &[op::PUSH3, op::PUSH3, op::JUMP, op::JUMPDEST, op::JUMP][..],
+                ),
+            ] {
+                assert_eq!(cost, target.opcodes(sequence));
+            }
+        }
     }
 }
