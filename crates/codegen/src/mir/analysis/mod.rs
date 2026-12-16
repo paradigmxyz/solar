@@ -20,7 +20,7 @@ pub(crate) use memory_summary::{LocalSummaryCache, MemoryCallSummaries, returnin
 mod memory_restoration;
 
 mod fresh_heap;
-pub(crate) use fresh_heap::FreshHeap;
+pub(crate) use fresh_heap::{FreshHeap, reads_msize};
 
 mod hotness;
 pub(crate) use hotness::{HotnessAnalysis, aborts};

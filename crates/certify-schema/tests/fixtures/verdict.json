@@ -1,0 +1,17 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "verdict",
+  "body": {
+    "blocked": [],
+    "contract": "Entry",
+    "exit": 0,
+    "line": "CERTIFIED: entry_f4f02513: the requested tier holds (record runs/spec-rec/record.json)",
+    "name": "entry_f4f02513",
+    "record": "runs/spec-rec/record.json",
+    "statement": "Certified.entry_f4f02513.Final.Statement",
+    "status": "CERTIFIED",
+    "theorem": "Certified.entry_f4f02513.Final.final",
+    "tier": "certified"
+  }
+}

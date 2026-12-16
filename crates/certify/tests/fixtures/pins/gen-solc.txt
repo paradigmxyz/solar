@@ -1,0 +1,3 @@
+# The pinned solc, as solidity-lean names it.
+solc_version=0.8.35
+solc_sha256=fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4

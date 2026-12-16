@@ -524,6 +524,15 @@ def function_body(value, definitions):
     return f"({number(value['id'])},⟨{params},{returns},{blocks},{buffer}⟩)"
 
 
+def reads_msize(model):
+    """Whether the exported module reads MSIZE anywhere, the flag the compiler lowers packed
+    encodings by: only then is the word after an unaligned unhashed encoding cleared."""
+    value = model["reads_msize"]
+    if type(value) is not bool:
+        raise Unsupported("invalid MIR MSIZE marker")
+    return value
+
+
 def translate(text, solar, version, fixture, timeout, function, replay=None):
     if fixture["gas_policy"] is not None:
         raise Unsupported("direct MIR state validation does not assign EVM gas costs")
@@ -573,6 +582,7 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         entry = model["entry"]
         if type(entry) is not bool:
             raise Unsupported("invalid MIR entry marker")
+        msize = reads_msize(model)
         if entry and any(a["transient"] for a in fixture["accounts"]):
             raise Unsupported(
                 "MIR transaction entries start with empty transient storage"
@@ -619,8 +629,11 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         f"⟨.{version},{env},{world.context_expression(fixture)},"
         f"[{','.join(available)}],{'true' if entry else 'false'},128,"
         f"{external_config},{fixture['creation_gas']},({layout} : MIR.State.Layout),"
-        f"{fixture['builtin_gas']},{str(fixture['debug_reverts']).lower()},{message_gas}⟩\n"
+        f"{fixture['builtin_gas']},{str(fixture['debug_reverts']).lower()},{message_gas},false⟩\n"
     )
+    # Whether the module reads MSIZE is a property of each side's program, not of the shared
+    # world configuration that both sides must agree on.
+    cfg = "{mirWorldConfig with readsMsize := true}" if msize else "mirWorldConfig"
     boundary_inputs = []
     for index, ty in enumerate(params):
         for path, leaf in leaf_paths(ty):
@@ -648,7 +661,7 @@ def translate(text, solar, version, fixture, timeout, function, replay=None):
         f"let accounts : List Execution.Account := {world.accounts_expression(fixture)}\n"
         f"let journal : Execution.Journal := ⟨accounts,accounts,[{','.join(world.warm_addresses(fixture, version))}],[{','.join(f'({a},{k.removeprefix("$")})' for a, k in fixture['warm_slots'])}],[],0⟩\n"
         f"let memory : List Execution.Byte := {fixture['memory']['data']} ++ List.replicate {fixture['memory']['size'] - len(fixture['memory']['data'])} 0\n"
-        f"{execute} {fixture['fuel']} mirWorldConfig {functions} {entry_id} ⟨journal,memory,{arguments},[],[],0,0,[]⟩{gas_samples}"
+        f"{execute} {fixture['fuel']} {cfg} {functions} {entry_id} ⟨journal,memory,{arguments},[],[],0,0,[]⟩{gas_samples}"
     )
     return Program(
         (

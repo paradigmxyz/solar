@@ -1,0 +1,123 @@
+# solar-certify-schema
+
+The versioned JSON interchange of solar's certification: everything solar's exporters hand to
+Lean, and everything the certification driver reads back, crosses as a document of this schema,
+never as text another program scrapes.
+
+- [`schema/solar-certify.schema.json`](schema/solar-certify.schema.json): the JSON Schema
+  (draft 2020-12) of the current version, generated from this crate's types. Regenerate it with
+  `CERTIFY_SCHEMA_BLESS=1 cargo nextest run -p solar-certify-schema`.
+- [`schema/history/`](schema/history): `<version>.schema.json`, a byte copy of the schema of every
+  released version.
+- [`schema/versions.json`](schema/versions.json): the SHA-256 of each history file.
+- [`tests/fixtures/`](tests/fixtures): one example document of every kind, around Entry's
+  certification; [`tests/it/examples.rs`](tests/it/examples.rs) marks which values are Entry's
+  and which are illustrative. Regenerate them with
+  `SNAPSHOTS=overwrite cargo nextest run -p solar-certify-schema`.
+
+## Documents
+
+Every file is an envelope:
+
+```json
+{ "schema": "solar-certify", "version": "2.1", "kind": "stage", "body": { ... } }
+```
+
+| kind | written by | read by | what it holds |
+|---|---|---|---|
+| `stage` | `solar -Zemit-lean-stages` | Lean | one backend stage: lowered MIR, scheduled EVM IR or EVM IR after a pass |
+| `stage_manifest` | `solar -Zemit-lean-stages` | driver, Lean | what binds the stages to the source, the compiler build, the options and the bytecode; each stage's digest, pass invocation and predecessor |
+| `schedule` | `solar -Zemit-lean-stages` | driver | where stack scheduling put each MIR block and value |
+| `interface` | `solar -Zemit-certify-facts` | driver, Lean | selectors, signatures, ABI words, events, constructor, immutables, storage layout, linearization, NatSpec |
+| `source_facts` | `solar -Zemit-certify-facts` | driver | loops (counters, bounds, trip counts), recursion, features outside the subset |
+| `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, and the constructor's spec |
+| `loop_heads` | `solar-verify --emit-loop-heads-doc` | driver | what each SSA term at every loop head denotes |
+| `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
+| `backend_output` | driver | Lean | the backend proof modules a run composes with its stages, with their digests and fork |
+| `spec_application` | driver | driver, reviewers | specifications applied to a pinned source tree: inputs and outputs with digests, every section's single match and the lines added |
+| `loop_leaves` | Lean | driver | a loop function's cut-point leaves, the input of the driver's invariant inference |
+| `loop_candidate` | driver | Lean | a loop function's invariant candidates (untrusted; the kernel re-checks them) |
+| `asm_cert`, `loop_fuel` | driver | Lean | untrusted certificates the kernel re-checks |
+| `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |
+| `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
+| `certify_request` | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names, the succeeds-if witness, each loop function's route, any-caller, constructor widths and the negative control it is |
+| `solc_ast` | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end |
+| `binding_inventory`, `binding_report` | the stage-pair binding's owner; driver | driver; reviewers | the exact jobs and stage pairs a binding run must check, and the fail-closed report of checking them |
+
+## The driver and Lean
+
+A run crosses from the driver to Lean and back through files only:
+
+1. The driver compiles the source, exports its documents and writes a `certify_request` that names
+   each of them with its SHA-256. Lean checks every digest before it reads a document.
+2. Lean's `#certify` reads the request, builds the statement and its proof as terms from those
+   documents, and writes a `lean_report` where the request says: each theorem with its status,
+   axioms and statement, and the probes it documents.
+3. The kernel replay of the published theorem's closure writes a `replay_receipt`.
+4. The driver checks the report and the receipt, runs the negative controls on edited documents,
+   and writes the `record`, the `verdict` and the `run_manifest`.
+
+Lean never reads what the driver prints, and the driver never reads what Lean prints: a value
+either side needs from the other is a field of a document.
+
+## Encoding
+
+- Types that mirror a Lean inductive or structure (`stage`'s programs, `spec_export`'s bundle,
+  `asm_cert`'s `cert`) use the JSON Lean's `deriving ToJson, FromJson` uses: a constructor
+  without fields is its name as a string; one with fields is `{"name": {"field": value, ...}}`
+  with the constructor's and fields' Lean names; a structure is an object of its fields; a pair is
+  a two-element array, and a product of three or more components is right-nested pairs, as Lean's
+  `α × β × γ` is `α × (β × γ)`: `[a, [b, c]]` (a ghost assignment is `[ghost, [keys, value]]`, a
+  function's ghost transition `[name, [selector, sets]]`, a frame's call
+  `[block, [kept, position]]`); `Option` is `null` or the value. Every field is always written,
+  defaults included. Fields marked "not part of the Lean term" (a MIR function's `name`, an EVM
+  IR block's `label`) are for people, and Lean ignores them.
+- A 256-bit word is a string, `0x` and lowercase hex without leading zeros (`"0x0"`). An integer
+  that can exceed 2^53 (spec literals, slots, gas bounds) is a decimal string. Digests are 64
+  lowercase hex digits; bytes are lowercase hex without `0x`.
+- Writers put the envelope's keys in the fixed order `schema`, `version`, `kind`, `body`, sort the
+  keys of every object inside `body` bytewise, indent with two spaces and end the file with a
+  newline, so a document's bytes, and its digest, depend on its content only.
+
+## Reading
+
+Readers are strict. A document is refused when an object has a key twice (in the envelope, a
+body, a map such as a record's statuses, or a free-form value such as solc's AST), when a struct
+or a constructor's fields are written as an array, when a constructor without fields is written
+as anything but its name, or one with fields as anything but an object whose only key is its
+name, and when a field is missing or unknown. The envelope's body is decoded straight from its
+text, never through an intermediate JSON value that would merge duplicate keys.
+
+## Versioning
+
+`VERSION` is `major.minor`. A document is decoded by the decoder the crate lists for its kind at
+exactly its version (`DECODERS`): a kind at a version without its own decoder is refused, never
+read as another version. A release that changes a kind's wire shape adds that kind's decoder at
+the new version and keeps the earlier ones, each reading its own version's shape. A change that
+only adds, a new document kind or a new field, raises the minor version; any other change (a
+removed or renamed field, a changed type or meaning) raises the major version.
+
+Versions before 2.0 were unreleased drafts on development branches and are not readable.
+
+### Version history
+
+- **2.0**: the first released version.
+- **2.1**: `spec_export` adds `ContractExport.ghost_sets`, each function's ghost transition
+  (`[name, [selector, sets]]`, the Lean module's `C_ghostSets`), and `FnFacts.unclassified`, the
+  mapping reads whose base is neither a literal slot nor a mapping of one, in words. The bundle is
+  the Lean module's `def C : Bundle` exactly: solar-verify leaves `FnSpec.ghostSets` empty and
+  `ContractSpec.ctor` null, and states them in `ghost_sets` and `ctor_export`. A 2.0
+  `spec_export` reads as 2.1 states it (`spec::v2_0`): each function's ghost assignments move to
+  `ghost_sets`, a constructor spec `ctor_export` holds leaves the bundle, and `unclassified` is
+  empty; one that 2.1 cannot state faithfully is refused with why (ghost assignments the Lean
+  module does not state, a bundle constructor spec that differs from `ctor_export`, or a mapping
+  read 2.0's facts do not report). Every other kind's 2.0 shape is its 2.1 shape, and reads with
+  the same types.
+
+The crate's tests fail when the generated schema differs from the committed
+`schema/solar-certify.schema.json` by a byte, when that file differs from
+`schema/history/<VERSION>.schema.json`, when an entry of `versions.json` is not its history file's
+SHA-256, when a released version's entry differs from the baseline the tests are compiled with, and
+when `versions.json` records a version above `VERSION`. A schema change therefore needs a new
+`VERSION`, a new history file and its entry; released history files and entries are never
+edited.

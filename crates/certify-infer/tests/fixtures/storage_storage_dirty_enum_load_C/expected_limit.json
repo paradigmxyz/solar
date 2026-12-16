@@ -1,0 +1,86 @@
+[
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 0,
+    "sel": "0x74a943b"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 1,
+    "sel": "0x74a943b"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 2,
+    "sel": "0x74a943b"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6bc1f789 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x6bc1f789"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6bc1f789 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x6bc1f789"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6bc1f789 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x6bc1f789"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 0,
+    "sel": "0xbdb8497d"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 1,
+    "sel": "0xbdb8497d"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('effect', 'keccak256', 2)"
+    },
+    "nargs": 2,
+    "sel": "0xbdb8497d"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xef003ea3 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xef003ea3"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xef003ea3 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0xef003ea3"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xef003ea3 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0xef003ea3"
+  }
+]

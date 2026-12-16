@@ -1,0 +1,65 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x2ddbd13a reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x2ddbd13a"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x2ddbd13a reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x2ddbd13a"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x2ddbd13a reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x2ddbd13a"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0x6d4ce63c reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0x6d4ce63c"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xa4d66daf reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xa4d66daf"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xa4d66daf reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0xa4d66daf"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xa4d66daf reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0xa4d66daf"
+  }
+]

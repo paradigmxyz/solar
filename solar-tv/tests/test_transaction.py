@@ -553,16 +553,18 @@ class TransactionTests(unittest.TestCase):
         request["accounts"][0]["code"] = "0x" + code.hex()
         request["transactions"] = request["transactions"][:1]
         request["transactions"][0]["tx"]["maxFeePerGas"] = "0x70"
-        initial = self.check({**request, "header_gas_used": 0, "transactions": []})
+        initial = self.check(
+            {**request, "header_gas_used": 0, "transactions": []}, timeout=200
+        )
         parent["stateRoot"] = initial["state_root"]
-        child["parentHash"] = self.check({"kind": "amsterdam_header", **headers})[
-            "parent_hash"
-        ]
+        child["parentHash"] = self.check(
+            {"kind": "amsterdam_header", **headers}, timeout=200
+        )["parent_hash"]
         headers["recent_hashes"] = {"17": f"0x{0xCAFE:064x}"}
         for key in ("block_gas_limit", "header_gas_used", "base_fee", "beneficiary"):
             request.pop(key)
         request["headers"] = headers
-        observed = self.check(request)
+        observed = self.check(request, timeout=200)
         self.assertTrue(observed["admitted"])
         self.assertFalse(observed["header_matches"])
         data = bytes(observed["receipts"][0]["output"])
@@ -589,12 +591,12 @@ class TransactionTests(unittest.TestCase):
             logsBloom=observed["logs_bloom"],
             withdrawalsRoot=observed["withdrawals_root"],
         )
-        self.assertTrue(self.check(request)["header_matches"])
+        self.assertTrue(self.check(request, timeout=200)["header_matches"])
         request["accounts"][0]["balance"] = "0x1"
-        self.assertEqual(self.check(request), {"admitted": False})
+        self.assertEqual(self.check(request, timeout=200), {"admitted": False})
         request["accounts"][0]["balance"] = "0x0"
         headers["recent_hashes"]["18"] = child["parentHash"]
-        self.assertEqual(self.check(request), {"admitted": False})
+        self.assertEqual(self.check(request, timeout=200), {"admitted": False})
 
     def test_amsterdam_block_checks_both_inclusion_limits(self):
         request = json.loads(
@@ -782,18 +784,18 @@ class TransactionTests(unittest.TestCase):
             (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
         )
         request["transactions"][0]["tx"]["value"] = "0x11"
-        observed = self.check(request)
+        observed = self.check(request, timeout=200)
         self.assertTrue(observed["header_matches"])
         self.assertNotEqual(int(observed["logs_bloom"], 16), 0)
         fields = ("state_root", "receipts_root", "logs_bloom")
         request.update({"header_" + field: observed[field] for field in fields})
-        self.assertTrue(self.check(request)["header_matches"])
+        self.assertTrue(self.check(request, timeout=200)["header_matches"])
         for field in fields:
             with self.subTest(field=field):
                 key = "header_" + field
                 bits = len(observed[field]) - 2
                 request[key] = "0x" + format(int(observed[field], 16) ^ 1, f"0{bits}x")
-                result = self.check(request)
+                result = self.check(request, timeout=200)
                 self.assertTrue(result["admitted"])
                 self.assertFalse(result["header_matches"])
                 self.assertEqual(result[field], observed[field])

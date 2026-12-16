@@ -1,0 +1,39 @@
+[package]
+name = "solar-certify-schema"
+description = "The versioned JSON interchange between solar's exporters, its certification driver and Lean"
+homepage = "https://github.com/paradigmxyz/solar/tree/main/crates/certify-schema"
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["-Zunstable-options", "--generate-link-to-definition", "--show-type-layout"]
+
+[lints]
+workspace = true
+
+[dependencies]
+alloy-primitives.workspace = true
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+
+[dev-dependencies]
+solar-certify-schema = { path = ".", features = ["schema"] }
+snapbox = { workspace = true, features = ["json"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[features]
+# Derives `schemars::JsonSchema` for every type, for the committed JSON Schema.
+schema = ["dep:schemars"]

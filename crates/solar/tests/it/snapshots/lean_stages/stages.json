@@ -1,0 +1,100 @@
+{
+  "body": {
+    "arguments": [
+      "Adder.sol",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=out"
+    ],
+    "bytecode": {
+      "code_end": 70,
+      "hex": "346030575f3560e01c80631003e2d203603057602436106030575f546004358101908110603457805f555f5260205ff35b5f5ffd5b6011602052634e487b715f526024601cfd",
+      "sha256": "7c50707a7a7ef8e085428651d2bf116e94ed1efd56e1ec63e4a9e681e3b9e074"
+    },
+    "compiler": {
+      "binary_sha256": "BINARY_SHA256",
+      "commit": "COMMIT",
+      "profile": "PROFILE",
+      "tree_clean": "TREE_CLEAN",
+      "version": "0.8.39+commit.00000000.solar.0.0.0"
+    },
+    "contract": "Adder",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.Adder",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "19c7ee70d437e494ea6802c0d0807de265391f4e03f7ad067f6b174a009774d4",
+    "sources": [
+      {
+        "path": "Adder.sol",
+        "sha256": "48725c8a85b4a98195bdd33b043f7939d4f9e7345720622e7f2b10b6a705b817"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "9135de108ded8cfcec8571b0a043fcb01bfcc5f870612838fa7baf0f8987ceeb"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "fab49ebc583d59a6963efcfcffd2b4dde200070eb05e1cd562f80a05654a978a"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "46abe8f70116372cd96372723fa0e04415d8019625471c6ae0395e0d07b19323"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "c4ac618a3635310f3258616539564a03f350008be3dab942f2d34b9947238d14"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "853a4f67d20703f3fce4dab188c251713a4b53aa0ecced5dea39594ccbbf2ea6"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "ee12a9a30dcd9d7d2445de81df477660512f482f2b4ad7612aabb34dd097079a"
+      }
+    ]
+  },
+  "kind": "stage_manifest",
+  "schema": "solar-certify",
+  "version": "2.1"
+}

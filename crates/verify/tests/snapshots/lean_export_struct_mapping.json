@@ -1,0 +1,434 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "spec_export",
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Ledger",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "offset": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "2"
+                                    }
+                                  },
+                                  "k": {
+                                    "lit": {
+                                      "v": "1"
+                                    }
+                                  }
+                                }
+                              },
+                              "key": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "entry": {
+                                      "base": {
+                                        "offset": {
+                                          "base": {
+                                            "slot": {
+                                              "n": "2"
+                                            }
+                                          },
+                                          "k": {
+                                            "lit": {
+                                              "v": "1"
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "key": {
+                                        "arg": {
+                                          "i": 0
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 1
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "key": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "key": {
+                                    "arg": {
+                                      "i": 0
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "1"
+                                    }
+                                  },
+                                  "key": {
+                                    "arg": {
+                                      "i": 0
+                                    }
+                                  }
+                                }
+                              },
+                              "key": {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "entry": {
+                                  "base": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "1"
+                                        }
+                                      },
+                                      "key": {
+                                        "arg": {
+                                          "i": 0
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "key": {
+                                    "env": {
+                                      "v": "sender"
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Ledger.owe",
+                "params": [
+                  "address",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 751102174,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "key": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "0"
+                                        }
+                                      },
+                                      "key": {
+                                        "arg": {
+                                          "i": 0
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 1
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Ledger.pay",
+                "params": [
+                  "address",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3288819830,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_export": null,
+        "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "sender"
+            ],
+            "name": "Ledger.owe",
+            "selector": 751102174,
+            "slots": {
+              "flat": [
+                "0"
+              ],
+              "nested": [
+                "1"
+              ]
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": [
+              "mapping read through `.offset (.slot 2) (.lit 1)`, whose base is neither a literal slot nor a mapping of one"
+            ]
+          },
+          {
+            "env": [],
+            "name": "Ledger.pay",
+            "selector": 3288819830,
+            "slots": {
+              "flat": [
+                "0"
+              ],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
+          }
+        ],
+        "ghost_refused": [],
+        "ghost_sets": [],
+        "name": "Ledger"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_export_struct_mapping.sol",
+      "sourceSha256": "496f6f04134ff6eee6f6b7278bd5a90ca7c992a40247aa26e7caa9e9ac0d886c"
+    },
+    "trusted": []
+  }
+}

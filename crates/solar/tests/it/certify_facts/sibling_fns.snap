@@ -1,0 +1,212 @@
+== SiblingFnsR2/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "SiblingFnsR2",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "SiblingFnsR2",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "lo",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 594,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 17,
+              "start": 550
+            },
+            "tag": "custom:succeeds-if",
+            "text": "msg.value == 0 && x <= 5"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 626,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 18,
+              "start": 603
+            },
+            "tag": "custom:requires",
+            "text": "x <= 5"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 657,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 19,
+              "start": 635
+            },
+            "tag": "custom:ensures",
+            "text": "y == 1"
+          }
+        ],
+        "outputs": [],
+        "selector": 763548953,
+        "signature": "lo(uint256)",
+        "span": {
+          "column": 5,
+          "end": 747,
+          "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+          "line": 20,
+          "start": 662
+        }
+      },
+      {
+        "declared_in": "SiblingFnsR2",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "x",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "hi",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 389,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 9,
+              "start": 346
+            },
+            "tag": "custom:succeeds-if",
+            "text": "msg.value == 0 && x > 5"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 420,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 10,
+              "start": 398
+            },
+            "tag": "custom:requires",
+            "text": "x > 5"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 451,
+              "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+              "line": 11,
+              "start": 429
+            },
+            "tag": "custom:ensures",
+            "text": "y == 1"
+          }
+        ],
+        "outputs": [],
+        "selector": 1290908701,
+        "signature": "hi(uint256)",
+        "span": {
+          "column": 5,
+          "end": 540,
+          "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+          "line": 12,
+          "start": 456
+        }
+      },
+      {
+        "declared_in": "SiblingFnsR2",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "y",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2775449162,
+        "signature": "y()",
+        "span": {
+          "column": 5,
+          "end": 335,
+          "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+          "line": 7,
+          "start": 319
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "SiblingFnsR2"
+    ],
+    "natspec": [
+      {
+        "span": {
+          "column": 47,
+          "end": 290,
+          "file": "tools/certify/testdata/fixplan/SiblingFnsR2.sol",
+          "line": 4,
+          "start": 58
+        },
+        "tag": "notice",
+        "text": "r2 of SiblingFns.sol: same code and spec; @custom:succeeds-if added (annotations only) so the run reaches its targeted stage instead of the driver's witness check. Target: spec of lo() (y == 1 is false); isolation from hi()."
+      }
+    ],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "SiblingFnsR2",
+        "name": "y",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== SiblingFnsR2/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "SiblingFnsR2",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}

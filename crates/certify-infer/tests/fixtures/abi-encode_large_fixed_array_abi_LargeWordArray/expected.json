@@ -1,0 +1,122 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "24",
+          "16",
+          "8",
+          "3",
+          "15"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "3",
+          "3",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "3",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "42",
+          "61",
+          "76",
+          "80"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "bb4: an instruction the stage does not follow: .effect (.call .staticcall) 6"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "24",
+          "8",
+          "8",
+          "3",
+          "14"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "3",
+          "3",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "3",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "42",
+          "61",
+          "76",
+          "80"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "31776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm11.json"
+}
