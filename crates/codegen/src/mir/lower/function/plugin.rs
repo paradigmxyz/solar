@@ -14,7 +14,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         expr: &hir::Expr<'_>,
         namespace: Ident,
         name: Ident,
-        args: &[hir::Expr<'_>],
+        args: &'gcx [hir::Expr<'gcx>],
     ) -> Option<Word> {
         let result = (|| -> Result<_, String> {
             let plugins = self.cx.gcx.plugins().map_err(|_| "failed to load plugins")?;

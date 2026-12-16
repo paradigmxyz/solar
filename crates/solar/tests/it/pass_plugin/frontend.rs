@@ -417,3 +417,39 @@ fn malformed_nested_invocations_keep_parser_diagnostics() {
 "#]],
     );
 }
+
+#[test]
+fn builtin_ast_output_keeps_its_arguments() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ast.sol");
+    fs::write(
+        &path,
+        "contract C { function f(uint x) external pure returns (uint) { return @example.rotl(x, 3); } }",
+    )
+    .unwrap();
+    let output = run(&path, &sample(), &["--emit=ast"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let ast: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let source = ast["sourceList"][0].as_str().unwrap();
+    let expression = &ast["sources"][source]["AST"]["nodes"][0]["nodes"][0]["body"]["statements"]
+        [0]["expression"];
+    assert_data_eq!(
+        json!({
+            "nodeType": expression["nodeType"],
+            "namespace": expression["namespace"],
+            "name": expression["name"],
+            "arguments": [
+                [&expression["arguments"][0]["nodeType"], &expression["arguments"][0]["name"]],
+                [&expression["arguments"][1]["nodeType"], &expression["arguments"][1]["value"]],
+            ],
+        })
+        .to_string(),
+        json!({
+            "nodeType": "PluginBuiltin",
+            "namespace": "example",
+            "name": "rotl",
+            "arguments": [["Identifier", "x"], ["Literal", "3"]],
+        })
+        .to_string()
+    );
+}
