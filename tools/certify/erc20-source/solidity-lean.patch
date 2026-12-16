@@ -3385,7 +3385,7 @@ diff --git a/SolidCore/Refinement/Generic/Value.lean b/SolidCore/Refinement/Gene
 index 0ecf471..e8dae33 100644
 --- a/SolidCore/Refinement/Generic/Value.lean
 +++ b/SolidCore/Refinement/Generic/Value.lean
-@@ -129,7 +129,7 @@ theorem source_run_value {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Sourc
+@@ -129,7 +129,7 @@
  theorem callFactsFromValue (sel : Nat) (hsel : sel < 2 ^ 32) (args : List Nat)
      (hargs : ∀ a ∈ args, a < 2 ^ 256) (σ : List (Nat × Nat)) (a : Nat) {v : Nat} (hv0 : v ≠ 0)
      (hv : v < 2 ^ 256) :
