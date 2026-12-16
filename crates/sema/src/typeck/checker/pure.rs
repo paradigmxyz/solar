@@ -59,7 +59,8 @@ impl<'gcx> TypeckResults<'gcx> {
                 exprs.iter().all(|expr| self.is_pure_in(gcx, memo, expr))
             }
             hir::ExprKind::Tuple(exprs) => self.is_tuple_pure(gcx, memo, exprs),
-            hir::ExprKind::Assign(..)
+            hir::ExprKind::PluginBuiltin(..)
+            | hir::ExprKind::Assign(..)
             | hir::ExprKind::CallOptions(..)
             | hir::ExprKind::Delete(_)
             | hir::ExprKind::YulMember(..) => false,

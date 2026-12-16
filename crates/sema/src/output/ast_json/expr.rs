@@ -789,6 +789,16 @@ impl<'gcx> Serialize for W<'_, 'gcx, (&ast::Expr<'_>, Option<&hir::Expr<'gcx>>)>
                     cx.call_attrs(m, named_args(args), &arguments, kind, parent.try_call);
                 })
             }
+            ast::ExprKind::PluginBuiltin(namespace, name, args) => {
+                let hargs = paired!(kind, hir::ExprKind::PluginBuiltin(call) => call.args);
+                e.write(s, "PluginBuiltin", false, |m| {
+                    m.entry("namespace", namespace.as_str());
+                    m.entry("name", name.as_str());
+                    let arguments =
+                        Seq(|| zip_opt(args, hargs).map(|(ast, hir)| cx.expr(ast, hir)));
+                    m.entry("arguments", &arguments);
+                })
+            }
             ast::ExprKind::New(ty) => {
                 let hir_ty = paired!(kind, hir::ExprKind::New(ty) => ty);
                 e.write(s, "NewExpression", false, |m| {
