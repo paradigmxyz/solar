@@ -15,6 +15,7 @@ use std::{
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
 mod prepared;
+#[cfg(target_os = "linux")]
 mod step;
 
 fn solar() -> Option<PathBuf> {
@@ -104,6 +105,15 @@ impl Scratch {
         let path = self.tmp.path().join("foreign-solar");
         std::fs::copy(&self.solar, &path).unwrap();
         std::fs::write(&path, bytes).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         path.display().to_string()
     }
 
@@ -129,7 +139,10 @@ impl Scratch {
         assert!(!stdout.lines().any(|l| l.starts_with("CERTIFIED")), "{case}: {stdout}");
         let last = stderr.lines().rfind(|l| l.starts_with("certify: error: ")).unwrap_or("");
         let tmp = self.tmp.path().canonicalize().unwrap().display().to_string();
-        let mut line = last.replace(&tmp, "[TMP]").replace(&self.pin, "[PIN]");
+        let mut line = last
+            .replace(&tmp, "[TMP]")
+            .replace(self.tmp.path().to_str().unwrap(), "[TMP]")
+            .replace(&self.pin, "[PIN]");
         line = line.replace(&self.solar.canonicalize().unwrap().display().to_string(), "[SOLAR]");
         line = redact_commits(&line);
         // NOTE: snapbox's filters turn a backslash into a slash, which would hide the quoting of a

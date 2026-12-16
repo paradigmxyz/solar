@@ -12,8 +12,8 @@ scripts/certify tools/certify/examples/counter.sol
 
 All Lean lives in [paradigmxyz/solidity-lean](https://github.com/paradigmxyz/solidity-lean)
 (EvmYul, SolidCore, SolarTV, Loom, Verify, Certify and the generated per-contract `Certified/`).
-This repository holds no `.lean` files of its own for certification: [solidity-lean.rev](solidity-lean.rev)
-pins the solidity-lean commit the generated proofs are checked against, and the driver checks it
+The certification semantics and proofs live there. [solidity-lean.rev](solidity-lean.rev)
+pins the commit the generated proofs are checked against, and the driver checks it
 out in `target/certify/solidity-lean` (or uses `SOLIDITY_LEAN_DIR`, which must be at that
 commit). The audits of a run (the checker of the published statement, the kernel replay of its
 closure and the module-wide axiom guard) are that checkout's `lake exe certify` (its
@@ -130,6 +130,15 @@ an external call. The contract and the code it inlines have none of:
 
 A natspec spec may in addition read only `msg.value` from the environment. Nothing in the subset
 is selected by contract name or hash.
+
+The native certificates for ERC20Mock and Solady WETH run their own Lean source
+checkers outside this generic subset: the ERC20Mock checker adds static custom
+errors and unchecked storage updates, and the Solady WETH checker also covers
+the Yul subset of the inline-assembly `_mint` and `transfer` blocks (memory
+stores and loads, hashing, storage reads and writes, `log3`, and raw
+`revert`), with the Yul syntax in `SolidCore/Solidity/Yul.lean`. They are described under Native
+ERC20Mock and Native Solady WETH in
+[crates/certify/README.md](../../crates/certify/README.md).
 
 ### Constructor parameters
 
