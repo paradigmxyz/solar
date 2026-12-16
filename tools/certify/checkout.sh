@@ -40,7 +40,7 @@ check_inputs() {
         die "the inputs commit $3 touches paths outside $4/: $(head -5 <<<"$outside" | tr '\n' ' ')"
     entries="$(git -C "$1" ls-tree -r --full-tree "$3" -- "$4/")" ||
         die "cannot list the tree of $4/ at $3"
-    nonregular="$(awk -F'\t' '{ split($1, m, " "); if (m[1] != "100644" && m[1] != "100755") print $2 " (" m[1] ")" }' <<<"$entries" | head -5 | tr '\n' ' ')"
+    nonregular="$(awk -F'\t' 'NF { split($1, m, " "); if (m[1] != "100644" && m[1] != "100755") print $2 " (" m[1] ")" }' <<<"$entries" | head -5 | tr '\n' ' ')"
     [[ -z "$nonregular" ]] ||
         die "the inputs commit $3 has a non-regular file under $4/: $nonregular"
     ignored="$(git -C "$1" ls-files --full-name --others --ignored --exclude-standard -- "$4/")" ||

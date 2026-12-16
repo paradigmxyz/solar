@@ -97,6 +97,12 @@ lake_case() { # LABEL INPUTS_NAME PATTERN|accept, with the lakefile already writ
 base_lf() { g reset -q --hard "$pin"; cat "$repo/lakefile.lean"; }
 { base_lf; stanza $n Flag; } > "$tmp/lf"; cp "$tmp/lf" "$repo/lakefile.lean"
 lake_case "lakefile_exact_append" $n accept
+# A stanza-only inputs commit, with no files under Certified/NAME, is accepted.
+g reset -q --hard "$pin"; { base_lf; stanza $n Flag; } > "$tmp/lf"; cp "$tmp/lf" "$repo/lakefile.lean"
+g add -A; g commit -q -m lakefile_only
+if co CERTIFY_PIN_BASE="$pin" bash "$tmp/root/tools/certify/checkout.sh" "Certified/$n"; then
+    ok "a stanza-only inputs commit is accepted"
+else cat "$tmp/out" >&2; bad "a stanza-only inputs commit is refused"; fi
 { base_lf; stanza $n Flag | sed 's/roots := #\[/roots := #[Extra, /'; } > "$tmp/lf"; cp "$tmp/lf" "$repo/lakefile.lean"
 lake_case "lakefile_changed_stanza" $n "lakefile.lean (what it appends is not the library stanza"
 { base_lf | sed 's/^base$/base edited/'; stanza $n Flag; } > "$tmp/lf"; cp "$tmp/lf" "$repo/lakefile.lean"

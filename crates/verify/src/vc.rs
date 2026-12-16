@@ -183,6 +183,19 @@ enum RdSpec {
 /// Storage pointers' targets, captured index values and names (see `Vc::ptr_state`).
 type PtrState<'a> = (FxHashMap<String, &'a Expr<'a>>, FxHashMap<String, Env>, FxHashSet<String>);
 
+/// The caller's state just before a `try` call's external frame runs: the receiver, options and
+/// arguments have run, so their writes remain on the catch paths, while the callee's effects do
+/// not.
+struct TryCheckpoint<'a> {
+    guard: String,
+    env: Env,
+    ptrs: PtrState<'a>,
+}
+
+fn clone_ptr_state<'a>(p: &PtrState<'a>) -> PtrState<'a> {
+    (p.0.clone(), p.1.clone(), p.2.clone())
+}
+
 pub(crate) struct Opts {
     pub strict: bool,
     /// Infer loop invariants and termination measures (see `infer`).
@@ -246,6 +259,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// The span of the call a try statement makes: a revert there runs a catch clause instead of
     /// reverting us.
     try_call: Option<Span>,
+    /// The caller state after a `try` call's receiver, options and arguments ran (see
+    /// `TryCheckpoint`).
+    try_checkpoint: Option<TryCheckpoint<'a>>,
     /// Whether this VC runs a constructor: this contract's address holds no code until it
     /// returns, so outside code it calls cannot call back in (see `external_call`).
     in_ctor: bool,
@@ -512,6 +528,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             inv_entry: FxHashSet::default(),
             revert_sites: vec![],
             try_call: None,
+            try_checkpoint: None,
             in_ctor: false,
             halt_ok: false,
             delegate: false,
@@ -2051,6 +2068,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         for a in args.exprs() {
             vals.push(self.eval_spec(a)?);
         }
+        let vals =
+            order_named_call_args(&lf.item.header.parameters, args, 0, vals, &lf.name, sp.span)?;
         let saved = self.env.clone();
         let saved_old = self.old.take();
         let saved_c = std::mem::replace(&mut self.c, lc);
@@ -3223,7 +3242,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             // Solidity order: every base constructor's arguments are evaluated first, from the
             // most derived constructor down (a base constructor's modifier list can pass arguments
             // to its own bases, evaluated with its parameters bound), then bodies run base-first.
-            let mut argvals: FxHashMap<String, Vec<Val>> = FxHashMap::default();
+            let mut argvals: FxHashMap<String, (Vec<Val>, Option<&'a ast::CallArgs<'a>>)> =
+                FxHashMap::default();
             {
                 let mut sources: ModifierSources<'a> = vec![(&f.item.header.modifiers[..], vec![])];
                 // Arguments in the inheritance list are evaluated in the contract's scope, where no
@@ -3232,7 +3252,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 for (bn, a) in &c.base_args {
                     if !argvals.contains_key(bn) {
                         let vals = a.exprs().map(|x| self.eval(x)).collect::<R<Vec<_>>>()?;
-                        argvals.insert(bn.clone(), vals);
+                        argvals.insert(bn.clone(), (vals, Some(*a)));
                     }
                 }
                 self.restore_locals(outer);
@@ -3257,16 +3277,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     self.split_locals();
                                     self.restore_locals(outer);
                                 }
-                                argvals.insert(bn.clone(), vals?);
+                                argvals.insert(bn.clone(), (vals?, Some(&m.arguments)));
                                 found = true;
                                 break;
                             }
                         }
                     }
                     if !found && bf.header.parameters.is_empty() {
-                        argvals.insert(bn.clone(), vec![]);
+                        argvals.insert(bn.clone(), (vec![], None));
                     }
-                    if let Some(vals) = argvals.get(bn) {
+                    if let Some((vals, args)) = argvals.get(bn) {
+                        let vals = match args {
+                            Some(args) => order_named_call_args(
+                                &bf.header.parameters,
+                                args,
+                                0,
+                                vals.clone(),
+                                bn,
+                                bf.header.span,
+                            )?,
+                            None => vals.clone(),
+                        };
                         let scope = bf
                             .header
                             .parameters
@@ -3293,7 +3324,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return Err((bf.header.span, why.clone()));
                 }
                 let vals = match argvals.get(bn) {
-                    Some(v) if v.len() == bf.header.parameters.len() => v.clone(),
+                    Some((v, args)) if v.len() == bf.header.parameters.len() => match args {
+                        Some(args) => order_named_call_args(
+                            &bf.header.parameters,
+                            args,
+                            0,
+                            v.clone(),
+                            bn,
+                            bf.header.span,
+                        )?,
+                        None => v.clone(),
+                    },
                     // an abstract contract may leave base arguments to its subclasses: any value
                     None if c.kind == ast::ContractKind::AbstractContract => {
                         let ps: Vec<(String, Ty)> = bf
@@ -3696,6 +3737,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             for a in args {
                 vals.push(self.eval(a)?);
             }
+            let vals = order_named_call_args(
+                &mdef.header.parameters,
+                &m.arguments,
+                0,
+                vals,
+                m.name.last().as_str(),
+                m.arguments.span,
+            )?;
             let fn_locals = self.split_locals();
             for (n, v) in self.hdr_keys(&mdef.header.parameters).into_iter().zip(vals) {
                 self.shadow(&n);
@@ -4799,15 +4848,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // The callee either returns (the first clause runs with its results) or reverts,
                 // undoing everything it did, and one of the catch clauses runs. Which one is
                 // chosen nondeterministically; a failure no clause catches reverts us too.
+                // Evaluating the call's receiver, options and arguments is the caller's work: its
+                // writes and assumptions stay on both the success and the catch paths.
                 let sel = self.decl("try_path", &Ty::Uint(8));
-                let (g0, env0) = (self.guard.clone(), self.env.clone());
-                let p0 = self.ptr_state();
                 let mut states = vec![];
-                self.assume(&format!("(= {sel} 0)"));
+                self.try_checkpoint = None;
                 let saved_try = self.try_call.replace(t.expr.span);
                 let vals = self.eval_multi(t.expr);
                 self.try_call = saved_try;
                 let vals = vals?;
+                let cp = self.try_checkpoint.take().ok_or((
+                    s.span,
+                    "try on a call that is not modelled as an external call".to_string(),
+                ))?;
+                self.assume(&format!("(= {sel} 0)"));
                 if let Some(c) = t.clauses.first() {
                     // A clause's parameters are in scope in its block only.
                     self.decl_scopes.push(vec![]);
@@ -4826,9 +4880,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     r?;
                 }
                 states.push((
-                    std::mem::replace(&mut self.guard, g0.clone()),
-                    std::mem::replace(&mut self.env, env0.clone()),
+                    std::mem::replace(&mut self.guard, cp.guard.clone()),
+                    std::mem::replace(&mut self.env, cp.env.clone()),
                 ));
+                self.set_ptr_state(clone_ptr_state(&cp.ptrs));
                 for (i, c) in t.clauses.iter().enumerate().skip(1) {
                     self.assume(&format!("(= {sel} {i})"));
                     self.decl_scopes.push(vec![]);
@@ -4847,11 +4902,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.end_scope();
                     r?;
                     states.push((
-                        std::mem::replace(&mut self.guard, g0.clone()),
-                        std::mem::replace(&mut self.env, env0.clone()),
+                        std::mem::replace(&mut self.guard, cp.guard.clone()),
+                        std::mem::replace(&mut self.env, cp.env.clone()),
                     ));
+                    self.set_ptr_state(clone_ptr_state(&cp.ptrs));
                 }
-                if !Self::same_ptrs(&p0, &self.ptr_state()) {
+                if !Self::same_ptrs(&cp.ptrs, &self.ptr_state()) {
                     return Err((
                         s.span,
                         "storage pointer pointed elsewhere in a `try` clause is not supported"
@@ -5032,10 +5088,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                         // a function pointer, or a variable of the body this call is in that
                         // shadows the functions of that name: any function it may hold
                         if (named.is_empty() && !self.names_no_pointer(n)) || self.var_named(n) {
-                            self.ptr_call_effects(&argv, out, all, seen);
+                            self.ptr_call_effects(args, &argv, out, all, seen);
                         }
                         for f in named {
-                            self.call_effects(f, &argv, out, all, seen);
+                            self.call_effects_named(f, args, 0, &argv, out, all, seen);
                         }
                     }
                     ExprKind::Member(base, m) => {
@@ -5055,7 +5111,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some((_, f)) = self.resolved_lib_fn(callee.span, true) {
                             let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
                             a2.extend(argv.iter().copied());
-                            self.call_effects(f, &a2, out, all, seen);
+                            self.call_effects_named(f, args, 1, &a2, out, all, seen);
                             return;
                         }
                         if m == "push" || m == "pop" {
@@ -5065,7 +5121,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
                             a2.extend(argv.iter().copied());
                             for (_, f) in cands {
-                                self.call_effects(f, &a2, out, all, seen);
+                                self.call_effects_named(f, args, 1, &a2, out, all, seen);
                             }
                             return;
                         }
@@ -5095,14 +5151,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                     .collect();
                                 for f in self.may_be_overload(fs, callee.span) {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects_named(f, args, 0, &argv, out, all, seen);
                                 }
                                 return;
                             }
                             // `B.f(..)` that the compiler resolves to a base's function: that
                             // function's effects
                             if let Some(f) = self.base_call_target(callee.span, b) {
-                                self.call_effects(f, &argv, out, all, seen);
+                                self.call_effects_named(f, args, 0, &argv, out, all, seen);
                                 return;
                             }
                             // Otherwise (no HIR, or the compiler resolved no base function),
@@ -5118,7 +5174,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .collect();
                                 if !fs.is_empty() {
                                     for f in self.may_be_overload(fs, callee.span) {
-                                        self.call_effects(f, &argv, out, all, seen);
+                                        self.call_effects_named(f, args, 0, &argv, out, all, seen);
                                     }
                                     return;
                                 }
@@ -5134,7 +5190,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .resolved_lib_fn(callee.span, false)
                                     .filter(|(l, _)| std::ptr::eq(*l, lib));
                                 if let Some((_, f)) = resolved {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects_named(f, args, 0, &argv, out, all, seen);
                                     return;
                                 }
                                 for f in lib
@@ -5142,7 +5198,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .iter()
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                 {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects_named(f, args, 0, &argv, out, all, seen);
                                 }
                                 return;
                             }
@@ -5154,7 +5210,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
                             a2.extend(argv.iter().copied());
                             for (_, f) in cands {
-                                self.call_effects(f, &a2, out, all, seen);
+                                self.call_effects_named(f, args, 1, &a2, out, all, seen);
                             }
                             return;
                         }
@@ -5171,7 +5227,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Call(..)
                     | ExprKind::Index(..)
                     | ExprKind::Ternary(..)
-                    | ExprKind::Tuple(..) => self.ptr_call_effects(&argv, out, all, seen),
+                    | ExprKind::Tuple(..) => self.ptr_call_effects(args, &argv, out, all, seen),
                     _ => {}
                 }
             }
@@ -5241,11 +5297,16 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// arity may (a pointer holds only functions of the program, else the call fails).
     fn ptr_call_effects(
         &self,
+        call_args: &'a ast::CallArgs<'a>,
         argv: &[&'a Expr<'a>],
         out: &mut BTreeSet<String>,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
     ) {
+        if matches!(call_args.kind, ast::CallArgsKind::Named(_)) {
+            *all = true;
+            return;
+        }
         let libs = self.prog.contracts.iter().filter(|c| c.kind == ast::ContractKind::Library);
         let fs: Vec<&'p Func<'a>> = self
             .c
@@ -5256,6 +5317,32 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         for f in fs {
             self.call_effects(f, argv, out, all, seen);
+        }
+    }
+
+    /// The effects of calling `f` with a call's arguments, named ones placed in parameter order.
+    /// A named call whose arguments do not bind is an unknown write set, not a guess.
+    #[allow(clippy::too_many_arguments)]
+    fn call_effects_named(
+        &self,
+        f: &'p Func<'a>,
+        call_args: &'a ast::CallArgs<'a>,
+        skip: usize,
+        args: &[&'a Expr<'a>],
+        out: &mut BTreeSet<String>,
+        all: &mut bool,
+        seen: &mut FxHashSet<String>,
+    ) {
+        match order_named_call_args(
+            &f.item.header.parameters,
+            call_args,
+            skip,
+            args.to_vec(),
+            &f.name,
+            Span::DUMMY,
+        ) {
+            Ok(args) => self.call_effects(f, &args, out, all, seen),
+            Err(_) => *all = true,
         }
     }
 
@@ -6255,12 +6342,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut vals = vec![];
         match &args.kind {
             ast::CallArgsKind::Named(named) => {
+                // The named values are evaluated in source order, then placed by field name.
+                let mut evaluated = vec![];
+                for na in named.iter() {
+                    evaluated.push((na.name.as_str(), self.eval(na.value)?));
+                }
                 for (f, _) in fields {
-                    let a = named
-                        .iter()
-                        .find(|na| na.name.as_str() == f)
-                        .ok_or((span, format!("missing field `{f}`")))?;
-                    vals.push(self.eval(a.value)?);
+                    let Some(i) = evaluated.iter().position(|(name, _)| *name == f) else {
+                        return Err((span, format!("missing field `{f}`")));
+                    };
+                    if evaluated[..i].iter().any(|(name, _)| *name == f) {
+                        return Err((span, format!("duplicate field `{f}`")));
+                    }
+                    vals.push(evaluated[i].1.clone());
                 }
             }
             ast::CallArgsKind::Unnamed(_) => {
@@ -6542,13 +6636,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.assign(l, v.clone())?;
                         v
                     }
-                    Some(op) => self.with_lvalue_pins(l, |s| {
-                        let lv = s.eval(l)?;
-                        let rv = s.eval(r)?;
-                        let v = s.arith(op.kind, lv, rv, e.span)?;
-                        s.assign(l, v.clone())?;
-                        Ok(v)
-                    })?,
+                    Some(op) => {
+                        // Solidity evaluates the right-hand side first, then the lvalue (its
+                        // index once), then reads the old value and stores the result.
+                        let rv = self.eval(r)?;
+                        self.with_lvalue_pins(l, |s| {
+                            let lv = s.eval(l)?;
+                            let v = s.arith(op.kind, lv, rv, e.span)?;
+                            s.assign(l, v.clone())?;
+                            Ok(v)
+                        })?
+                    }
                 };
                 Ok(v)
             }
@@ -7607,6 +7705,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.read_check(h, vec![], callee.span)?;
                 }
                 let v = self.env[&k].clone();
+                if matches!(args.kind, ast::CallArgsKind::Named(_)) {
+                    return Err((
+                        e.span,
+                        "named arguments on a call through a function pointer are not supported"
+                            .into(),
+                    ));
+                }
                 self.call_ptr(e, v, &argv)
             }
             ExprKind::Ident(id) => {
@@ -7842,6 +7947,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let c = self.c;
                 let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
                 if let Some(f) = self.pick_resolved(&c.funcs, n, &vals, id.span) {
+                    let argv = order_named_call_args(
+                        &f.item.header.parameters,
+                        args,
+                        0,
+                        argv,
+                        &f.name,
+                        e.span,
+                    )?;
+                    let vals = order_named_call_args(
+                        &f.item.header.parameters,
+                        args,
+                        0,
+                        vals,
+                        &f.name,
+                        e.span,
+                    )?;
                     let caps = self.storage_arg_caps(f, &argv, e.span)?;
                     let rets = self.internal_call(c, f, vals, e.span, false)?;
                     self.write_back_storage_params(f, &argv, &caps, e.span)?;
@@ -7868,6 +7989,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     return Err((e.span, format!("unknown function `{n}`")));
                 };
+                let argv = order_named_call_args(
+                    &f.item.header.parameters,
+                    args,
+                    0,
+                    argv,
+                    &f.name,
+                    e.span,
+                )?;
+                let vals = order_named_call_args(
+                    &f.item.header.parameters,
+                    args,
+                    0,
+                    vals,
+                    &f.name,
+                    e.span,
+                )?;
                 let caps = self.storage_arg_caps(f, &argv, e.span)?;
                 let rets = self.internal_call(lib, f, vals, e.span, true)?;
                 self.write_back_storage_params(f, &argv, &caps, e.span)?;
@@ -7913,6 +8050,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                         for a in &argv {
                             self.eval(a)?;
                         }
+                        if self.try_call == Some(e.span) {
+                            self.try_checkpoint = Some(TryCheckpoint {
+                                guard: self.guard.clone(),
+                                env: self.env.clone(),
+                                ptrs: self.ptr_state(),
+                            });
+                        }
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -7955,6 +8099,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if let Some(f) = self.base_call_target(callee.span, bn) {
                         // `Base.f(..)`: Base's own f, not the override that a bare `f` runs.
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                        let argv = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            argv,
+                            &f.name,
+                            e.span,
+                        )?;
+                        let vals = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            vals,
+                            &f.name,
+                            e.span,
+                        )?;
                         let c = self.c;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
                         let rets = self.internal_call(c, f, vals, e.span, false)?;
@@ -7966,6 +8126,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let f = self
                             .super_target(m, &vals, callee.span)
                             .ok_or((e.span, format!("cannot resolve `super.{m}` here")))?;
+                        let argv = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            argv,
+                            &f.name,
+                            e.span,
+                        )?;
+                        let vals = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            vals,
+                            &f.name,
+                            e.span,
+                        )?;
                         let c = self.c;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
                         let rets = self.internal_call(c, f, vals, e.span, false)?;
@@ -8003,6 +8179,45 @@ impl<'p, 'a> Vc<'p, 'a> {
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
                     if bn == "abi" && self.prog.global(bn) {
+                        // Named `abi.decode({types: T, data: d})` binds its two parameters by name.
+                        let argv: Vec<&'a Expr<'a>> = if m == "decode"
+                            && matches!(args.kind, ast::CallArgsKind::Named(_))
+                        {
+                            let ast::CallArgsKind::Named(named) = &args.kind else {
+                                unreachable!()
+                            };
+                            if named.len() != 2 || argv.len() != 2 {
+                                return Err((
+                                    e.span,
+                                    "named abi.decode arguments do not match its parameters".into(),
+                                ));
+                            }
+                            let mut order = Vec::with_capacity(2);
+                            for param in ["data", "types"] {
+                                let Some(i) = named.iter().position(|a| a.name.as_str() == param)
+                                else {
+                                    return Err((
+                                        e.span,
+                                        format!("named abi.decode has no argument for `{param}`"),
+                                    ));
+                                };
+                                if order.contains(&i) {
+                                    return Err((
+                                        e.span,
+                                        format!("named abi.decode repeats `{param}`"),
+                                    ));
+                                }
+                                order.push(i);
+                            }
+                            let mut slots: Vec<Option<&'a Expr<'a>>> =
+                                argv.into_iter().map(Some).collect();
+                            order
+                                .into_iter()
+                                .map(|i| slots[i].take().expect("validated abi.decode argument"))
+                                .collect()
+                        } else {
+                            argv
+                        };
                         // the encoded bytes of abi.decode, as a term
                         let mut decode_src: Option<String> = None;
                         // and their length, when they are bytes
@@ -8191,6 +8406,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let f = resolved
                             .or_else(|| pick(&lib.funcs, m, &vals))
                             .ok_or((e.span, format!("unknown library function `{bn}.{m}`")))?;
+                        let argv = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            argv,
+                            &f.name,
+                            e.span,
+                        )?;
+                        let vals = order_named_call_args(
+                            &f.item.header.parameters,
+                            args,
+                            0,
+                            vals,
+                            &f.name,
+                            e.span,
+                        )?;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
                         let rets = self.internal_call(lib, f, vals, e.span, true)?;
                         self.write_back_storage_params(f, &argv, &caps, e.span)?;
@@ -8224,6 +8455,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 .collect();
                             let f = pick_in(cands, &vals)
                                 .ok_or((e.span, format!("cannot resolve `{bn}.{m}` here")))?;
+                            let argv = order_named_call_args(
+                                &f.item.header.parameters,
+                                args,
+                                0,
+                                argv,
+                                &f.name,
+                                e.span,
+                            )?;
+                            let vals = order_named_call_args(
+                                &f.item.header.parameters,
+                                args,
+                                0,
+                                vals,
+                                &f.name,
+                                e.span,
+                            )?;
                             let caps = self.storage_arg_caps(f, &argv, e.span)?;
                             let rets = self.internal_call(c, f, vals, e.span, false)?;
                             self.write_back_storage_params(f, &argv, &caps, e.span)?;
@@ -8240,6 +8487,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some((lib, f, vals, all)) =
                         self.pick_using(base, m, &argv, callee.span)?
                 {
+                    let all = order_named_call_args(
+                        &f.item.header.parameters,
+                        args,
+                        1,
+                        all,
+                        &f.name,
+                        e.span,
+                    )?;
+                    let vals = order_named_call_args(
+                        &f.item.header.parameters,
+                        args,
+                        1,
+                        vals,
+                        &f.name,
+                        e.span,
+                    )?;
                     let caps = self.storage_arg_caps(f, &all, e.span)?;
                     let rets = self.internal_call(lib, f, vals, e.span, true)?;
                     self.write_back_storage_params(f, &all, &caps, e.span)?;
@@ -8360,6 +8623,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         let target =
                             self.external_target(cn, m, argv.len(), callee.span, e.span)?;
+                        if let Some(f) = target {
+                            avals = order_named_call_args(
+                                &f.item.header.parameters,
+                                args,
+                                0,
+                                avals,
+                                &f.name,
+                                e.span,
+                            )?;
+                        }
+                        if self.try_call == Some(e.span) {
+                            self.try_checkpoint = Some(TryCheckpoint {
+                                guard: self.guard.clone(),
+                                env: self.env.clone(),
+                                ptrs: self.ptr_state(),
+                            });
+                        }
                         // An unbounded spec function's applications are mathematical integers,
                         // which no call of code returns, external calls included.
                         if !self.spec && target.is_some_and(|f| f.unbounded) {
@@ -8471,6 +8751,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // a call through a function pointer some expression computes
                 let v = self.eval(callee)?;
                 if matches!(v.ty, Ty::Fn(_)) {
+                    if matches!(args.kind, ast::CallArgsKind::Named(_)) {
+                        return Err((
+                            e.span,
+                            "named arguments on a call through a function pointer are not supported"
+                                .into(),
+                        ));
+                    }
                     return self.call_ptr(e, v, &argv);
                 }
                 Err((e.span, "unsupported call".into()))
@@ -12946,6 +13233,49 @@ fn decl_type_name(ty: &ast::Type<'_>) -> Option<String> {
 /// Parameter types as `crate::hir::Names::sig` prints them, without data locations.
 fn loose_sig(sig: &str) -> String {
     sig.replace(" memory", "").replace(" calldata", "").replace(" storage", "")
+}
+
+/// Puts the arguments `items` of a named call into the callee's parameter order, leaving an
+/// unnamed call as it is. `skip` leading parameters (an attached call's receiver) have no
+/// argument of their own; `items` includes them in the same positions as `params`.
+fn order_named_call_args<T>(
+    params: &[ast::VariableDefinition<'_>],
+    args: &ast::CallArgs<'_>,
+    skip: usize,
+    mut items: Vec<T>,
+    name: &str,
+    span: Span,
+) -> R<Vec<T>> {
+    let ast::CallArgsKind::Named(named) = &args.kind else { return Ok(items) };
+    let explicit = params.len().saturating_sub(skip);
+    if named.len() != explicit || items.len() != params.len() {
+        return Err((span, format!("named arguments for `{name}` do not match its parameters")));
+    }
+    let mut order = Vec::with_capacity(explicit);
+    for p in params.iter().skip(skip) {
+        let Some(pn) = p.name else {
+            return Err((
+                span,
+                format!("named arguments for `{name}`, which has an unnamed parameter"),
+            ));
+        };
+        let Some(i) = named.iter().position(|a| a.name.as_str() == pn.as_str()) else {
+            return Err((
+                span,
+                format!("named arguments for `{name}` have no argument for parameter `{pn}`"),
+            ));
+        };
+        if order.contains(&i) {
+            return Err((span, format!("named arguments for `{name}` repeat parameter `{pn}`")));
+        }
+        order.push(i);
+    }
+    let tail: Vec<Option<T>> = items.drain(skip..).map(Some).collect();
+    let mut slots = tail;
+    for i in order {
+        items.push(slots[i].take().expect("validated named argument"));
+    }
+    Ok(items)
 }
 
 fn pick<'q, 'a>(funcs: &'q [Func<'a>], name: &str, args: &[Val]) -> Option<&'q Func<'a>> {

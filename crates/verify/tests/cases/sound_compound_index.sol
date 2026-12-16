@@ -42,6 +42,26 @@ contract CompoundIndex {
         arr[i++] += 1;
     }
 
+    /// The RHS runs before the lvalue is read: i=5 picks key 5 for the read, write and return.
+    /// @custom:requires map[0] == 1 && map[1] == 2 && map[5] == 0
+    /// @custom:ensures map[5] == 5 && map[0] == 1 && map[1] == 2 && i == 6
+    function ok_rhs_index() external returns (uint256 i) {
+        map[i++] += (i = 5);
+    }
+
+    /// The RHS write is seen by the lvalue read.
+    /// @custom:requires map[0] == 1
+    /// @custom:ensures map[0] == 20 && r == 20
+    function ok_rhs_value() external returns (uint256 r) {
+        r = (map[0] += (map[0] = 10));
+    }
+
+    /// @custom:requires map[0] == 1 && map[1] == 2 && map[5] == 0
+    /// @custom:ensures map[0] == 6 && i == 5
+    function bad_rhs_index() external returns (uint256 i) {
+        map[i++] += (i = 5);
+    }
+
     /// @custom:requires map[0] == 5 && map[1] == 3
     /// @custom:ensures map[0] == 5
     function bad_postinc() external returns (uint256 i) {

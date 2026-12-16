@@ -2208,6 +2208,16 @@ fn sound_short_circuit() {
 }
 
 #[test]
+fn sound_named_args() {
+    check("tests/cases/sound_named_args.sol")
+}
+
+#[test]
+fn sound_try_args() {
+    check("tests/cases/sound_try_args.sol")
+}
+
+#[test]
 fn gap_ghost_struct() {
     check("tests/cases/gap_ghost_struct.sol")
 }
