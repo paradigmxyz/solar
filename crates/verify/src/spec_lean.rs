@@ -1625,7 +1625,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
                 return Err((sp, format!("modifier `{mn}` of `{fname}` is not found")));
             };
-            if let Some(why) = reach.why(mn) {
+            if let Some(why) = reach.why_modifier(md) {
                 return Err((sp, format!("modifier `{mn}` {why}")));
             }
             let Some(mb) = &md.body else { continue };
@@ -1886,6 +1886,12 @@ struct GhostScan {
     callees: Vec<String>,
 }
 
+/// The graph key of a modifier declaration: distinct declarations of one name (an override and
+/// the declaration it overrides) get distinct keys so each body's effects are tracked exactly.
+fn modifier_key(m: &ast::ItemFunction<'_>) -> String {
+    format!("modifier@{:x}", std::ptr::from_ref(m).addr())
+}
+
 /// For every function, modifier and library function a contract's calls may reach, by name (one
 /// entry for all of a name's declarations, which over-approximates): why running it keeps a ghost
 /// transition from being stated, if it does. That is when it updates a ghost variable, makes an
@@ -1902,8 +1908,10 @@ struct GhostReach {
 impl GhostReach {
     fn new<'a>(p: &Program<'a>, c: &Contract<'a>) -> Self {
         let mut nodes: FxHashMap<String, GhostScan> = FxHashMap::default();
-        let mut add = |name: &str, s: GhostScan| {
-            let e = nodes.entry(name.to_string()).or_default();
+        let mut displays: FxHashMap<String, String> = FxHashMap::default();
+        let mut add = |key: &str, display: &str, s: GhostScan| {
+            displays.insert(key.to_string(), display.to_string());
+            let e = nodes.entry(key.to_string()).or_default();
             e.writes |= s.writes;
             if e.other.is_none() {
                 e.other = s.other;
@@ -1915,23 +1923,44 @@ impl GhostReach {
             let mut s =
                 Self::scan_with(p, c, f.item.body.iter().flat_map(|b| b.stmts.iter()).collect());
             for m in f.item.header.modifiers.iter() {
-                s.callees.push(m.name.last().as_str().to_string());
+                if let Some(md) = p.modifier(c, f, m) {
+                    s.callees.push(modifier_key(md));
+                }
                 for a in m.arguments.exprs() {
                     let x = Self::scan_expr_with(p, c, a);
                     s.other = s.other.or(x.other);
                     s.callees.extend(x.callees);
                 }
             }
-            add(&f.name, s);
+            add(&f.name, &f.name, s);
         }
-        for (n, m) in &c.modifiers {
-            add(n, Self::scan_with(p, c, m.body.iter().flat_map(|b| b.stmts.iter()).collect()));
+        let mut modifiers: Vec<&ast::ItemFunction<'_>> = vec![];
+        let mut seen = BTreeSet::default();
+        for cc in p
+            .contracts
+            .iter()
+            .filter(|k| c.lin.contains(&k.name) || k.kind == ast::ContractKind::Library)
+        {
+            for m in cc.modifiers.values() {
+                if seen.insert(std::ptr::from_ref(*m).addr()) {
+                    modifiers.push(m);
+                }
+            }
+        }
+        for m in modifiers {
+            let name = m.header.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+            add(
+                &modifier_key(m),
+                &name,
+                Self::scan_with(p, c, m.body.iter().flat_map(|b| b.stmts.iter()).collect()),
+            );
         }
         // Base constructors run only in the deployment, but a ghost one of them updates makes the
         // constructor's transition one to state: no name calls them.
         for (b, item) in &c.base_ctors {
             let s = Self::scan_with(p, c, item.body.iter().flat_map(|b| b.stmts.iter()).collect());
-            add(&format!("{b}.constructor"), s);
+            let key = format!("{b}.constructor");
+            add(&key, &key, s);
         }
         let any_writer = nodes.values().any(|s| s.writes);
         let mut why: FxHashMap<String, String> = FxHashMap::default();
@@ -1949,7 +1978,8 @@ impl GhostReach {
                     continue;
                 }
                 if let Some(g) = s.callees.iter().find(|g| why.contains_key(*g)) {
-                    let w = format!("calls `{g}`, which {}", why[g]);
+                    let shown = displays.get(g).map_or(g.as_str(), String::as_str);
+                    let w = format!("calls `{shown}`, which {}", why[g]);
                     why.insert(n.clone(), w);
                     grew = true;
                 }
@@ -1963,6 +1993,10 @@ impl GhostReach {
 
     fn why(&self, name: &str) -> Option<&String> {
         self.why.get(name)
+    }
+
+    fn why_modifier(&self, m: &ast::ItemFunction<'_>) -> Option<&String> {
+        self.why.get(&modifier_key(m))
     }
 
     fn scan<'a>(&self, p: &Program<'a>, c: &Contract<'a>, stmts: Vec<&'a Stmt<'a>>) -> GhostScan {

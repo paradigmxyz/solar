@@ -2795,6 +2795,46 @@ fn spec_json_bundle_refuses_side_constants_inside() {
     }
 }
 
+/// A qualified modifier invocation runs the named declaration, so the Lean ghost-set export
+/// checks that declaration's effects rather than those of the most-derived override.
+#[test]
+fn ghost_modifier_qualified_declaration() {
+    use solar_certify_schema::{Body, spec::SpecExport};
+    let f = Path::new("tests/cases/ghost_modifier_qualified.sol");
+    let (_, json) = emit_both(f, "SolidCore.Spec.Export.GhostModifierQualified", true);
+    let doc = SpecExport::read(&json).unwrap();
+    let contract = |name: &str| doc.contracts.iter().find(|c| c.name == name).unwrap();
+    let refused = contract("GhostQualifiedDerived");
+    let (_, why) = refused
+        .ghost_refused
+        .iter()
+        .find(|(sig, _)| sig == "GhostQualifiedDerived.use_qualified()")
+        .expect("qualified base modifier's ghost update is refused");
+    assert_eq!(why, "modifier `gate` updates a ghost variable");
+    assert!(
+        refused.ghost_sets.iter().all(|(name, _)| name != "GhostQualifiedDerived.use_qualified"),
+        "{:?}",
+        refused.ghost_sets
+    );
+    let exported = contract("GhostCleanDerived");
+    assert!(
+        exported
+            .ghost_refused
+            .iter()
+            .all(|(sig, _)| sig != "GhostCleanDerived.use_qualified_clean()"),
+        "{:?}",
+        exported.ghost_refused
+    );
+    assert_eq!(
+        exported
+            .ghost_sets
+            .iter()
+            .filter(|(name, _)| name == "GhostCleanDerived.use_qualified_clean")
+            .count(),
+        1
+    );
+}
+
 /// `--emit-loop-heads-doc` writes Counter's loop heads as a `loop_heads` document
 /// (`cases/loop_heads/Counter.loop-heads.doc.json`, its exporter digest left out): the same
 /// loops, terms and slots as `--emit-loop-heads`, with each loop's span and each function's
