@@ -2218,6 +2218,11 @@ fn sound_try_args() {
 }
 
 #[test]
+fn sound_try_pointer() {
+    check("tests/cases/sound_try_pointer.sol")
+}
+
+#[test]
 fn gap_ghost_struct() {
     check("tests/cases/gap_ghost_struct.sol")
 }

@@ -80,3 +80,65 @@ contract NamedArgs is Base {
         p = P({y: (i += 1) + 10, x: (i += 1)});
     }
 }
+
+contract VirtualBase {
+    function pick(uint256 left, uint256 right) internal pure virtual returns (uint256) {
+        return left * 10 + right;
+    }
+
+    function pickNamed(uint256 a, uint256 b) internal pure returns (uint256) {
+        return pick({right: a, left: b});
+    }
+}
+
+contract VirtualDerived is VirtualBase {
+    // Same types, renamed parameters: the call is resolved by the static `VirtualBase.pick`
+    // names and passed positionally to this override.
+    function pick(uint256 right, uint256 left) internal pure override returns (uint256) {
+        return left * 10 + right;
+    }
+
+    /// @custom:ensures r == a * 10 + b
+    function ok_virtual_named(uint256 a, uint256 b) external pure returns (uint256 r) {
+        r = pickNamed(a, b);
+    }
+
+    /// @custom:ensures r == b * 10 + a
+    function bad_virtual_named(uint256 a, uint256 b) external pure returns (uint256 r) {
+        r = pickNamed(a, b);
+    }
+}
+
+contract ModifierBase {
+    modifier guard(uint256 left, uint256 right) virtual {
+        require(left == 1 && right == 2);
+        _;
+    }
+
+    /// @custom:ensures r == 2
+    function ok_modifier_virtual(uint256 a, uint256 b)
+        external
+        guard({right: b, left: a})
+        pure
+        returns (uint256 r)
+    {
+        r = b;
+    }
+
+    /// @custom:ensures r == 1
+    function bad_modifier_virtual(uint256 a, uint256 b)
+        external
+        guard({right: b, left: a})
+        pure
+        returns (uint256 r)
+    {
+        r = b;
+    }
+}
+
+contract ModifierDerived is ModifierBase {
+    modifier guard(uint256 right, uint256 left) override {
+        require(left == 2 && right == 1);
+        _;
+    }
+}

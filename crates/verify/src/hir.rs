@@ -137,6 +137,11 @@ pub(crate) struct Names {
     callees: FxHashMap<Span, Callee>,
     /// Item span of every function -> its parameter types, as the type checker prints them.
     sigs: FxHashMap<Span, String>,
+    /// Item span of every function -> its parameter names in declaration order.
+    params: FxHashMap<Span, Vec<Option<String>>>,
+    /// Span of every modifier invocation -> the parameter names of the modifier declaration the
+    /// source name resolves to, before virtual dispatch.
+    modifier_params: FxHashMap<Span, Vec<Option<String>>>,
     /// The locals each site sees.
     scopes: Found,
     /// Span of a type name of code (a type, or an expression naming a type) -> its declaration.
@@ -181,6 +186,22 @@ impl Names {
     /// The function the callee at `span` resolves to.
     pub(crate) fn callee(&self, span: Span) -> Option<Callee> {
         self.callees.get(&span).copied()
+    }
+
+    /// The parameter names of the function declaration `item`, in declaration order.
+    pub(crate) fn function_params(&self, item: Span) -> Option<&[Option<String>]> {
+        self.params.get(&item).map(Vec::as_slice)
+    }
+
+    /// The parameter names of the modifier declaration a call at `span` names, in declaration
+    /// order (before virtual dispatch).
+    pub(crate) fn modifier_params(&self, span: Span) -> Option<&[Option<String>]> {
+        self.modifier_params.get(&span).map(Vec::as_slice)
+    }
+
+    /// The parameter names of the function declaration a call callee at `span` names.
+    pub(crate) fn callee_params(&self, span: Span) -> Option<&[Option<String>]> {
+        self.function_params(self.callee(span)?.item)
     }
 
     /// The linearization of the contract whose name is declared at `name`, most derived
@@ -581,6 +602,18 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         let tys = gcx.item_parameter_types(hir::ItemId::Function(id));
         let sig: Vec<String> = tys.iter().map(|t| t.display(gcx).to_string()).collect();
         names.sigs.insert(f.span, sig.join(","));
+        let param_names = |f: &hir::Function<'_>| -> Vec<Option<String>> {
+            f.parameters
+                .iter()
+                .map(|&p| hir.variable(p).name.map(|n| n.as_str().to_string()))
+                .collect()
+        };
+        names.params.insert(f.span, param_names(f));
+        for m in f.modifiers {
+            if let hir::ItemId::Function(target) = m.id {
+                names.modifier_params.insert(m.span, param_names(hir.function(target)));
+            }
+        }
     }
     let cname = |c: Option<hir::ContractId>| c.map(|c| hir.contract(c).name.as_str().to_string());
     for (id, c) in hir.contracts_enumerated() {
