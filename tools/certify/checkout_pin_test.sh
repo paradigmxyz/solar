@@ -56,6 +56,9 @@ refused "an inputs commit touching another contract" "touches paths outside Cert
 g reset -q --hard "$pin"; mkdir -p "$repo/Certified/foo"; echo x > "$repo/Certified/foobar.lean"; g add -A; g commit -q -m prefix
 refused "a path that only shares the prefix" "touches paths outside Certified/foo/: Certified/foobar.lean"
 
+g reset -q --hard "$pin"; mkdir -p "$repo/Certified/foo"; ln -s ../../lakefile.lean "$repo/Certified/foo/foo.sol"; g add -A; g commit -q -m symlink
+refused "a symlink under the inputs directory" "has a non-regular file under Certified/foo/: Certified/foo/foo.sol (120000)"
+
 g reset -q --hard "$pin"; mkdir -p "$repo/Certified/foo"; echo 1 > "$repo/Certified/foo/a"; g add -A; g commit -q -m one; echo 2 > "$repo/Certified/foo/b"; g add -A; g commit -q -m two
 refused "a two-commit stack" "has parent .*, not the pin $pin"
 

@@ -2198,6 +2198,16 @@ fn sound_asm_memory() {
 }
 
 #[test]
+fn sound_compound_index() {
+    check("tests/cases/sound_compound_index.sol")
+}
+
+#[test]
+fn sound_short_circuit() {
+    check("tests/cases/sound_short_circuit.sol")
+}
+
+#[test]
 fn gap_ghost_struct() {
     check("tests/cases/gap_ghost_struct.sol")
 }

@@ -316,6 +316,13 @@ else
     echo "FAIL admit:"; grep -E '^FAIL' "$tmp/out" | sed 's/^/  /'; failures=$((failures + 1))
 fi
 
+# The per-module lean sandbox keeps the read-only build directory read-only even from inside it.
+if bash "$root/tools/certify/lean_iso_test.sh" > "$tmp/out" 2>&1; then
+    echo "ok   lean-iso: $(tail -1 "$tmp/out")"
+else
+    echo "FAIL lean-iso:"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
+fi
+
 # Cold start: solidity-lean's certify executable builds from a pristine checkout with no .lake,
 # as build_certify_tool (tools/certify/inputs.sh) runs it, and the old step, which sent lake's log
 # into .lake before it existed, never starts lake there.

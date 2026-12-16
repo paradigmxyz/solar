@@ -47,6 +47,13 @@ pub(crate) type Val = Var;
 type Env = BTreeMap<String, Var>;
 type R<T> = Result<T, (Span, String)>;
 
+/// The index expressions of one compound assignment's lvalue, evaluated once and reused for its
+/// read and its write.
+struct LValuePins {
+    targets: FxHashSet<usize>,
+    values: FxHashMap<usize, Val>,
+}
+
 /// The first budget of an obligation's grounded query; the rest of its budget comes after the
 /// full query (see `Enc::check`).
 const GROUND_FIRST_MS: u64 = 3000;
@@ -343,6 +350,8 @@ pub(crate) struct Vc<'p, 'a> {
     mem_under_ph: usize,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
+    /// Index expressions pinned for the compound assignment being evaluated (see `eval_index`).
+    lvalue_pins: Vec<LValuePins>,
     /// the location a just-inlined function's storage return points at
     ret_alias: Option<(&'a Expr<'a>, Env)>,
     ret_alias_out: Option<(&'a Expr<'a>, Env)>,
@@ -544,6 +553,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             mem_havoc: None,
             mem_under_ph: 0,
             alias_env: Default::default(),
+            lvalue_pins: vec![],
             ret_alias: None,
             ret_alias_out: None,
             proved: FxHashMap::default(),
@@ -6527,14 +6537,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return Ok(Self::val(Ty::Bool, "true"));
                 }
                 let v = match op {
-                    None => self.eval(r)?,
-                    Some(op) => {
-                        let lv = self.eval(l)?;
-                        let rv = self.eval(r)?;
-                        self.arith(op.kind, lv, rv, e.span)?
+                    None => {
+                        let v = self.eval(r)?;
+                        self.assign(l, v.clone())?;
+                        v
                     }
+                    Some(op) => self.with_lvalue_pins(l, |s| {
+                        let lv = s.eval(l)?;
+                        let rv = s.eval(r)?;
+                        let v = s.arith(op.kind, lv, rv, e.span)?;
+                        s.assign(l, v.clone())?;
+                        Ok(v)
+                    })?,
                 };
-                self.assign(l, v.clone())?;
                 Ok(v)
             }
             ExprKind::Ternary(c, a, b) => {
@@ -6704,16 +6719,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let v = self.eval(a)?;
                 Ok(Self::val(Ty::Addr, v.t))
             }
-            ExprKind::Delete(x) => {
+            ExprKind::Delete(x) => self.with_lvalue_pins(x, |s| {
                 // A write, no read.
-                self.hook_skip = Some(x.peel_parens());
-                let v = self.eval(x);
-                self.hook_skip = None;
+                s.hook_skip = Some(x.peel_parens());
+                let v = s.eval(x);
+                s.hook_skip = None;
                 let v = v?;
-                let z = self.zero_var(&v.ty);
-                self.assign(x, z)?;
+                let z = s.zero_var(&v.ty);
+                s.assign(x, z)?;
                 Ok(Self::val(Ty::Bool, "true"))
-            }
+            }),
             ExprKind::Array(xs) => {
                 // an inline array literal: a fresh memory T[n], T the elements' common type as
                 // solc types it: a literal's smallest type, then the type every element
@@ -6832,6 +6847,20 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn unary(&mut self, e: &'a Expr<'a>, op: UnOpKind, x: &'a Expr<'a>) -> R<Val> {
+        if matches!(op, UnOpKind::PreInc | UnOpKind::PostInc | UnOpKind::PreDec | UnOpKind::PostDec)
+        {
+            let k = if matches!(op, UnOpKind::PreInc | UnOpKind::PostInc) {
+                BinOpKind::Add
+            } else {
+                BinOpKind::Sub
+            };
+            return self.with_lvalue_pins(x, |s| {
+                let v = s.eval(x)?;
+                let nv = s.arith(k, v.clone(), Self::val(Ty::Lit, "1"), e.span)?;
+                s.assign(x, nv.clone())?;
+                Ok(if op.is_prefix() { nv } else { v })
+            });
+        }
         let v = self.eval(x)?;
         match op {
             UnOpKind::Not => Ok(Self::val(Ty::Bool, format!("(not {})", v.t))),
@@ -6864,14 +6893,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 _ => Ok(Self::val(v.ty.clone(), format!("(- (- {}) 1)", v.t))),
             },
             UnOpKind::PreInc | UnOpKind::PostInc | UnOpKind::PreDec | UnOpKind::PostDec => {
-                let k = if matches!(op, UnOpKind::PreInc | UnOpKind::PostInc) {
-                    BinOpKind::Add
-                } else {
-                    BinOpKind::Sub
-                };
-                let nv = self.arith(k, v.clone(), Self::val(Ty::Lit, "1"), e.span)?;
-                self.assign(x, nv.clone())?;
-                Ok(if op.is_prefix() { nv } else { v })
+                unreachable!()
             }
         }
     }
@@ -6892,13 +6914,33 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let o = if op == And { "and" } else { "or" };
                     return Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)));
                 }
+                // The RHS runs only under its short-circuit condition: fork its state from the
+                // skipped path's, merged as an if statement's are, so writes the skipped RHS
+                // does not run never survive into the proof state.
                 let g0 = self.guard.clone();
-                let lt = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
-                self.assume(&lt);
+                let env0 = self.env.clone();
+                let p0 = self.ptr_state();
+                let cond = if op == And { lv.t.clone() } else { format!("(not {})", lv.t) };
+                self.assume(&cond);
                 let rv = self.eval(r)?;
-                let gr = self.guard.clone();
-                let g = format!("(or (and {g0} (not {lt})) {gr})");
-                self.guard = self.def("g", "Bool", &g);
+                let eval = (self.guard.clone(), self.env.clone());
+                let p1 = self.ptr_state();
+                self.guard = g0;
+                self.env = env0;
+                self.set_ptr_state(p0);
+                self.assume(&format!("(not {cond})"));
+                let skip = (self.guard.clone(), self.env.clone());
+                if skip.0 == "false" {
+                    self.set_ptr_state(p1);
+                } else if eval.0 != "false" && !Self::same_ptrs(&p1, &self.ptr_state()) {
+                    return Err((
+                        e.span,
+                        "storage pointer pointed at different locations on the branches of a short-circuit operator is not supported".into(),
+                    ));
+                }
+                let (g, en) = self.merge(vec![skip, eval]);
+                self.guard = g;
+                self.env = en;
                 let o = if op == And { "and" } else { "or" };
                 Ok(Self::val(Ty::Bool, format!("({o} {} {})", lv.t, rv.t)))
             }
@@ -12310,12 +12352,70 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// The value of index expression `idx`: the one captured where its location was bound, if
-    /// any, else its value now.
+    /// any, the one pinned by the compound assignment being evaluated, or else its value now.
     fn eval_index(&mut self, idx: &'a Expr<'a>) -> R<Val> {
-        match self.env.get(&Self::pin_key(idx)) {
-            Some(v) => Ok(v.clone()),
-            None => self.eval(idx),
+        if let Some(v) = self.env.get(&Self::pin_key(idx)) {
+            return Ok(v.clone());
         }
+        let addr = std::ptr::from_ref(idx).addr();
+        if !self.lvalue_pins.iter().rev().any(|p| p.targets.contains(&addr)) {
+            return self.eval(idx);
+        }
+        if let Some(v) = self
+            .lvalue_pins
+            .iter()
+            .rev()
+            .find(|p| p.targets.contains(&addr))
+            .and_then(|p| p.values.get(&addr))
+        {
+            return Ok(v.clone());
+        }
+        let v = self.eval(idx)?;
+        if let Some(p) = self.lvalue_pins.iter_mut().rev().find(|p| p.targets.contains(&addr)) {
+            p.values.insert(addr, v.clone());
+        }
+        Ok(v)
+    }
+
+    /// Collects the index expressions directly on the lvalue chain `e`, following storage
+    /// pointers, whose values a compound assignment pins when it reads the location.
+    fn collect_lvalue_indices(
+        &self,
+        e: &'a Expr<'a>,
+        targets: &mut FxHashSet<usize>,
+        seen: &mut FxHashSet<usize>,
+    ) {
+        let e = e.peel_parens();
+        if !seen.insert(std::ptr::from_ref(e).addr()) {
+            return;
+        }
+        match &e.kind {
+            ExprKind::Ident(id) => {
+                if let Some(t) = self.aliases.get(&self.key(id)).copied() {
+                    self.collect_lvalue_indices(t, targets, seen);
+                }
+            }
+            ExprKind::Member(base, _) => self.collect_lvalue_indices(base, targets, seen),
+            ExprKind::Index(base, k) => {
+                if let IndexKind::Index(Some(idx)) = k {
+                    targets.insert(std::ptr::from_ref(&**idx).addr());
+                }
+                self.collect_lvalue_indices(base, targets, seen);
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs `f` with the lvalue chain's index expressions evaluated at most once: the first
+    /// evaluation during `f` is kept for the later write `f` makes to the same location.
+    fn with_lvalue_pins<T>(&mut self, l: &'a Expr<'a>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let mut targets = FxHashSet::default();
+        let mut seen = FxHashSet::default();
+        self.collect_lvalue_indices(l, &mut targets, &mut seen);
+        self.lvalue_pins.push(LValuePins { targets, values: FxHashMap::default() });
+        let r = f(self);
+        self.lvalue_pins.pop();
+        r
     }
 
     /// Runs f with the variables of cap set to their captured values, then restores them.

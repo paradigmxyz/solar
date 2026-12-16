@@ -17,14 +17,14 @@ die() { echo "certify: error: $*" >&2; exit 1; }
 here="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 
 # Refuses, naming the paths, an inputs commit HEAD on BASE in the checkout DIR that changes a path
-# outside INPUTS_DIR/, or leaves under INPUTS_DIR/ a file git ignores (one the run reads but the
-# commit does not hold). The one exception is lakefile.lean, and only as tools/certify/
-# lakefile_inputs.py allows: the base's bytes plus the driver's library stanza for the NAME of
-# INPUTS_DIR (Certified/NAME), which the base does not declare. generic.py checks the inputs commit
-# it makes with this same function, through checkout.sh --check-inputs DIR BASE HEAD INPUTS_DIR, so
-# both accept the same files.
+# outside INPUTS_DIR/, has a non-regular file under INPUTS_DIR/, or leaves under INPUTS_DIR/ a file
+# git ignores (one the run reads but the commit does not hold). The one exception is lakefile.lean,
+# and only as tools/certify/lakefile_inputs.py allows: the base's bytes plus the driver's library
+# stanza for the NAME of INPUTS_DIR (Certified/NAME), which the base does not declare. generic.py
+# checks the inputs commit it makes with this same function, through checkout.sh --check-inputs DIR
+# BASE HEAD INPUTS_DIR, so both accept the same files.
 check_inputs() {
-    local changed outside ignored why
+    local changed outside entries nonregular ignored why
     [[ "$4" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*[A-Za-z0-9_]$ && "$4" != *..* ]] ||
         die "CERTIFY_PIN_BASE needs the inputs directory, not '$4'"
     changed="$(git -C "$1" diff --no-renames --name-only "$2" "$3")" || die "cannot diff $2..$3"
@@ -38,6 +38,11 @@ check_inputs() {
     fi
     [[ -z "$outside" ]] ||
         die "the inputs commit $3 touches paths outside $4/: $(head -5 <<<"$outside" | tr '\n' ' ')"
+    entries="$(git -C "$1" ls-tree -r --full-tree "$3" -- "$4/")" ||
+        die "cannot list the tree of $4/ at $3"
+    nonregular="$(awk -F'\t' '{ split($1, m, " "); if (m[1] != "100644" && m[1] != "100755") print $2 " (" m[1] ")" }' <<<"$entries" | head -5 | tr '\n' ' ')"
+    [[ -z "$nonregular" ]] ||
+        die "the inputs commit $3 has a non-regular file under $4/: $nonregular"
     ignored="$(git -C "$1" ls-files --full-name --others --ignored --exclude-standard -- "$4/")" ||
         die "cannot list the ignored files of $4/"
     [[ -z "$ignored" ]] ||

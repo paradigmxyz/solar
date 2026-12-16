@@ -629,8 +629,8 @@ fn is_inputs_dir(d: &str) -> bool {
 }
 
 /// Refuses, naming the paths, an inputs commit `head` on `base` in the checkout `dir` that changes
-/// a path outside `inputs_dir/` (other than `lakefile.lean` by exactly the driver's stanza), or
-/// leaves under `inputs_dir/` a file git ignores.
+/// a path outside `inputs_dir/` (other than `lakefile.lean` by exactly the driver's stanza), has
+/// a non-regular file under `inputs_dir/`, or leaves under `inputs_dir/` a file git ignores.
 pub fn check_inputs(dir: &Path, base: &str, head: &str, inputs_dir: &str) -> Result<()> {
     if !is_inputs_dir(inputs_dir) {
         return Err(die(format!(
@@ -656,6 +656,24 @@ pub fn check_inputs(dir: &Path, base: &str, head: &str, inputs_dir: &str) -> Res
         return Err(die(format!(
             "the inputs commit {head} touches paths outside {inputs_dir}/: {}",
             head5(&outside.join("\n"), ' ')
+        )));
+    }
+    let entries =
+        git_line(dir, &["ls-tree", "-r", "--full-tree", "-z", head, "--", &prefix], || {
+            format!("cannot list the tree of {inputs_dir}/ at {head}")
+        })?;
+    let nonregular: Vec<String> = entries
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let mode = meta.split_whitespace().next()?;
+            (!matches!(mode, "100644" | "100755")).then(|| format!("{path} ({mode})"))
+        })
+        .collect();
+    if !nonregular.is_empty() {
+        return Err(die(format!(
+            "the inputs commit {head} has a non-regular file under {inputs_dir}/: {}",
+            head5(&nonregular.join("\n"), ' ')
         )));
     }
     let ignored = git_line(
@@ -1361,6 +1379,22 @@ certify: error: <repo> is at <two>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED
         assert_eq!(
             c.caveat().unwrap(),
             format!("solidity-lean at {two}, not the pinned {}", f.pin)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inputs_commit_symlink_is_refused() {
+        let f = Fixture::new();
+        f.reset();
+        let sol = f.repo.join("Certified/foo_0000abcd/foo_0000abcd.sol");
+        std::fs::create_dir_all(sol.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../lakefile.lean", &sol).unwrap();
+        let head = commit(&f.repo, "inputs");
+        let e = f.refused(&f.env()).replace(&head, "<head>");
+        assert_eq!(
+            e,
+            "certify: error: the inputs commit <head> has a non-regular file under Certified/foo_0000abcd/: Certified/foo_0000abcd/foo_0000abcd.sol (120000) "
         );
     }
 

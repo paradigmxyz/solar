@@ -29,12 +29,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 # In the step's sandbox only the build directory is writable: here it is read-only too, but for
-# the scratch directory, with fresh temporary directories.
-unshare -r -m -p -f --kill-child --mount-proc bash -c 'set -e; ro=$1 rw=$2; shift 2
+# the scratch directory, with fresh temporary directories. The mount namespace belongs to the
+# root-mapped user namespace; the lean itself runs in a further user namespace where it is the
+# original uid, so it has no capability over that mount namespace and cannot remount the bind
+# read-write (as sandbox.rs's drop_privileges does).
+uid="$(id -u)"
+gid="$(id -g)"
+unshare -r -m -p -f --kill-child --mount-proc bash -c 'set -e; ro=$1 rw=$2 uid=$3 gid=$4; shift 4
     mount --bind "$ro" "$ro"; mount -o remount,bind,ro,nosuid,nodev "$ro"
     mount --bind "$rw" "$rw"; mount -o remount,bind,rw,nosuid,nodev "$rw"
     for t in /tmp /dev/shm /var/tmp /run/user; do if [[ -d "$t" ]]; then mount -t tmpfs tmpfs "$t"; fi; done
-    exec "$@"' _ "${CERTIFY_ISO_RO:?}" "$scratch" \
+    exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@"' _ "${CERTIFY_ISO_RO:?}" "$scratch" "$uid" "$gid" \
     env LEAN_NUM_THREADS="${CERTIFY_LEAN_THREADS:-1}" "$real" ${args[@]+"${args[@]}"}
 for n in ${moves[@]+"${!moves[@]}"}; do
     out="$scratch/out$n"
