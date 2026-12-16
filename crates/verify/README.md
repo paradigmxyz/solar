@@ -52,7 +52,7 @@ Flags:
   those checks model is an error.
 - `--emit-lean DIR`: write every query as a Lean term with a manifest that binds it to the run
   (see [LEAN.md](LEAN.md)).
-- `--instrument OUT.sol`: write the file with every `@custom:check` as a `require`. A check in an
+- `--instrument OUT.sol`: write the file with every `@custom:check` as an instrumented reverting check. A check in an
   imported file is an error, since the verification assumed it.
 - `--spec-check`: test the trusted base against its code in the file instead of verifying (see
   Testing assumptions); `--spec-check-runs N` samples per function (default 256), `--seed N`.
@@ -235,7 +235,7 @@ hash, a bit operation, `%`, `**`, a boolean place, an integer variable, a struct
 since the solver would convert it silently; a real place (a real ghost, an element of a mapping to
 `real`) takes only a real or an integer, and `real(e)` only an integer. Reals exist only in the
 proof: the ghost rules keep code from reading a ghost, `real` is no function of code, and a
-`@custom:check`, which becomes a `require`, may not use one. `real` is the spec language's only
+`@custom:check`, which becomes an instrumented runtime check, may not use one. `real` is the spec language's only
 where the program's code declares nothing named `real`: otherwise `real(e)` calls what the code
 declares, and real ghosts and real binders are refused.
 

@@ -78,7 +78,7 @@ error: ghost code is not erasable: real code reads ghost variable `calls`
    ├ note: in GhostErrors.returnsGhost
    ╰ note: non-interference: real code never reads ghost state: erasing the ghost code would leave it undefined
 
-error: ghost code is not erasable: `@custom:check` is real code (a require) and reads ghost variable `calls`
+error: ghost code is not erasable: `@custom:check` is real code (a runtime check) and reads ghost variable `calls`
    ╭▸ tests/snapshots/ghost_errors.sol:55:10
    │
 55 │     /// @custom:check calls > 0

@@ -30,6 +30,13 @@ contract Hashes {
 
     function require(bool) internal pure {}
 
+    /// A `@custom:check` is enforced by the instrumented revert, not the shadowed require.
+    /// @custom:check x < 1000
+    /// @custom:ensures result < 1000
+    function ok_check_shadowed(uint256 x) public pure returns (uint256) {
+        return x;
+    }
+
     function bad_keccak_writes(bytes memory a) public {
         x = 0;
         keccak256(a);

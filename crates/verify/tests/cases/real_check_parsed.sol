@@ -2,7 +2,7 @@
 pragma solidity ^0.8.0;
 
 // Whether a @custom:check calls `real` is read from the parsed check: a comment between the name
-// and its `(` hides no call, so `--instrument` writes no `require` of it.
+// and its `(` hides no call, so `--instrument` does not instrument it.
 contract RealCheckParsed {
     /// @custom:check real /**/ (x) / 2 * 2 == x
     /// @custom:ensures result == x

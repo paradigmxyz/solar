@@ -219,7 +219,7 @@ fn parse_cli() -> Cli {
                      \x20          solidity-lean's SolidCore.Verify.VC checks (--lean-namespace NS)\n\
                      --emit-lean DIR  write every query as a Lean term, with DIR/manifest.json\n\
                      \x20          (see crates/verify/LEAN.md)\n\
-                     --instrument OUT.sol  write FILE with every @custom:check claim as a require\n\
+                     --instrument OUT.sol  write FILE with every @custom:check claim as a revert\n\
                      \x20          (deploy that: the verification assumed the checks hold)\n\
                      --emit-lean-spec OUT.lean  write the specs as a Lean module over solidity-lean's SolidCore.Spec\n\
                      \x20          (with --lean-spec-module NAME, --lean-spec-compiler TEXT,\n\
@@ -1276,11 +1276,13 @@ pub(crate) fn insertions_path(out: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Write the file with each \x60@custom:check P\x60 as \x60require(P, "...")\x60: at the start of
-/// the function body for a function's checks, before the statement for a statement's. The checks
-/// are the runtime half of a checked claim: verification assumed them.
-/// Writes `file` with every `@custom:check` as a `require`. The verification assumed the checks
-/// hold, so one in an imported file, which this does not rewrite, is an error.
+/// Write the file with each \x60@custom:check P\x60 as an
+/// \x60if (!(P)) { assembly { revert(0, 0) } }\x60: at the start of the function body for a
+/// function's checks, before the statement for a statement's. The checks are the runtime half
+/// of a checked claim: verification assumed them, and the inline assembly revert is not a name
+/// a declaration can shadow.
+/// Writes `file` with every `@custom:check` as that revert. The verification assumed the
+/// checks hold, so one in an imported file, which this does not rewrite, is an error.
 fn instrument(
     sess: &Session,
     program: &prog::Program<'_>,
@@ -1296,9 +1298,10 @@ fn instrument(
     let src = file.src.to_string();
     let off = |sp: Span| sess.source_map().lookup_byte_offset(sp.lo()).pos.0 as usize;
     let off_hi = |sp: Span| sess.source_map().lookup_byte_offset(sp.hi()).pos.0 as usize;
-    let req = |text: &str| {
-        let msg = text.replace(['"', '\\'], "'");
-        format!("require({text}, \"solar-verify check failed: {msg}\");")
+    let check = |text: &str| {
+        // An `if` with an assembly revert: unlike `require` and `revert`, an inline assembly
+        // `revert` is no Solidity name a declaration can shadow.
+        format!("if (!({text})) {{ assembly {{ revert(0, 0) }} }}")
     };
     // (offset, text to insert), applied from the end
     let mut ins: Vec<(usize, String)> = vec![];
@@ -1315,13 +1318,13 @@ fn instrument(
             }
             let lb = off(b.span);
             let at = src[lb..].find('{').map(|i| lb + i + 1).unwrap_or(lb);
-            let body: String = f.checks.iter().map(|ck| format!(" {}", req(&ck.text))).collect();
+            let body: String = f.checks.iter().map(|ck| format!(" {}", check(&ck.text))).collect();
             ins.push((at, body));
         }
     }
     for (sp, specs) in &program.stmt_specs {
         let checks: Vec<String> =
-            specs.iter().filter(|(t, _)| t == "check").map(|(_, s)| req(&s.text)).collect();
+            specs.iter().filter(|(t, _)| t == "check").map(|(_, s)| check(&s.text)).collect();
         if checks.is_empty() {
             continue;
         }
@@ -1360,7 +1363,7 @@ fn instrument(
     let json = serde_json::to_string(&ins).expect("insertions serialize");
     std::fs::write(insertions_path(out), json).expect("write the instrumented source's insertions");
     eprintln!(
-        "wrote {} ({} checks as require)",
+        "wrote {} ({} checks as reverts)",
         out.display(),
         program.stmt_specs.values().flatten().filter(|(t, _)| t == "check").count()
             + program

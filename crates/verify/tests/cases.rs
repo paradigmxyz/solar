@@ -250,7 +250,7 @@ fn instrument() {
     let run =
         run_verifier(&["--instrument", out.to_str().unwrap(), "tests/snapshots/instrument.sol"]);
     let src = std::fs::read_to_string(&out).unwrap();
-    assert!(run.stderr.contains("(4 checks as require)"), "{}", run.stderr);
+    assert!(run.stderr.contains("(4 checks as reverts)"), "{}", run.stderr);
     assert_data_eq!(tidy(&src), file!["snapshots/instrument.instrumented.sol"]);
     // The instrumented file verifies alike.
     let in_tests = Path::new("tests/snapshots/instrument.instrumented.sol");
@@ -2946,7 +2946,7 @@ fn real_declared() {
 }
 
 /// `real` in a `@custom:check`: the function that assumes the check is refused, in both modes, and
-/// `--instrument` fails rather than write a `require` of it.
+/// `--instrument` fails rather than write a runtime check for it.
 #[test]
 fn real_check() {
     let file = "tests/cases/real_check.sol";
@@ -2958,7 +2958,7 @@ fn real_check() {
     let _ = std::fs::remove_file(&out);
     assert_ne!(run.code, Some(0), "{}", run.stderr);
     assert!(
-        run.stderr.contains("real() is proof-only, and the check becomes a require"),
+        run.stderr.contains("real() is proof-only, and the check becomes a runtime check"),
         "{}",
         run.stderr
     );
@@ -3016,7 +3016,7 @@ fn real_bind() {
 }
 
 /// A @custom:check that calls `real` is found from the parsed check, in both modes, and
-/// `--instrument` fails rather than write a `require` of it.
+/// `--instrument` fails rather than write a runtime check for it.
 #[test]
 fn real_check_parsed() {
     for (i, file) in ["tests/cases/real_check_parsed.sol", "tests/cases/real_check_options.sol"]
@@ -3031,7 +3031,7 @@ fn real_check_parsed() {
         let _ = std::fs::remove_file(&out);
         assert_ne!(run.code, Some(0), "{file}: {}", run.stderr);
         assert!(
-            run.stderr.contains("real() is proof-only, and the check becomes a require"),
+            run.stderr.contains("real() is proof-only, and the check becomes a runtime check"),
             "{file}: {}",
             run.stderr
         );
@@ -3051,7 +3051,7 @@ fn real_check_string() {
     let written = std::fs::read_to_string(&out).unwrap_or_default();
     let _ = std::fs::remove_file(&out);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(written.contains("require("), "{written}");
+    assert!(written.contains("assembly { revert(0, 0) }"), "{written}");
 }
 
 /// The arguments and returns of an interface call bind as its types take them, in both modes.

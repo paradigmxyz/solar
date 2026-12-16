@@ -43,8 +43,9 @@ pub(crate) struct Func<'a> {
     pub rets: Vec<(String, Ty)>,
     /// `@custom:spec` / pure-or-view single-expression body: usable inside specs.
     pub spec_body: Option<&'a Expr<'a>>,
-    /// `@custom:check P`: a claim enforced at runtime (`--instrument` emits it as a require at
-    /// the body's start) and then used as a fact; a failure blames the claim, not the caller.
+    /// `@custom:check P`: a claim enforced at runtime (`--instrument` emits it as an inline
+    /// assembly revert at the body's start) and then used as a fact; a failure blames the claim,
+    /// not the caller.
     pub checks: Vec<Spec<'a>>,
     /// `@custom:opaque` on a spec function: specs see an uninterpreted function; its body is
     /// available only through `@custom:reveal f(args)`.
@@ -1090,7 +1091,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                 .contains(&tag.as_str())
             {
                 if tag == "check" && !executable(&content) {
-                    self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `{content}`")));
+                    self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a runtime check: `{content}`")));
                     continue;
                 }
                 // Still parsed, so that the function, which assumes it, is refused too.
@@ -1099,7 +1100,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                     && !self.real_declared
                     && sp.as_ref().is_some_and(|sp| calls_real(sp.expr))
                 {
-                    self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
+                    self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a runtime check: `{content}`")));
                 }
                 if let Some(sp) = sp {
                     v.push((tag, sp));
@@ -1153,12 +1154,12 @@ impl<'s, 'a> Builder<'s, 'a> {
                     // Still parsed, so that the function, which assumes it, is refused too.
                     let sp = self.parse_spec(&content, span);
                     if !self.real_declared && sp.as_ref().is_some_and(|sp| calls_real(sp.expr)) {
-                        self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
+                        self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a runtime check: `{content}`")));
                     }
                     if executable(&content) {
                         checks.extend(sp)
                     } else {
-                        self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `{content}`")));
+                        self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a runtime check: `{content}`")));
                     }
                 }
                 "opaque" => opaque = true,
@@ -2646,7 +2647,7 @@ pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> 
     }
 }
 
-/// A spec text that also runs as Solidity (it becomes a require under --instrument).
+/// A spec text that also runs as Solidity (it becomes an instrumented revert under --instrument).
 /// Whether spec expression `e` uses `real`, at any depth: any identifier `real` counts, called
 /// or not, so no wrapper of the callee (parentheses, call options such as `real{gas: 1}(x)`)
 /// hides a call. It reads the parsed check, so a comment between the name and its `(` hides

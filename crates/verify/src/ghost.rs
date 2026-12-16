@@ -338,7 +338,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         }
     }
 
-    /// `@custom:check P`: real code, a `require` under `--instrument`.
+    /// `@custom:check P`: real code, an instrumented revert under `--instrument`.
     fn check_claim(&mut self, sp: &Spec<'a>, sc: &Scope) {
         let mut hits = vec![];
         walk::sub_exprs(sp.expr, &mut |x| {
@@ -349,8 +349,9 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
         });
         for i in hits {
-            let msg =
-                format!("`@custom:check` is real code (a require) and reads ghost variable `{i}`");
+            let msg = format!(
+                "`@custom:check` is real code (a runtime check) and reads ghost variable `{i}`"
+            );
             self.emit(sp.span, Rule::RealRead, msg, sc);
         }
     }

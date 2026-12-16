@@ -447,7 +447,8 @@ pub(crate) struct Vc<'p, 'a> {
     /// The expressions being evaluated, innermost last: where a rational value is used (see
     /// `real_use_ok`).
     eval_stack: Vec<&'a Expr<'a>>,
-    /// Evaluating a `@custom:check`, which runs as a `require` of code: no rational goes there.
+    /// Evaluating a `@custom:check`, which runs as an instrumented revert of code: no rational
+    /// goes there.
     in_check: bool,
     /// The `@custom:succeeds-to-here` statement of the function being verified, when it has
     /// one: its succeeds-if then promises only that this statement is reached without a
@@ -1820,9 +1821,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         self.check(t, kind, span, Some(inv));
     }
-    /// `@custom:check P`: the claim runs as a require (`--instrument`), so a path where it is
-    /// false reverts and every later step may use it. If the solver proves it here anyway, say
-    /// so: the runtime check can become a proof.
+    /// `@custom:check P`: the claim runs as an instrumented revert (`--instrument`), so a path
+    /// where it is false reverts and every later step may use it. If the solver proves it here
+    /// anyway, say so: the runtime check can become a proof.
     fn runtime_check(&mut self, sp: &Spec<'a>) -> R<()> {
         let outer = std::mem::replace(&mut self.in_check, true);
         let v = self.eval_spec(sp.expr);
@@ -6434,7 +6435,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             if self.in_check {
                 return Err((
                     e.span,
-                    "a rational value in a @custom:check, which runs as a `require` of code".into(),
+                    "a rational value in a @custom:check, which runs as an instrumented revert of code".into(),
                 ));
             }
             if self.prog.declares("real") {
@@ -7800,7 +7801,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if self.in_check {
                             return Err((
                                 e.span,
-                                "`real` is proof-only, and a @custom:check runs as a `require` of code".into(),
+                                "`real` is proof-only, and a @custom:check runs as an instrumented revert of code".into(),
                             ));
                         }
                         let a = self.eval(argv[0])?;

@@ -2,7 +2,7 @@ pragma solidity ^0.8.20;
 /// Lessons from Vox (julesjacobs/oxcaml, branch vox), each as an accepted program, a nearby
 /// rejected one with its counterexample pinned (// expect:), and a positive control.
 
-// 1. Checked claims: @custom:check P runs as a require (--instrument) and is then a fact.
+// 1. Checked claims: @custom:check P runs as an instrumented revert (--instrument) and is then a fact.
 contract Checked {
     uint256 public total;
     /// @custom:check amount <= 1000

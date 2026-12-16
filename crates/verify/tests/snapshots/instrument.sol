@@ -1,5 +1,5 @@
 pragma solidity ^0.8.20;
-/// `--instrument` writes each `@custom:check` as a require; the result verifies alike.
+/// `--instrument` writes each `@custom:check` as an instrumented revert; the result verifies alike.
 contract Checked {
     uint256 public total;
 

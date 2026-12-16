@@ -10,7 +10,7 @@ error: could not parse spec `x == 1 x`: unexpected text after the expression
 9 │     /// @custom:ensures x == 1 x
   ╰╴         ━━━━━━━━━━━━━━
 
-error: @custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `x == old(x)`
+error: @custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a runtime check: `x == old(x)`
    ╭▸ tests/snapshots/spec_errors.sol:12:10
    │
 12 │     /// @custom:check x == old(x)
