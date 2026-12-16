@@ -1985,6 +1985,11 @@ fn sound_mod_loop_placeholder() {
 }
 
 #[test]
+fn sound_modifier_qualified() {
+    check("tests/cases/sound_modifier_qualified.sol")
+}
+
+#[test]
 fn sound_ctor_param_shadow() {
     check("tests/cases/sound_ctor_param_shadow.sol")
 }

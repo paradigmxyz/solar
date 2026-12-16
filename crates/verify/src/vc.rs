@@ -678,7 +678,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             item.header.parameters.iter().chain(item.header.returns()).collect();
         for m in item.header.modifiers.iter() {
             let name = m.name.last().as_str();
-            match c.modifiers.get(name) {
+            match self.prog.modifier_in(c, m) {
                 Some(md) => {
                     stmts.extend(md.body.iter().flat_map(|b| b.stmts.iter()));
                     hdr.extend(md.header.parameters.iter());
@@ -3721,14 +3721,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         } else {
             FxHashMap::default()
         };
-        let mods: Vec<&'a ast::Modifier<'a>> = f
+        let mods: Vec<(&'a ast::Modifier<'a>, &'a ast::ItemFunction<'a>)> = f
             .item
             .header
             .modifiers
             .iter()
-            .filter(|m| {
-                self.prog.mod_scope(self.c, f).modifiers.contains_key(m.name.last().as_str())
-            })
+            .filter_map(|m| self.prog.modifier(self.c, f, m).map(|md| (m, md)))
             .collect();
         if mi == 0 {
             // Memory structs and arrays are values here: refuse writes through shared ones.
@@ -3741,8 +3739,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             )?;
         }
         if mi < mods.len() {
-            let m = mods[mi];
-            let mdef = self.prog.mod_scope(self.c, f).modifiers[m.name.last().as_str()];
+            let (m, mdef) = mods[mi];
             if let Some(why) = self.prog.refused_item(mdef) {
                 return Err((mdef.header.span, why.clone()));
             }
@@ -5724,7 +5721,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mod_args: Vec<&'a Expr<'a>> =
             f.item.header.modifiers.iter().flat_map(|m| m.arguments.exprs()).collect();
         for m in f.item.header.modifiers.iter() {
-            if let Some(md) = self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str())
+            if let Some(md) = self.prog.modifier(self.c, f, m)
                 && let Some(b) = &md.body
             {
                 stmts.extend(b.stmts.iter());
@@ -5735,7 +5732,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut hdr: Vec<&'a ast::VariableDefinition<'a>> =
             f.item.header.parameters.iter().chain(f.item.header.returns()).collect();
         for m in f.item.header.modifiers.iter() {
-            if let Some(md) = self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str()) {
+            if let Some(md) = self.prog.modifier(self.c, f, m) {
                 names.extend(Self::fn_ptr_names(md));
                 hdr.extend(md.header.parameters.iter());
             }
@@ -9058,7 +9055,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let mut bodies: Vec<&'a ast::Block<'a>> = f.item.body.iter().collect();
         for m in f.item.header.modifiers.iter() {
-            match self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str()) {
+            match self.prog.modifier(self.c, f, m) {
                 Some(md) => bodies.extend(md.body.iter()),
                 None => return false,
             }
@@ -9708,12 +9705,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         // whether its modifier parameter may receive a memory reference (unknown modifiers may).
         let mut mod_args: Vec<(&'a Expr<'a>, bool)> = vec![];
         for m in f.item.header.modifiers.iter() {
-            let params = self
-                .prog
-                .mod_scope(self.c, f)
-                .modifiers
-                .get(m.name.last().as_str())
-                .map(|md| &md.header.parameters);
+            let params = self.prog.modifier(self.c, f, m).map(|md| &md.header.parameters);
             for (i, a) in m.arguments.exprs().enumerate() {
                 let by_ref = params.is_none_or(|ps| {
                     ps.get(i).is_none_or(|p| p.data_location == Some(ast::DataLocation::Memory))
@@ -10267,7 +10259,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             stmts.extend(b.stmts.iter());
         }
         for m in f.item.header.modifiers.iter() {
-            if let Some(md) = self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str())
+            if let Some(md) = self.prog.modifier(self.c, f, m)
                 && let Some(b) = &md.body
             {
                 stmts.extend(b.stmts.iter());

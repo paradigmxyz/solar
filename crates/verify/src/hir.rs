@@ -142,6 +142,9 @@ pub(crate) struct Names {
     /// Span of every modifier invocation -> the parameter names of the modifier declaration the
     /// source name resolves to, before virtual dispatch.
     modifier_params: FxHashMap<Span, Vec<Option<String>>>,
+    /// Span of every modifier invocation -> the item span of the modifier declaration the
+    /// compiler resolves it to, before virtual dispatch.
+    modifier_decls: FxHashMap<Span, Span>,
     /// The locals each site sees.
     scopes: Found,
     /// Span of a type name of code (a type, or an expression naming a type) -> its declaration.
@@ -197,6 +200,12 @@ impl Names {
     /// order (before virtual dispatch).
     pub(crate) fn modifier_params(&self, span: Span) -> Option<&[Option<String>]> {
         self.modifier_params.get(&span).map(Vec::as_slice)
+    }
+
+    /// The item span of the modifier declaration a modifier invocation at `span` names, before
+    /// virtual dispatch. None for a base constructor invocation.
+    pub(crate) fn modifier_decl(&self, span: Span) -> Option<Span> {
+        self.modifier_decls.get(&span).copied()
     }
 
     /// The parameter names of the function declaration a call callee at `span` names.
@@ -611,7 +620,9 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         names.params.insert(f.span, param_names(f));
         for m in f.modifiers {
             if let hir::ItemId::Function(target) = m.id {
-                names.modifier_params.insert(m.span, param_names(hir.function(target)));
+                let target = hir.function(target);
+                names.modifier_params.insert(m.span, param_names(target));
+                names.modifier_decls.insert(m.span, target.span);
             }
         }
     }

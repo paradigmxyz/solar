@@ -1618,11 +1618,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
                 callees.extend(r.callees);
             }
-            if self.p.contract(mn).is_some() && !self.c.modifiers.contains_key(mn) {
-                // a base constructor's arguments: its body is the base constructor's (below)
-                continue;
-            }
-            let Some(md) = self.c.modifiers.get(mn) else {
+            let Some(md) = self.p.modifier_in(self.c, m) else {
+                if self.p.contract(mn).is_some() {
+                    // a base constructor's arguments: its body is the base constructor's (below)
+                    continue;
+                }
                 return Err((sp, format!("modifier `{mn}` of `{fname}` is not found")));
             };
             if let Some(why) = reach.why(mn) {
@@ -1656,7 +1656,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                 let mut exprs: Vec<&'a Expr<'a>> = vec![];
                 for m in item.header.modifiers.iter() {
                     exprs.extend(m.arguments.exprs());
-                    if let Some(md) = self.c.modifiers.get(m.name.last().as_str()) {
+                    if let Some(md) = self.p.modifier_in(self.c, m) {
                         stmts.extend(md.body.iter().flat_map(|b| b.stmts.iter()));
                     }
                 }

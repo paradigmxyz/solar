@@ -204,6 +204,8 @@ pub(crate) struct Group {
 
 pub(crate) struct Program<'a> {
     pub contracts: Vec<Contract<'a>>,
+    /// Modifier declarations by their item span, for qualified invocations.
+    pub modifier_decls: FxHashMap<Span, &'a ItemFunction<'a>>,
     /// Declared errors and events: calling one constructs a value, never a function pointer.
     pub error_names: FxHashSet<String>,
     /// The name of every variable of the program's Solidity code (see `walk::variable_names`):
@@ -571,6 +573,41 @@ impl<'a> Program<'a> {
     /// contract), else the library that declares `f`.
     pub(crate) fn mod_scope<'s>(&'s self, c: &'s Contract<'a>, f: &Func<'a>) -> &'s Contract<'a> {
         if c.lin.contains(&f.contract) { c } else { self.contract(&f.contract).unwrap_or(c) }
+    }
+
+    /// The modifier declaration a modifier invocation `m` runs in `scope`: a qualified
+    /// invocation (`Base.m`) always runs the named declaration, while an unqualified one is
+    /// dispatched virtually in `scope`. None for a base constructor invocation or when the
+    /// declaration cannot be resolved.
+    pub(crate) fn modifier_in<'s>(
+        &'s self,
+        scope: &'s Contract<'a>,
+        m: &ast::Modifier<'_>,
+    ) -> Option<&'a ItemFunction<'a>> {
+        if let Some(names) = &self.names {
+            let decl = names.modifier_decl(m.span())?;
+            if m.name.get_ident().is_some() {
+                return scope.modifiers.get(m.name.last().as_str()).copied();
+            }
+            return self.modifier_decls.get(&decl).copied();
+        }
+        if let Some(name) = m.name.get_ident() {
+            return scope.modifiers.get(name.as_str()).copied();
+        }
+        let [.., contract, name] = m.name.segments() else { return None };
+        let contract =
+            self.import_aliases.get(contract.as_str()).map_or(contract.as_str(), String::as_str);
+        self.contract(contract)?.modifiers.get(name.as_str()).copied()
+    }
+
+    /// The modifier declaration a modifier invocation `m` of `f` runs for contract `c`.
+    pub(crate) fn modifier(
+        &self,
+        c: &Contract<'a>,
+        f: &Func<'a>,
+        m: &ast::Modifier<'_>,
+    ) -> Option<&'a ItemFunction<'a>> {
+        self.modifier_in(self.mod_scope(c, f), m)
     }
 
     /// Where the spec code at `span` was written: its NatSpec tag, or `span` itself when it is
@@ -1709,6 +1746,7 @@ pub(crate) fn build<'s, 'a>(
         udvts.insert(n, b.ty(t));
     }
     let mut contracts = vec![];
+    let mut modifier_decls: FxHashMap<Span, &'a ItemFunction<'a>> = FxHashMap::default();
     // The contract each of the hierarchy's doc comment tags is written on.
     let mut doc_scopes: FxHashMap<Span, String> = FxHashMap::default();
     for name in &order {
@@ -1985,6 +2023,7 @@ pub(crate) fn build<'s, 'a>(
                         });
                     }
                     ItemKind::Function(f) if f.kind.is_modifier() => {
+                        modifier_decls.insert(sub.span, f);
                         if let Some(b2) = &f.body {
                             for s in b2.stmts.iter() {
                                 b.walk_stmt_docs(s);
@@ -2499,6 +2538,7 @@ pub(crate) fn build<'s, 'a>(
     let mut program = Program {
         declared,
         contracts,
+        modifier_decls,
         quants: b.quants,
         stmt_specs: b.stmt_specs,
         block_tail: b.block_tail,
