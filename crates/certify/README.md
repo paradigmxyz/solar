@@ -273,9 +273,11 @@ matrix mode. The Lean input comes from the source checker patch in
 which gives SolidCore the static-error and unchecked-storage rules introduced
 for ERC20Mock and the Yul operations the mint and transfer blocks use
 (including memory stores and loads, hashing, storage reads and writes, `log3`,
-and raw `revert`). The importer accepts only that builtin allowlist; blocks
-using unsupported builtins stay opaque and cannot be erased, and unsupported
-evaluation fails closed instead of inventing a result.
+and raw `revert`). The importer accepts only that builtin allowlist, plain
+word locals, and literal state-constant values; blocks using unsupported
+builtins or storage references such as `.slot` or `.offset` stay opaque and
+cannot be erased, and unsupported evaluation fails closed instead of inventing
+a result.
 The symbolic source theorem covers deposit, receive, and transfer for every
 caller below `2^160` other than the contract, every call value below `2^256`
 for the payable paths, every canonical transfer argument, and arbitrary

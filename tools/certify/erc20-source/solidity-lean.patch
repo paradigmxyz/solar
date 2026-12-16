@@ -3977,10 +3977,10 @@ index 0000000..b012a1f
 +end Solidity
 +end SolidCore
 diff --git a/scripts/solc_ast_to_lean_source.py b/scripts/solc_ast_to_lean_source.py
-index 83c3215..2ba8bff 100755
+index 83c3215..ff1f542 100755
 --- a/scripts/solc_ast_to_lean_source.py
 +++ b/scripts/solc_ast_to_lean_source.py
-@@ -1530,16 +1530,291 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] |
+@@ -1530,16 +1530,297 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] |
  
  
  def without_create2_assembly(value: Any) -> Any:
@@ -4156,8 +4156,14 @@ index 83c3215..2ba8bff 100755
 +    reference = references.get(src) if isinstance(src, str) else None
 +    if not isinstance(reference, dict):
 +        return True
++    if reference.get("isSlot") or reference.get("isOffset"):
++        return False
 +    declaration = DECLARATION_BY_ID.get(reference.get("declaration"))
-+    if isinstance(declaration, dict) and declaration.get("constant") and declaration.get("stateVariable"):
++    if not isinstance(declaration, dict) or declaration.get("nodeType") != "VariableDeclaration":
++        return False
++    if declaration.get("stateVariable"):
++        if not declaration.get("constant"):
++            return False
 +        value = declaration.get("value")
 +        return (
 +            isinstance(value, dict)
@@ -4165,7 +4171,7 @@ index 83c3215..2ba8bff 100755
 +            and value.get("kind") == "number"
 +            and yul_supported_literal({"kind": "number", "value": value.get("value")})
 +        )
-+    return True
++    return declaration.get("storageLocation") == "default"
 +
 +
 +def yul_supported_expr(node: Any, references: dict[str, dict[str, Any]]) -> bool:
@@ -4275,7 +4281,7 @@ index 83c3215..2ba8bff 100755
  def stmt_from_node(node: dict[str, Any]) -> str:
      node_type = node.get("nodeType")
      if node_type == "Block":
-@@ -1685,9 +1960,9 @@ def stmt_from_node(node: dict[str, Any]) -> str:
+@@ -1685,9 +1966,9 @@ def stmt_from_node(node: dict[str, Any]) -> str:
          return "Stmt.modifierPlaceholder"
      if node_type == "InlineAssembly":
          create2 = yul_create2_assignment(node)
