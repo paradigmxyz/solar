@@ -27,9 +27,12 @@ fn @callStored(arg0: i160, arg1: slice<calldata>) [selector=0x20edd1cd, abi_para
     v4 = extcall arg0, v3
     v5 = icall returndata_bytes<>
     icall @store_storage_bytes, 1, v5
-    v6 = zext i1 v4 to i256
-    v7 = and v6, 255
-    sstore 0, v7 !metadata(storage=slot(0))
+    v6 = sload 0 !metadata(storage=slot(0))
+    v7 = and v6, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
+    v8 = zext i1 v4 to i256
+    v9 = and v8, 255
+    v10 = or v7, v9
+    sstore 0, v10 !metadata(storage=slot(0))
     ret
 }
 
@@ -58,9 +61,12 @@ fn @staticCallStored(arg0: i160, arg1: slice<calldata>) [selector=0x13fe480f, ab
     v4 = extcall static arg0, v3
     v5 = icall returndata_bytes<>
     icall @store_storage_bytes, 1, v5
-    v6 = zext i1 v4 to i256
-    v7 = and v6, 255
-    sstore 0, v7 !metadata(storage=slot(0))
+    v6 = sload 0 !metadata(storage=slot(0))
+    v7 = and v6, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
+    v8 = zext i1 v4 to i256
+    v9 = and v8, 255
+    v10 = or v7, v9
+    sstore 0, v10 !metadata(storage=slot(0))
     ret
 }
 
@@ -75,9 +81,12 @@ fn @delegateCallStored(arg0: i160, arg1: slice<calldata>) [selector=0x60b2db80, 
     v4 = extcall delegate arg0, v3
     v5 = icall returndata_bytes<>
     icall @store_storage_bytes, 1, v5
-    v6 = zext i1 v4 to i256
-    v7 = and v6, 255
-    sstore 0, v7 !metadata(storage=slot(0))
+    v6 = sload 0 !metadata(storage=slot(0))
+    v7 = and v6, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
+    v8 = zext i1 v4 to i256
+    v9 = and v8, 255
+    v10 = or v7, v9
+    sstore 0, v10 !metadata(storage=slot(0))
     ret
 }
 

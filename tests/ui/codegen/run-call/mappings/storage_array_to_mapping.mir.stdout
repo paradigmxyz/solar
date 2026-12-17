@@ -187,16 +187,22 @@ fn @constructor() [constructor] {
     v221 = add v219, 1
     v222 = storage_array_data_slot 2
     v223 = add v222, v219
-    sstore v223, 1 !metadata(storage=symbolic(v223))
+    v224 = sload v223 !metadata(storage=symbolic(v223))
+    v225 = and v224, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v226 = or v225, 1
+    sstore v223, v226 !metadata(storage=symbolic(v223))
     sstore 2, v221 !metadata(storage=slot(2))
-    v224 = sload 2 !metadata(storage=slot(2))
-    v225 = gt v224, 0xffffffffffffffff
-    icall panic_if<0x41>, v225
-    v226 = add v224, 1
-    v227 = storage_array_data_slot 2
-    v228 = add v227, v224
-    sstore v228, 2 !metadata(storage=symbolic(v228))
-    sstore 2, v226 !metadata(storage=slot(2))
+    v227 = sload 2 !metadata(storage=slot(2))
+    v228 = gt v227, 0xffffffffffffffff
+    icall panic_if<0x41>, v228
+    v229 = add v227, 1
+    v230 = storage_array_data_slot 2
+    v231 = add v230, v227
+    v232 = sload v231 !metadata(storage=symbolic(v231))
+    v233 = and v232, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v234 = or v233, 2
+    sstore v231, v234 !metadata(storage=symbolic(v231))
+    sstore 2, v229 !metadata(storage=slot(2))
     ret
   bb31:                                           ; preds = bb30
     v164 = mul v162, 32

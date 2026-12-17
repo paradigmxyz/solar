@@ -17,30 +17,55 @@ fn @constructor() [constructor] {
     v5 = ptradd v0, 96
     mstore v5, v4
     v6 = mapping_slot 1, 0
+    v7 = ne 0, 0
+    v8 = zext i1 v7 to i256
+    v9 = add v8, 4
     jump bb1
   bb1:                                            ; preds = bb0, bb6
-    v7 = phi [bb0: 0], [bb6: v15]
-    v8 = lt v7, 4
-    jumpi v8, bb2, bb3
+    v10 = phi [bb0: 0], [bb6: v29]
+    v11 = lt v10, v9
+    jumpi v11, bb2, bb3
   bb3:                                            ; preds = bb1
+    jump bb7
+  bb7:                                            ; preds = bb3, bb8
+    v30 = phi [bb3: 0], [bb8: v34]
+    v31 = lt v30, 0
+    jumpi v31, bb8, bb9
+  bb9:                                            ; preds = bb7
     ret
+  bb8:                                            ; preds = bb7
+    v32 = add v6, 4
+    v33 = add v32, v30
+    sstore v33, 0 !metadata(storage=symbolic(v33))
+    v34 = add v30, 1
+    jump bb7
   bb2:                                            ; preds = bb1
-    v9 = add v6, v7
-    v10 = lt v7, 4
-    jumpi v10, bb4, bb5
-  bb5:                                            ; preds = bb2
-    sstore v9, 0 !metadata(storage=symbolic(v9))
-    jump bb6
-  bb4:                                            ; preds = bb2
-    v11 = shl v7, 5
-    v12 = ptradd v0, v11
-    v13 = mload v12
-    v14 = and v13, 0xffffffffffffffffffffffffffffffffffffffff
-    sstore v9, v14 !metadata(storage=symbolic(v9))
-    jump bb6
-  bb6:                                            ; preds = bb4, bb5
-    v15 = add v7, 1
+    v12 = mul v10, 1
+    v13 = sub 4, v12
+    v14 = lt v13, 1
+    v15 = select v14, v13, 1
+    jump bb4
+  bb4:                                            ; preds = bb2, bb5
+    v16 = phi [bb2: 0], [bb5: v27]
+    v17 = phi [bb2: 0], [bb5: v26]
+    v18 = lt v16, v15
+    jumpi v18, bb5, bb6
+  bb6:                                            ; preds = bb4
+    v28 = add v6, v10
+    sstore v28, v17 !metadata(storage=symbolic(v28))
+    v29 = add v10, 1
     jump bb1
+  bb5:                                            ; preds = bb4
+    v19 = add v12, v16
+    v20 = shl v19, 5
+    v21 = ptradd v0, v20
+    v22 = mload v21
+    v23 = and v22, 0xffffffffffffffffffffffffffffffffffffffff
+    v24 = mul v16, 160
+    v25 = shl v23, v24
+    v26 = or v25, v17
+    v27 = add v16, 1
+    jump bb4
 }
 
 ; function f(uint256 p) public view returns (uint256) [selector 0xb3de648b]
