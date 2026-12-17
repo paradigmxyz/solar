@@ -17,11 +17,17 @@ fn @constructor() [constructor] {
     v21 = lt 8, 10
     v22 = eq v21, false
     icall panic_if<0x32>, v22
-    sstore 11, 0x2000000000000000000 !metadata(storage=slot(11))
-    v23 = lt 9, 10
-    v24 = eq v23, false
-    icall panic_if<0x32>, v24
-    sstore 12, 0x2000000000000000000 !metadata(storage=slot(12))
+    v23 = sload 11 !metadata(storage=slot(11))
+    v24 = and v23, 0xffffffffffffffffffffffffffffff0000000000000000000000000000000000
+    v25 = or v24, 0x2000000000000000000
+    sstore 11, v25 !metadata(storage=slot(11))
+    v26 = lt 9, 10
+    v27 = eq v26, false
+    icall panic_if<0x32>, v27
+    v28 = sload 12 !metadata(storage=slot(12))
+    v29 = and v28, 0xffffffffffffffffffffffffffffff0000000000000000000000000000000000
+    v30 = or v29, 0x2000000000000000000
+    sstore 12, v30 !metadata(storage=slot(12))
     ret
   bb4:                                            ; preds = bb1
     v2 = trunc i256 v0 to i64
@@ -63,93 +69,117 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
     jumpi v2, bb2, bb3
   bb3:                                            ; preds = bb1
     v19 = ptrtoint ptr<memory> v0 to i256
+    v20 = ne 0, 0
+    v21 = zext i1 v20 to i256
+    v22 = add v21, 9
     jump bb7
   bb7:                                            ; preds = bb3, bb12
-    v20 = phi [bb3: 0], [bb12: v28]
-    v21 = lt v20, 10
-    jumpi v21, bb8, bb9
+    v23 = phi [bb3: 0], [bb12: v42]
+    v24 = lt v23, v22
+    jumpi v24, bb8, bb9
   bb9:                                            ; preds = bb7
     jump bb13
-  bb13:                                           ; preds = bb9, bb15
-    v29 = phi [bb9: 0], [bb15: v46]
-    v30 = phi [bb9: 0], [bb15: v30]
-    v31 = phi [bb9: 0], [bb15: v47]
-    v32 = lt v31, 9
-    jumpi v32, bb16, bb17
-  bb17:                                           ; preds = bb13
-    jump bb14
-  bb14:                                           ; preds = bb17
-    jump bb19
-  bb19:                                           ; preds = bb14, bb21
-    v48 = phi [bb14: v29], [bb21: v48]
-    v49 = phi [bb14: v30], [bb21: v62]
-    v50 = phi [bb14: v31], [bb21: v50]
-    v51 = phi [bb14: 0], [bb21: v63]
-    v52 = lt v51, 10
-    jumpi v52, bb22, bb23
-  bb23:                                           ; preds = bb19
-    jump bb20
-  bb20:                                           ; preds = bb23
-    v64 = insert_value struct0, undef struct0, 0, v48
-    v65 = insert_value struct0, v64, 1, v49
-    ret v65
-  bb22:                                           ; preds = bb19
-    v53 = lt v51, 10
-    v54 = eq v53, false
-    icall panic_if<0x32>, v54
-    v55 = add v51, 3
-    v56 = sload v55 !metadata(storage=offset(v51, 3))
-    v57 = shl v56, 120
-    v58 = and v57, 0xffffffffffffffff000000000000000000000000000000000000000000000000
-    v59 = shr v58, 192
-    v60 = trunc i256 v59 to i64
-    v61 = zext i64 v60 to i256
-    v62 = checked_add uint256, v49, v61
+  bb13:                                           ; preds = bb9, bb14
+    v43 = phi [bb9: 0], [bb14: v46]
+    v44 = lt v43, 1
+    jumpi v44, bb14, bb15
+  bb15:                                           ; preds = bb13
+    jump bb16
+  bb16:                                           ; preds = bb15, bb18
+    v47 = phi [bb15: 0], [bb18: v64]
+    v48 = phi [bb15: 0], [bb18: v48]
+    v49 = phi [bb15: 0], [bb18: v65]
+    v50 = lt v49, 9
+    jumpi v50, bb19, bb20
+  bb20:                                           ; preds = bb16
+    jump bb17
+  bb17:                                           ; preds = bb20
+    jump bb22
+  bb22:                                           ; preds = bb17, bb24
+    v66 = phi [bb17: v47], [bb24: v66]
+    v67 = phi [bb17: v48], [bb24: v80]
+    v68 = phi [bb17: v49], [bb24: v68]
+    v69 = phi [bb17: 0], [bb24: v81]
+    v70 = lt v69, 10
+    jumpi v70, bb25, bb26
+  bb26:                                           ; preds = bb22
+    jump bb23
+  bb23:                                           ; preds = bb26
+    v82 = insert_value struct0, undef struct0, 0, v66
+    v83 = insert_value struct0, v82, 1, v67
+    ret v83
+  bb25:                                           ; preds = bb22
+    v71 = lt v69, 10
+    v72 = eq v71, false
+    icall panic_if<0x32>, v72
+    v73 = add v69, 3
+    v74 = sload v73 !metadata(storage=offset(v69, 3))
+    v75 = shl v74, 120
+    v76 = and v75, 0xffffffffffffffff000000000000000000000000000000000000000000000000
+    v77 = shr v76, 192
+    v78 = trunc i256 v77 to i64
+    v79 = zext i64 v78 to i256
+    v80 = checked_add uint256, v67, v79
+    jump bb27
+  bb27:                                           ; preds = bb25
     jump bb24
-  bb24:                                           ; preds = bb22
+  bb24:                                           ; preds = bb27
+    v81 = checked_add uint256, v69, 1
+    jump bb22
+  bb19:                                           ; preds = bb16
+    v51 = lt v49, 9
+    v52 = eq v51, false
+    icall panic_if<0x32>, v52
+    v53 = div v49, 4
+    v54 = add v53, 0
+    v55 = mod v49, 4
+    v56 = mul v55, 8
+    v57 = sload v54 !metadata(storage=symbolic(v53))
+    v58 = mul v56, 8
+    v59 = shr v57, v58
+    v60 = shl v59, 192
+    v61 = shr v60, 192
+    v62 = trunc i256 v61 to i64
+    v63 = zext i64 v62 to i256
+    v64 = checked_add uint256, v47, v63
     jump bb21
-  bb21:                                           ; preds = bb24
-    v63 = checked_add uint256, v51, 1
-    jump bb19
-  bb16:                                           ; preds = bb13
-    v33 = lt v31, 9
-    v34 = eq v33, false
-    icall panic_if<0x32>, v34
-    v35 = div v31, 4
-    v36 = add v35, 0
-    v37 = mod v31, 4
-    v38 = mul v37, 8
-    v39 = sload v36 !metadata(storage=symbolic(v35))
-    v40 = mul v38, 8
-    v41 = shr v39, v40
-    v42 = shl v41, 192
-    v43 = shr v42, 192
-    v44 = trunc i256 v43 to i64
-    v45 = zext i64 v44 to i256
-    v46 = checked_add uint256, v29, v45
+  bb21:                                           ; preds = bb19
     jump bb18
-  bb18:                                           ; preds = bb16
-    jump bb15
-  bb15:                                           ; preds = bb18
-    v47 = checked_add uint256, v31, 1
+  bb18:                                           ; preds = bb21
+    v65 = checked_add uint256, v49, 1
+    jump bb16
+  bb14:                                           ; preds = bb13
+    v45 = add v43, 12
+    sstore v45, 0 !metadata(storage=offset(v43, 12))
+    v46 = add v43, 1
     jump bb13
   bb8:                                            ; preds = bb7
-    v22 = add v20, 3
-    v23 = lt v20, 9
-    jumpi v23, bb10, bb11
-  bb11:                                           ; preds = bb8
-    sstore v22, 0 !metadata(storage=offset(v20, 3))
-    jump bb12
-  bb10:                                           ; preds = bb8
-    v24 = shl v20, 5
-    v25 = ptradd v0, v24
-    v26 = mload v25
-    v27 = shr v26, 120
-    sstore v22, v27 !metadata(storage=offset(v20, 3))
-    jump bb12
-  bb12:                                           ; preds = bb10, bb11
-    v28 = add v20, 1
+    v25 = mul v23, 1
+    v26 = sub 9, v25
+    v27 = lt v26, 1
+    v28 = select v27, v26, 1
+    jump bb10
+  bb10:                                           ; preds = bb8, bb11
+    v29 = phi [bb8: 0], [bb11: v40]
+    v30 = phi [bb8: 0], [bb11: v39]
+    v31 = lt v29, v28
+    jumpi v31, bb11, bb12
+  bb12:                                           ; preds = bb10
+    v41 = add v23, 3
+    sstore v41, v30 !metadata(storage=offset(v23, 3))
+    v42 = add v23, 1
     jump bb7
+  bb11:                                           ; preds = bb10
+    v32 = add v25, v29
+    v33 = shl v32, 5
+    v34 = ptradd v0, v33
+    v35 = mload v34
+    v36 = shr v35, 120
+    v37 = mul v29, 136
+    v38 = shl v36, v37
+    v39 = or v38, v30
+    v40 = add v29, 1
+    jump bb10
   bb2:                                            ; preds = bb1
     v3 = add v1, 0
     v4 = sload v3 !metadata(storage=symbolic(v1))

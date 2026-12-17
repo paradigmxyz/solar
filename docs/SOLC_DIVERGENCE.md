@@ -1311,25 +1311,6 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   check, which also guards ordinary decoding.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_array_wrapping_range.sol`.
 
-### CODEGEN-025: Writing a value that owns its storage slot clears the dirty padding
-
-- ID: CODEGEN-025
-- Status: intentional
-- Difference: after assembly writes dirty bits into the unused high bits of a
-  slot that holds one value narrower than a word, assigning to that value
-  keeps the bits in `solc`, because `solc` updates the field in place.
-  `solar` writes the whole word and clears them. This covers a state variable
-  or struct field alone in its slot, a mapping value, the only element of a
-  one-element array such as `uint8[1]`, and an element of an array whose
-  elements fill more than half a slot, such as an `address[]`.
-  Loads mask the value either way. A value that shares its slot keeps its
-  neighbors in both compilers.
-- Rationale: the padding belongs to no other value, so the whole-word store
-  needs no `SLOAD` and no mask constant, and is smaller and cheaper than
-  matching `solc`.
-- Coverage: `tests/ui/codegen/run-call/storage/storage_exclusive_slot_padding.sol` and
-  `tests/ui/codegen/lowering/mir/storage-memory/owned_slot_stores.sol`.
-
 ### CODEGEN-026: The heap floor misses slot reads at addresses lowering does not fold
 
 - ID: CODEGEN-026
@@ -1545,14 +1526,11 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   as `sstore(data.slot, 0x40)`, panics with `Panic(0x22)` in `solar` and stays
   untouched in `solc`. Dirty bits are cleared by `solar` and kept by `solc`:
   the padding in the last data word of a long `bytes`, such as `0xaaff..ff`
-  becoming `0xaa00..00` for a 65-byte value, the high byte of a slot that holds
-  `uint8[]` elements, and the high byte of the slot of a struct
-  `{uint8 a; uint256 b}`. A struct whose narrow fields share a slot, such as
-  `{uint8 a; uint8 b}`, keeps the unused bytes in both compilers, as in
-  CODEGEN-025. A copy between distinct slots matches `solc` for the
-  invalid header and for the padding of a long `bytes`: both panic, and both
-  write `0xaa00..00`. Dirty bits in the destination are a different case, which
-  CODEGEN-025 covers. A dirty enum panics as CODEGEN-022 describes.
+  becoming `0xaa00..00` for a 65-byte value, and the high byte of a slot that
+  holds `uint8[]` elements. A struct keeps the unused bytes of its slots in
+  both compilers. A copy between distinct slots matches `solc` for the invalid
+  header and for the padding of a long `bytes`: both panic, and both write
+  `0xaa00..00`. A dirty enum panics as CODEGEN-022 describes.
 - Rationale: only assembly-forged storage changes the stored result, and a slot
   equality check would add a branch to every storage-to-storage copy. No
   ordinary contract assigns a value to itself inside a static call.

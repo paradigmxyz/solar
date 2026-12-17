@@ -1,15 +1,19 @@
 //@ codegen-matrix: standard
-//@ run-call: stateVariable() => 0
-//@ run-call: arrayElement() => 0
-//@ run-call: arrayPush() => 0
-//@ run-call: mappingValue() => 0
-//@ run-call: structField() => 0
-//@ run-call: singleElement() => 0
+//@ run-call: stateVariable() => 79228162514264337593543950335
+//@ run-call: boolVariable() => 0x100
+//@ run-call: arrayElement() => 79228162514264337593543950335
+//@ run-call: arrayPush() => 79228162514264337593543950335
+//@ run-call: arrayPop() => 79228162514264337593543950335
+//@ run-call: mappingValue() => 79228162514264337593543950335
+//@ run-call: structField() => 79228162514264337593543950335
+//@ run-call: structFromMemory() => 79228162514264337593543950335
+//@ run-call: singleElement() => 452312848583266388373324160190187140051835877600158453279131187530910662655
+//@ run-call: deleteValue() => 79228162514264337593543950335
+//@ run-call: compoundAssign() => 0xff
 //@ run-call: sharedSlot() => 7
 
-// A value that owns its slot is written as the whole word, so dirty padding that assembly left
-// above it is cleared. solc updates the field in place and keeps the padding. A value that shares
-// its slot still keeps its neighbors. See CODEGEN-025 in docs/SOLC_DIVERGENCE.md.
+// A write to a value alone in its slot updates only the value's bytes, like solc, and keeps the
+// bits that assembly, a proxy or an older layout left above it.
 contract C {
     address owner;
     address[] addrs;
@@ -22,6 +26,10 @@ contract C {
     uint8[1] single;
     address first;
     uint8 second;
+    uint256 gap0;
+    bool flag;
+    uint256 gap1;
+    uint8 counter;
 
     function stateVariable() external returns (uint256 r) {
         assembly {
@@ -30,6 +38,16 @@ contract C {
         owner = address(1);
         assembly {
             r := shr(160, sload(owner.slot))
+        }
+    }
+
+    function boolVariable() external returns (uint256 r) {
+        assembly {
+            sstore(flag.slot, 0x100)
+        }
+        flag = false;
+        assembly {
+            r := sload(flag.slot)
         }
     }
 
@@ -54,6 +72,19 @@ contract C {
             sstore(keccak256(0, 32), not(0))
         }
         addrs.push(address(2));
+        assembly {
+            mstore(0, addrs.slot)
+            r := shr(160, sload(keccak256(0, 32)))
+        }
+    }
+
+    function arrayPop() external returns (uint256 r) {
+        addrs.push(address(1));
+        assembly {
+            mstore(0, addrs.slot)
+            sstore(keccak256(0, 32), not(0))
+        }
+        addrs.pop();
         assembly {
             mstore(0, addrs.slot)
             r := shr(160, sload(keccak256(0, 32)))
@@ -85,6 +116,16 @@ contract C {
         }
     }
 
+    function structFromMemory() external returns (uint256 r) {
+        assembly {
+            sstore(s.slot, not(0))
+        }
+        s = S(address(1), 2);
+        assembly {
+            r := shr(160, sload(s.slot))
+        }
+    }
+
     function singleElement() external returns (uint256 r) {
         assembly {
             sstore(single.slot, not(0))
@@ -92,6 +133,26 @@ contract C {
         single[0] = 1;
         assembly {
             r := shr(8, sload(single.slot))
+        }
+    }
+
+    function deleteValue() external returns (uint256 r) {
+        assembly {
+            sstore(owner.slot, not(0))
+        }
+        delete owner;
+        assembly {
+            r := shr(160, sload(owner.slot))
+        }
+    }
+
+    function compoundAssign() external returns (uint256 r) {
+        assembly {
+            sstore(counter.slot, 0xff01)
+        }
+        counter += 1;
+        assembly {
+            r := shr(8, sload(counter.slot))
         }
     }
 
