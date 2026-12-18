@@ -13,7 +13,7 @@ use alloy_primitives::U256;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use solar_certify_schema::invariant::{BinOp, CandidateSource, Invariant, LoopCandidate};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The words a leaf reads: a back edge's header words; an exit's path facts, output-byte words and
 /// storage writes (keys and values), which `halt_goals_w` compares with the property's.
@@ -526,6 +526,24 @@ fn decimal(bytes: &[u8]) -> String {
 }
 
 impl End {
+    // A concrete call starts with zero storage. Writes.store uses the first match, so a zero
+    // shadows older writes to the same slot. Neither a write of the initial value nor the order
+    // of writes to distinct slots distinguishes two observations.
+    fn storage(&self) -> BTreeMap<U256, U256> {
+        let mut slots = BTreeMap::new();
+        for &(key, value) in &self.writes {
+            slots.entry(key).or_insert(value);
+        }
+        slots.retain(|_, v| !v.is_zero());
+        slots
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        self.success != other.success
+            || self.output != other.output
+            || self.storage() != other.storage()
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "success": self.success,
@@ -628,7 +646,7 @@ pub fn concrete_cex(
         }
         let Some(Out::Exit { tree }) = o else { return Ok(None) };
         let (end, want) = (eval_tree(tree, &vals)?, eval_tree(t, args)?);
-        Ok((end != want).then(|| Counterexample {
+        Ok(end.differs(&want).then(|| Counterexample {
             call: args.clone(),
             iterations: steps,
             mir: end,

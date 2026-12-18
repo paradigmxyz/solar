@@ -264,6 +264,38 @@ pub(crate) struct Layout {
 
 /// The turned blocks and each labelled block's offset, matched against the code.
 pub(crate) fn layout(blocks: &[Vec<I>], code: &[u8]) -> Result<Layout, String> {
+    match_layout(blocks, code, None)
+}
+
+/// Recover explicit transfers to the next block. At -Onone, `jump_falls_through` keeps
+/// the instruction of an internal call. Its function-entry metadata isn't in the stage
+/// document; look for PUSH next; JUMP immediately before next's JUMPDEST instead.
+/// The Lean byte walk and stack checker still check the whole proposed layout.
+pub(crate) fn explicit_transfers(program: &Program, code: &[u8]) -> Result<Program, String> {
+    let mut retained = Vec::new();
+    match_layout(&blocks(program), code, Some(&mut retained))?;
+    let mut view = program.clone();
+    for b in retained {
+        // The last jump now emits its items. Its unreachable fallthrough is elided.
+        // `Universal.Layout.block_view` proves this view preserves every machine step.
+        let instrs = &mut view.blocks[b].instrs;
+        instrs.push(instrs.last().expect("a retained jump").clone());
+    }
+    Ok(view)
+}
+
+fn jumps_to_successor(code: &[u8], ops: &[(usize, u8)]) -> bool {
+    let &[(pc, 0x60..=0x7f), (jump, 0x56), (dest, 0x5b), ..] = ops else {
+        return false;
+    };
+    U256::from_be_slice(&code[pc + 1..jump]) == U256::from(dest)
+}
+
+fn match_layout(
+    blocks: &[Vec<I>],
+    code: &[u8],
+    mut retained: Option<&mut Vec<usize>>,
+) -> Result<Layout, String> {
     let n = blocks.len();
     let final_branch = |b: usize| {
         let instrs = &blocks[b];
@@ -316,10 +348,53 @@ pub(crate) fn layout(blocks: &[Vec<I>], code: &[u8]) -> Result<Layout, String> {
                 break;
             }
             if dropped(blocks, b, k) {
+                if let Some(kept) = &mut retained
+                    && matches!(i, I::Jump(_))
+                    && jumps_to_successor(code, &ops[pos..])
+                {
+                    kept.push(b);
+                    labelled.insert(b + 1);
+                    take(&mut pos, 2)?;
+                }
                 break;
             }
             take(&mut pos, i.lower_len())?;
         }
     }
     Ok(Layout { turned, offsets, labelled })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapbox::{assert_data_eq, str};
+    use solar_certify_schema::stage::evm::Block;
+
+    #[test]
+    fn explicit_call_layout() {
+        let p = Program {
+            blocks: vec![
+                Block { label: 10, instrs: vec![Instr::Jump { target: 1 }] },
+                Block { label: 99, instrs: vec![Instr::Stop] },
+            ],
+        };
+        // Implicit successor, explicit successor, padded PUSH, bad offset, wrong opcode.
+        let cases: &[&[u8]] = &[
+            &[],
+            &[0x60, 3, 0x56, 0x5b],
+            &[0x61, 0, 4, 0x56, 0x5b],
+            &[0x60, 2, 0x56, 0x5b],
+            &[0x60, 3, 0x57, 0x5b],
+        ];
+        let mut rows = Vec::new();
+        for code in cases {
+            let view = explicit_transfers(&p, code).unwrap();
+            let layout = layout(&blocks(&view), code).unwrap();
+            rows.push((view.blocks[0].instrs.len(), layout.offsets));
+        }
+        assert_data_eq!(
+            format!("{rows:?}"),
+            str!["[(1, [0, 0]), (2, [0, 3]), (2, [0, 4]), (1, [0, 0]), (1, [0, 0])]"]
+        );
+    }
 }

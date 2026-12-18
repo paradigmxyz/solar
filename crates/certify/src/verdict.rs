@@ -201,6 +201,13 @@ pub enum Outcome {
         /// The inputs commit.
         inputs: String,
     },
+    /// A translation request, with no assertion about a proof or a Lean checkout.
+    Staged {
+        /// The staged request's path.
+        request: String,
+        /// SHA-256 of those exact bytes.
+        digest: String,
+    },
     /// A replay gave the recorded outputs.
     Replayed {
         /// The fresh run's status (`CERTIFIED`, `COMPILED`...).
@@ -242,7 +249,7 @@ impl Outcome {
             Self::Replayed { status, .. } => tier_status(&status.to_lowercase()),
             Self::Blocked(_) | Self::LifecycleBlocked { .. } => Status::Blocked,
             Self::Unsupported(_) => Status::Unsupported,
-            Self::Prepared { .. } => Status::Prepared,
+            Self::Prepared { .. } | Self::Staged { .. } => Status::Prepared,
             Self::BelowTier { .. }
             | Self::Rejected(_)
             | Self::Refuted { .. }
@@ -278,7 +285,8 @@ impl Outcome {
             | Self::LoopTier { .. }
             | Self::LifecycleCertified { .. }
             | Self::Replayed { .. }
-            | Self::Prepared { .. } => 0,
+            | Self::Prepared { .. }
+            | Self::Staged { .. } => 0,
             Self::Rejected(_) | Self::Refuted { .. } => 1,
             Self::BelowTier { .. } | Self::LifecycleBlocked { .. } => 2,
             Self::Blocked(_) => 3,
@@ -359,6 +367,11 @@ impl Outcome {
             Self::Unsupported(detail) => format!("UNSUPPORTED-lifecycle: kernel: {detail}"),
             Self::Prepared { lean_dir, inputs } => {
                 format!("PREPARED: {lean_dir} at {inputs} (no proof run)")
+            }
+            Self::Staged { request, digest } => {
+                format!(
+                    "PREPARED: {request} sha256 {digest} (translation inputs only; no proof run)"
+                )
             }
             Self::Replayed { status, dir, fresh } => format!(
                 "{status}: replay of {dir}: a fresh cold run from the same pinned source/build inputs gave identical checked outputs ({fresh})"
@@ -651,6 +664,12 @@ mod tests {
                 inputs: "abc123".into()
             }),
             str!["0 PREPARED: /w/solidity-lean at abc123 (no proof run)"]
+        );
+        let staged = Outcome::Staged { request: "/r/request.json".into(), digest: "abc".into() };
+        assert_eq!(staged.status(), Status::Prepared);
+        assert_data_eq!(
+            show(&staged),
+            str!["0 PREPARED: /r/request.json sha256 abc (translation inputs only; no proof run)"]
         );
     }
 

@@ -12,7 +12,8 @@ use crate::{
     util::{self, HeldDir, HeldExe, sha256},
 };
 use solar_certify_schema::{
-    Body, Kind, Sha256,
+    Body, Hex, Int, Kind, Sha256,
+    creation::{self, CreationCode},
     lean::{LeanReport, ReplayReceipt, TheoremStatus},
     manifest::{SourceFile, StageManifest},
     request::{CertifyRequest, DocumentRef, LeanOptions, Tier},
@@ -305,6 +306,47 @@ pub fn bin_runtime(what: &str, json: &str, key: &str) -> Result<String> {
     }
 }
 
+/// Parse only static constructor words, without truncation, wrapping or padding.
+pub(crate) fn constructor_words(text: &str) -> Result<Vec<Int>> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let words = text
+        .split(',')
+        .map(str::parse)
+        .collect::<std::result::Result<Vec<Int>, _>>()
+        .map_err(Error::refused)?;
+    creation::args_hex(&words).map_err(Error::refused)?;
+    Ok(words)
+}
+
+/// The creation bytes of the exact runtime target, not a same-name imported contract.
+fn init_code(output: &str, key: &str) -> Result<Hex> {
+    let json = serde_json::from_str::<serde_json::Value>(output)
+        .map_err(|e| Error::refused(format!("invalid creation output: {e}")))?;
+    json.get("contracts")
+        .and_then(|c| c.get(key))
+        .and_then(|c| c.get("bin"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| Error::refused(format!("no creation bytecode (bin) for {key}")))?
+        .parse()
+        .map_err(Error::refused)
+}
+
+fn creation_document(
+    plain: &str,
+    exported: &str,
+    key: &str,
+    contract: &str,
+    words: &[Int],
+) -> Result<CreationCode> {
+    let code = init_code(plain, key)?;
+    if code != init_code(exported, key)? {
+        return Err(Error::refused("-Zemit-lean-stages changed the creation bytecode"));
+    }
+    CreationCode::new(contract, code, words).map_err(Error::refused)
+}
+
 /// Where a run's files live, relative to its directory (the run's `Certified/NAME`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -451,6 +493,7 @@ pub fn compile_and_export(
     options: &[String],
     layout: &Layout,
     closure: Option<&Closure>,
+    init_args: Option<&[Int]>,
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
     // A closure's remappings come first among solar's arguments, then the run's options.
@@ -462,7 +505,13 @@ pub fn compile_and_export(
     let mut arguments = closure.map(Closure::remapping_args).unwrap_or_default();
     arguments.extend(options.iter().cloned());
     let options = arguments.as_slice();
-    let plain = solar.compile(cwd, source, options, &[])?;
+    // Request both artifacts in each of the same two compiles. A separate third compile
+    // would not establish which creation bytes accompanied the checked export.
+    let mut extra = Vec::new();
+    if init_args.is_some() {
+        extra.push("--emit=bin".to_owned());
+    }
+    let plain = solar.compile(cwd, source, options, &extra)?;
     if plain.status != 0 {
         let _ = stderr.write_all(plain.stderr.as_bytes());
         return Err(Error::refused(format!(
@@ -519,6 +568,7 @@ pub fn compile_and_export(
     if let Some(prefix) = export_namespace(&inputs.join("shape.json"), run, &contract)? {
         flags.push(format!("-Zlean-stages-namespace={prefix}"));
     }
+    flags.extend(extra);
     let exported = solar.compile(cwd, source, options, &flags)?;
     if exported.status != 0 {
         let errors: Vec<&str> =
@@ -547,6 +597,9 @@ pub fn compile_and_export(
     if with_flags != bytecode {
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
+    let creation = init_args
+        .map(|words| creation_document(&plain.stdout, &exported.stdout, &key, &contract, words))
+        .transpose()?;
     if !pinned {
         check_pin(inputs, run, &bytecode)?;
     }
@@ -595,6 +648,14 @@ pub fn compile_and_export(
         let digest = sha256(text.as_bytes());
         exports.insert(rel.clone(), digest);
         documents.push(DocumentRef { kind, path: rel, sha256: digest });
+    }
+    if let Some(doc) = creation {
+        let path = "creation_code.json".to_string();
+        let text = doc.try_write()?;
+        let sha256 = sha256(text.as_bytes());
+        util::write(&dir.join(&path), text)?;
+        exports.insert(path.clone(), sha256);
+        documents.push(DocumentRef { kind: Kind::CreationCode, path, sha256 });
     }
     Ok(Export {
         contract,
@@ -1230,6 +1291,14 @@ pub fn request_inputs(
     Ok(inputs)
 }
 
+/// The machine-readable handoff to an independent checker. Use the digest the driver
+/// checked through its handle, not a fresh hash of whatever occupies the path later.
+/// A path that cannot be represented in JSON has no handoff, never a lossy one.
+pub fn prepared_input(path: &Path, digest: Sha256) -> Option<String> {
+    let file = path.to_str()?;
+    Some(serde_json::json!({ "file": file, "sha256": digest.to_string() }).to_string())
+}
+
 #[cfg(test)]
 /// The fixture request, written in `run` with every file it names, its source, its documents
 /// and the stages of its stage manifest, each with the digest the request or the manifest
@@ -1399,6 +1468,39 @@ spec.json
             "the replay's shards checked more proofs than a count can hold"
         );
         assert_ne!(decide(Tier::Certified, &report, Some(&r), &p, &[]), Status::Certified);
+    }
+
+    #[test]
+    fn creation_binds_origin_words_and_plain_output() {
+        let output = r#"{"contracts":{"a.sol:C":{"bin":"6001"},"else.sol:C":{"bin":"6002"}}}"#;
+        let words = constructor_words("0,42").unwrap();
+        let check = |a, b| creation_document(a, b, "a.sol:C", "C", &words);
+        let doc = check(output, output).unwrap();
+        assert_eq!(doc.init_hex.0, [0x60, 1]);
+        assert_eq!(doc.args_hex.0.len(), 64);
+        assert_eq!(doc.args_hex.0[63], 42);
+        assert!(doc.args_hex.0[..63].iter().all(|b| *b == 0));
+        let changed = output.replace("6001", "6002");
+        assert!(check(output, &changed).is_err());
+        for invalid in [
+            r#"{}"#,
+            r#"{"contracts":{"a.sol:C":{"bin":null}}}"#,
+            r#"{"contracts":{"a.sol:C":{"bin":""}}}"#,
+            r#"{"contracts":{"a.sol:C":{"bin":"1"}}}"#,
+        ] {
+            assert!(check(invalid, invalid).is_err());
+        }
+        assert_eq!(constructor_words("").unwrap(), []);
+        for bad in [
+            "-1",
+            "1,",
+            "1,,3",
+            "0x1",
+            "1 2",
+            "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        ] {
+            assert!(constructor_words(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1936,7 +2038,9 @@ verdict.json
     fn runs_the_solar_opened() {
         let tmp = tempfile::tempdir().unwrap();
         let (bin, moved) = (tmp.path().join("bin"), tmp.path().join("moved"));
-        let echo = std::fs::read("/bin/echo").unwrap();
+        // A multicall /bin/echo may dispatch on argv[0] and reject the name "solar".
+        // Use the descriptor path for a script, just like the planted executable below.
+        let echo = "#!/bin/sh\nprintf '%s\\n' \"$*\"\n";
         util::write_executable(&bin.join("solar"), echo, 0o755);
         let solar = Solar { exe: HeldExe::open(&bin.join("solar")).unwrap() };
         std::fs::rename(&bin, &moved).unwrap();
@@ -1944,6 +2048,7 @@ verdict.json
         let planted = format!("#!/bin/sh\necho 'Commit SHA: {commit}'\n");
         util::write_executable(&bin.join("solar"), planted, 0o755);
         let out = solar.compile(tmp.path(), "A.sol", &["-Ogas".into()], &[]).unwrap();
+        assert_eq!(out.status, 0, "{}", out.stderr);
         assert_eq!(out.stdout, "A.sol -Ogas --emit=bin-runtime\n");
         let e = crate::provenance::solar_commit(&solar.exe, None).unwrap_err().to_string();
         assert!(e.contains("cannot read the compiler commit"), "{e}");
@@ -1985,6 +2090,19 @@ verdict.json
             str![
                 "no facts documents for E2: 2 contracts of the closure are named E2 (Entry.sol, lib/Lib.sol), and the exporter writes documents for none of them"
             ]
+        );
+    }
+
+    #[test]
+    fn prepared_input_is_one_record() {
+        let path = Path::new("test dir/one\"\nsecond/certify_request.json");
+        let line = prepared_input(path, sha256(b"abc")).unwrap();
+        assert_eq!(line.lines().count(), 1);
+        let record: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(record["file"], path.to_str().unwrap());
+        assert_data_eq!(
+            record["sha256"].as_str().unwrap(),
+            str!["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"]
         );
     }
 }

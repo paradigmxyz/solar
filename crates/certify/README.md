@@ -10,6 +10,62 @@ schema documents, those stay and the Lean-text outputs keep working.
 Lean and the driver talk through files only: the driver reads Lean's answers from `lean_report`
 and `replay_receipt` documents, never from Lean's output.
 
+## Source-to-bytecode translation
+
+Use [scripts/translate](../../scripts/translate) from this repository to
+check a compilation, save the proof, and replay it in a separate process.
+This is not the release tier. `run --tier compiled --prepare-translation`
+is an input producer only; its successful exit is **not** a proof.
+
+Use Linux with Python 3.10+, a clean checkout of each repository, the
+pinned solc 0.8.35 and Lean toolchain, and trusted build directories. Run
+from the compiler root. Use a new directory for the checker, not the
+exporter's optional `SOLIDITY_LEAN_DIR`. The
+[translation pin](../../tools/certify/solidity-lean.translation.rev)
+selects this command only. It does not move either historical driver pin.
+
+```bash
+export LEAN_NUM_THREADS=1
+unset SOLIDITY_LEAN_DIR LEAN LEAN_PATH
+out=$(mktemp -d)
+checker="$out/solidity-lean"
+git clone https://github.com/paradigmxyz/solidity-lean.git "$checker"
+git -C "$checker" switch --detach "$(cat tools/certify/solidity-lean.translation.rev)"
+(
+    cd "$checker"
+    lake exe cache get
+    lake build -KleanMemory=9000 Certify.Translation.Main Certify.Translation.Entry
+)
+SOLAR_BUILD_PROVENANCE=1 VERGEN_IDEMPOTENT=0 cargo build --locked --release \
+    -p solar-compiler --bin solar -p solar-certify --bin solar-certify \
+    -p solar-verify --bin solar-verify
+export SOLAR="$PWD/target/release/solar" SOLAR_CERTIFY="$PWD/target/release/solar-certify"
+export SOLC=/absolute/path/to/solc-0.8.35
+cases=tools/certify/examples/lifecycle
+scripts/translate "$checker" "$cases/ImmutableCtor.sol" --contract ImmutableCtor \
+    --from-source --emit-deployed 37 --out "$out/immutable"
+scripts/translate "$checker" "$cases/LoopRuntime.sol" --contract LoopRuntime \
+    --from-source --creation 8 --out "$out/loop"
+```
+
+The first command checks the linked runtime installed by the constructor,
+not the zero-filled template. It writes `runtime.bin` only after replay and
+a uniform sufficient gas bound. The second checks deployment and later
+calls with a per-call gas bound. The input `8` sets the initial limit; it
+does not bound the loop argument. Both check one creation frame, not a
+transaction or every constructor input. Neither statement is a theorem
+about every program the compiler accepts.
+
+Keep the reported `inputs_sha256` separately. To verify independently
+with the same trusted checker, use
+`scripts/translate "$checker" verify "$out/loop/store" "$INPUTS_SHA256"`.
+Do not take the expected digest from the supplied store. The verifier
+checks the proof terms against the requested statement and reconstructs
+the final module. Never import a received module. The checkout check
+does not authenticate ignored build artifacts, executables or the host.
+See the [checker guide](https://github.com/paradigmxyz/solidity-lean/blob/507d4b58246089b810902851938227e7aaa6b946/scripts/translation/README.md)
+for checker locking, trust assumptions, statements and exit codes.
+
 ## Usage
 
 ```bash

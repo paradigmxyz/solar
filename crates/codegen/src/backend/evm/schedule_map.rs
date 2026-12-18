@@ -21,7 +21,7 @@ use crate::{
     backend::assembler::{Assembler, DeferredAllocResolution, Label},
     mir::{BlockId, Function, FunctionId, InstId, ValueId},
 };
-use solar_data_structures::index::IndexVec;
+use solar_data_structures::{index::IndexVec, map::FxHashMap};
 
 /// A position in the EVM IR: a block and the index of an instruction in it.
 pub(crate) type Position = (ir::BlockId, usize);
@@ -93,6 +93,9 @@ pub(crate) struct FunctionMap {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScheduleMap {
     pub(crate) functions: Vec<FunctionMap>,
+    /// A heap floor for an earlier MIR read that did not survive scheduling. An absent
+    /// key has no reaching entry; `None` means that two entries disagree.
+    pub(crate) earlier_floors: FxHashMap<FunctionId, Option<u64>>,
 }
 
 impl ScheduleMap {
@@ -132,8 +135,40 @@ impl ScheduleMap {
             }
         }
     }
+
+    /// Records an entry's final floor for the functions that run under it. An earlier
+    /// read can name one word only if all those entries agree, in any traversal order.
+    pub(crate) fn record_floor(&mut self, function: FunctionId, floor: u64) {
+        self.earlier_floors
+            .entry(function)
+            .and_modify(|word| *word = word.filter(|&old| old == floor))
+            .or_insert(Some(floor));
+    }
 }
 
 /// The instructions a dynamically placed allocation expands to: see
 /// [`Assembler::finish_evm_ir`](crate::backend::assembler::Assembler).
 const DYNAMIC_ALLOCATION_LEN: usize = 7;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_floor_requires_an_agreeing_entry() {
+        let f = FunctionId::from_usize(0);
+        let g = FunctionId::from_usize(1);
+        for [x, y] in [[128, 192], [192, 128]] {
+            let mut map = ScheduleMap::default();
+            assert!(!map.earlier_floors.contains_key(&f));
+            map.record_floor(f, x);
+            map.record_floor(f, x);
+            assert_eq!(map.earlier_floors[&f], Some(x));
+            map.record_floor(f, y);
+            map.record_floor(f, x);
+            map.record_floor(g, y);
+            assert_eq!(map.earlier_floors[&f], None);
+            assert_eq!(map.earlier_floors[&g], Some(y));
+        }
+    }
+}

@@ -213,6 +213,11 @@ pub enum Cmd {
     /// binding, runs the refusing controls and writes the binding report. Exits 0 only when the
     /// report is ok.
     Bind(Box<BindArgs>),
+    /// Suggests an invariant for a cut computed by Lean, read from stdin. Never a proof.
+    InferLoop {
+        /// The local z3 executable. Never taken from the input.
+        z3: PathBuf,
+    },
 }
 
 /// The arguments of `bind`.
@@ -353,6 +358,15 @@ pub struct RunArgs {
     /// Stops after the request: prints the PREPARED line, runs no proof.
     #[arg(long)]
     pub prepare_only: bool,
+    /// Prepares inputs for the independent translation checker, not a proof or a release.
+    /// Requires --tier compiled. Uses private, fresh inputs unless SOLIDITY_LEAN_DIR
+    /// explicitly selects a pinned checkout. Never prepares a release verdict.
+    #[arg(long, conflicts_with_all = ["prepare_only", "no_negatives", "loops"])]
+    pub prepare_translation: bool,
+    /// Also bind creation code and comma-separated unsigned decimal ABI words.
+    /// Use --init-args= for a zero-argument constructor. Runs no proof or transaction.
+    #[arg(long, value_name = "WORDS", require_equals = true, requires = "prepare_translation")]
+    pub init_args: Option<String>,
     /// Skips the negative controls, a caveat that keeps the run below CERTIFIED.
     #[arg(long)]
     pub no_negatives: bool,
@@ -362,6 +376,9 @@ pub struct RunArgs {
     /// solar's options; default: the run's options file, else -Ogas --evm-version osaka.
     #[arg(last = true, allow_hyphen_values = true)]
     pub options: Vec<String>,
+    /// Bind a spec_export for this file or exact import closure. Not a proof.
+    #[arg(long, value_name = "JSON", requires = "prepare_translation")]
+    pub policy: Option<PathBuf>,
 }
 
 /// Runs the binary with the process's arguments and environment.
@@ -383,6 +400,7 @@ pub fn main() -> ExitCode {
         Cmd::Hold { exec_fd, argv } => step::hold(exec_fd, &argv),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
         Cmd::Bind(args) => bind_command(&root, &env, &args, &mut stderr),
+        Cmd::InferLoop { z3 } => crate::advice::suggest(&z3, std::io::stdin().lock(), &mut stdout),
     };
     match result {
         Ok(exit) => ExitCode::from(u8::try_from(exit).unwrap_or(1)),
@@ -562,8 +580,16 @@ pub fn provenance_caveats(
     if !dirty.is_empty() {
         caveats.push(provenance::Caveats::solidity_lean_dirty(&dirty));
     }
+    caveats.extend(compiler_caveats(root, env, solar_sha)?);
+    Ok(caveats)
+}
+
+/// Check the compiler even when no Lean checkout participates in preparation.
+fn compiler_caveats(root: &Path, env: &Env, solar_sha: &str) -> Result<Vec<String>> {
+    let mut caveats = Vec::new();
     caveats.extend(
-        provenance::solar_checkout_caveat(root).map_err(|e| tree("the solar checkout", e))?,
+        provenance::solar_checkout_caveat(root)
+            .map_err(|e| Error::refused(format!("clean_tree on the solar checkout fails: {e}")))?,
     );
     let built = env.get("SOLAR").is_none() && env.get("CERTIFY_SKIP_BUILD").is_none();
     caveats.extend(provenance::Caveats::solar_digest(
@@ -821,6 +847,12 @@ pub fn run_prepare(
     if args.tier == TierArg::OpenFunctional {
         return Err(Error::refused(OPEN_TIER_REFUSED));
     }
+    if args.prepare_translation && args.tier != TierArg::Compiled {
+        return Err(Error::refused("--prepare-translation requires --tier compiled"));
+    }
+    let init_args = args.init_args.as_deref().map(run::constructor_words).transpose()?;
+    // Read the chosen policy once. The translation driver pins these bytes independently.
+    let policy = args.policy.as_deref().map(util::read).transpose()?;
     let mut caveats = check_env(env)?;
     // The run's input: one source file, or a frozen closure checked whole before anything else.
     let input = match (&args.file, &args.closure) {
@@ -860,12 +892,23 @@ pub fn run_prepare(
     {
         return Err(Error::refused(format!("--loops {l} is not a number")));
     }
+    let isolated = args.prepare_translation && env.get("SOLIDITY_LEAN_DIR").is_none();
+    if isolated {
+        for key in ["CERTIFY_PIN_BASE", "CERTIFY_EXAMPLES"] {
+            if env.get(key).is_some() {
+                return Err(Error::refused(format!(
+                    "{key} needs SOLIDITY_LEAN_DIR for translation"
+                )));
+            }
+        }
+    }
     let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
     // NOTE: without SOLIDITY_LEAN_DIR, step 1 resets the driver's own checkout (`git checkout
     // --force`, then `git clean -fdx`), which deletes an untracked closure in it, such as one an
     // earlier run left under its `Certified/`, before the run reads it again: a closure that
     // overlaps that checkout is refused before the checkout is touched.
     if let RunInput::Closure(dir, _) = &input
+        && !isolated
         && env.get("SOLIDITY_LEAN_DIR").is_none()
     {
         let owned = root.join(pins::OWNED_CHECKOUT);
@@ -879,23 +922,39 @@ pub fn run_prepare(
         }
     }
 
-    let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
     let run_rel = format!("{examples}/{name}");
-    let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
-    for note in &co.notes {
-        let _ = writeln!(err, "{note}");
-    }
-    if let Some(line) = co.provenance_line(&run_rel) {
-        let _ = writeln!(out, "{line}");
-    }
-    caveats.extend(co.caveat());
-    let lean_dir = co.dir.clone();
-    let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
+    // The independent checker needs a data handoff, not a second checkout. Keep
+    // the scratch directory alive through both compiles and the request checks.
+    // Even concurrent runs of the same name cannot inherit a bytecode pin,
+    // options file or source from each other. An explicit checkout still uses
+    // the ordinary pin, provenance and confinement checks.
+    let scratch;
+    let work;
+    let (checkout, work_dir) = if isolated {
+        let _ = writeln!(out, "== 1. fresh translation inputs");
+        let parent = util::confined_dir(root, Path::new(run::RUNS_DIR))?;
+        scratch = Store::new_in(parent.path(), "inputs")?;
+        work = util::HeldDir::inherited(scratch.fd())?;
+        (None, work.path().to_path_buf())
+    } else {
+        let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
+        let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
+        for note in &co.notes {
+            let _ = writeln!(err, "{note}");
+        }
+        if let Some(line) = co.provenance_line(&run_rel) {
+            let _ = writeln!(out, "{line}");
+        }
+        caveats.extend(co.caveat());
+        let dir = co.dir.clone();
+        let _ = writeln!(out, "solidity-lean {} at {}", co.head, dir.display());
+        (Some(co), dir)
+    };
     // NOTE: the run directory, which holds the run's inputs, is confined to the checkout before
     // anything is written to it, the source copy first: none of its components may be a symbolic
     // link, and it stays open, so every read and write of the inputs goes through the directory
     // that was checked and none lands outside the checkout when it is moved or linked afterwards.
-    let held = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
+    let held = util::confined_dir(&work_dir, Path::new(&run_rel))?;
     let inputs = held.path();
     // What solar compiles: the run's copy of its source, relative to the checkout, or a closure's
     // entry, relative to the run's copy of the closure (`inputs/closure`), which replaces any
@@ -995,7 +1054,11 @@ pub fn run_prepare(
     let solar_identity = solar.exe.identity()?;
     let solar_sha256 = solar.exe.sha256()?;
     let solar_sha = solar_sha256.to_string();
-    caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
+    if checkout.is_some() {
+        caveats.extend(provenance_caveats(root, &work_dir, env, &solar_sha)?);
+    } else {
+        caveats.extend(compiler_caveats(root, env, &solar_sha)?);
+    }
     let _ = writeln!(out, "solar sha256 {solar_sha}");
     let _ =
         writeln!(out, "== 3. compile {shown_source} and export its stages ({})", options.join(" "));
@@ -1015,7 +1078,7 @@ pub fn run_prepare(
     staging.mkdir(RUN_REPLAY)?;
     let export = run::compile_and_export(
         &solar,
-        &lean_dir,
+        &work_dir,
         &run_rel,
         inputs,
         dir,
@@ -1024,6 +1087,7 @@ pub fn run_prepare(
         &options,
         &layout,
         closure,
+        init_args.as_deref(),
         err,
     )?;
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
@@ -1075,8 +1139,23 @@ pub fn run_prepare(
         invariants: false,
         closure: closure.is_some(),
     };
-    let envelope = generic::envelope(&facts, &iface, &generic_opts);
-    let mut blocked = match envelope.blocked() {
+    let proposal = match (args.prepare_translation, init_args.is_some()) {
+        (true, true) => inputs::Proposal::Creation,
+        (true, false) => inputs::Proposal::Runtime,
+        (false, _) => inputs::Proposal::Ordinary,
+    };
+    let envelope = generic::envelope_for(
+        &facts,
+        &iface,
+        &generic_opts,
+        proposal == inputs::Proposal::Creation,
+    );
+    let reasons = if args.prepare_translation {
+        envelope.blocked_for_translation()
+    } else {
+        envelope.blocked()
+    };
+    let mut blocked = match reasons {
         Some(b) => Some(b),
         None => generic::bytecode_blocked(&export.bytecode).map_err(Error::refused)?,
     };
@@ -1087,7 +1166,7 @@ pub fn run_prepare(
     if blocked.is_none() {
         let stages = dir.join(layout.stage_manifest(&export.contract));
         let stages = stages.parent().expect("a file has a parent");
-        match inputs::asm_cert(dir, stages)? {
+        match inputs::asm_cert_with(dir, stages, proposal)? {
             inputs::Asm::Blocked(b) => blocked = Some(b),
             inputs::Asm::Cert(doc, why) => {
                 if let Some(why) = why {
@@ -1133,18 +1212,35 @@ pub fn run_prepare(
     request.routes = routes;
     request.constructor_widths = generic::constructor_widths(&envelope);
     request.documents.extend(asm_doc);
+    if args.prepare_translation {
+        request.documents.push(inputs::schedule(&staging, &layout, &export.contract)?);
+        if let Some(words) = init_args {
+            request.constructor_args = words;
+        }
+        if let Some(bytes) = policy {
+            request.documents.push(inputs::policy(
+                &staging,
+                &bytes,
+                &export.contract,
+                util::sha256(&source_bytes),
+                closure,
+                export.manifest.bytecode.sha256,
+            )?);
+        }
+    }
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
     // without the pinned solc stops here, before its request.
     // NOTE: solc and the run's Lean toolchain run as copies in a store of the checkout's `.lake`,
     // kept until the run ends, so what the run checked is what runs.
-    let lake_dir = lean_dir.join(".lake");
+    let lake_dir = work_dir.join(".lake");
     std::fs::create_dir_all(&lake_dir)
         .map_err(|e| Error::io(format!("making {}", lake_dir.display()), e))?;
     let run_store = Store::new_in(&lake_dir, "certify-store")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let solc_path = env.get("SOLC").map(PathBuf::from);
+    let lean_root = checkout.as_ref().map(|co| co.dir.as_path());
     let solc_bin =
-        solc::find_solc(solc_path.as_deref(), Some(&lean_dir), home.as_deref(), &pins_doc.solc)?;
+        solc::find_solc(solc_path.as_deref(), lean_root, home.as_deref(), &pins_doc.solc)?;
     let out_path = dir.join("solc_ast.json");
     match closure {
         // A closure run's solc_ast carries the listing and every unit, and binds the request's
@@ -1181,15 +1277,22 @@ pub fn run_prepare(
     staging.check_digest(Path::new(&layout.request), &request_sha256)?;
     staging.check_named()?;
     let _ = writeln!(out, "request: {staged}/{}", layout.request);
-    let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     let names = |record: Option<String>| verdict::Names {
         name: name.clone(),
         contract: Some(export.contract.clone()),
         record,
         ..Default::default()
     };
-    if args.prepare_only {
-        let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
+    if args.prepare_only || args.prepare_translation {
+        let outcome = if args.prepare_translation {
+            Outcome::Staged {
+                request: format!("{staged}/{}", layout.request),
+                digest: request_sha256.to_string(),
+            }
+        } else {
+            let (_, head) = git(&work_dir, &["rev-parse", "HEAD"])?;
+            Outcome::Prepared { lean_dir: work_dir.display().to_string(), inputs: head }
+        };
         let verdict = verdict::verdict(&outcome, &names(None));
         // PREPARED only once the final checks pass: the request's inputs pass the very check
         // each step's loader makes (run::request_inputs): the request, its source, every
@@ -1199,11 +1302,19 @@ pub fn run_prepare(
         run::request_inputs(&staging, Path::new(&layout.request), &request_sha256)?;
         staging.check_named()?;
         util::write(&dir.join(&layout.verdict), verdict.clone().try_write()?)?;
+        if args.prepare_translation {
+            let input = run::prepared_input(&staging.shown().join(&layout.request), request_sha256)
+                .ok_or_else(|| Error::refused("the staged input path is not UTF-8"))?;
+            let _ = writeln!(out, "prepared-input: {input}");
+        }
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
 
     let _ = writeln!(out, "== 4. Lean");
+    let co = checkout.ok_or_else(|| Error::refused("no pinned checkout for the proof"))?;
+    let lean_dir = co.dir.clone();
+    let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
     caveats.extend(argument_caveats(args));
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     // NOTE: no lake process starts before its builds are admitted: CERTIFY_LAKE_JOBS Lean processes
@@ -1689,6 +1800,78 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         // NOTE: the refusal names itself since the solar checks moved to the provenance module.
         let e = e.to_string();
         if e.ends_with("no solar binary at /nonexistent-solar") { Ok(printed) } else { Err(e) }
+    }
+
+    #[test]
+    fn creation_requires_explicit_translation_preparation() {
+        let run = ["solar-certify", "run", "input.sol", "--tier", "compiled"];
+        for (flag, expected) in [("--init-args=", ""), ("--init-args=4,12", "4,12")] {
+            assert!(Cli::try_parse_from(run.into_iter().chain([flag])).is_err());
+            let Cmd::Run(args) =
+                Cli::parse_from(run.into_iter().chain(["--prepare-translation", flag])).command
+            else {
+                unreachable!("a run")
+            };
+            assert_eq!(args.init_args.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn translation_input_does_not_request_a_proof() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opt = ["solar-certify", "run", "foo.sol", "--prepare-translation"];
+        for conflict in [&["--prepare-only"][..], &["--loops", "2"], &["--no-negatives"]] {
+            assert!(Cli::try_parse_from(opt.iter().chain(conflict)).is_err());
+        }
+        let Cmd::Run(args) = Cli::parse_from(opt).command else { unreachable!("a run") };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let e = run_prepare(tmp.path(), &env(&[]), &args, &[], &mut out, &mut err).unwrap_err();
+        assert_eq!(e.to_string(), "--prepare-translation requires --tier compiled");
+        assert!(out.is_empty() && err.is_empty());
+    }
+
+    #[test]
+    fn translation_stages_without_resetting_a_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("foo.sol");
+        let owned = root.join(pins::OWNED_CHECKOUT);
+        let old = owned.join("Certified/foo_0000abcd");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(&file, "contract Foo {}\n").unwrap();
+        std::fs::write(old.join("options"), "--invalid\n").unwrap();
+        let Cmd::Run(args) = Cli::parse_from([
+            "solar-certify",
+            "run",
+            file.to_str().unwrap(),
+            "--name",
+            "foo_0000abcd",
+            "--tier",
+            "compiled",
+            "--prepare-translation",
+        ])
+        .command
+        else {
+            unreachable!("a run")
+        };
+        // There is no git checkout or pins file. Reach the compiler check
+        // without reading the unrelated options file, even on a second run.
+        let failure = |vars: Env| {
+            run_prepare(root, &vars, &args, &[], &mut Vec::new(), &mut Vec::new())
+                .unwrap_err()
+                .to_string()
+        };
+        for _ in 0..2 {
+            let e = failure(env(&[("SOLAR", "/nonexistent-solar")]));
+            assert_eq!(e, "certify: error: no solar binary at /nonexistent-solar");
+            assert_eq!(std::fs::read_dir(root.join(run::RUNS_DIR)).unwrap().count(), 0);
+            assert_eq!(std::fs::read_to_string(old.join("options")).unwrap(), "--invalid\n");
+            assert_eq!(std::fs::read_dir(&old).unwrap().count(), 1);
+        }
+        for key in ["CERTIFY_PIN_BASE", "CERTIFY_EXAMPLES"] {
+            let e = failure(env(&[(key, "pinned")]));
+            assert_eq!(e, format!("{key} needs SOLIDITY_LEAN_DIR for translation"));
+        }
     }
 
     #[test]
@@ -2267,5 +2450,32 @@ error: the following required argument was not provided: wp_dir
             assert_eq!(std::fs::read(dir.join("closure.json")).unwrap(), json);
             assert_eq!(std::fs::read(dir.join("closure/Entry.sol")).unwrap(), entry);
         }
+    }
+
+    #[test]
+    fn policy_requires_translation_mode() {
+        let run = ["solar-certify", "run", "--policy", "rules.json"];
+        assert!(Cli::try_parse_from(run.into_iter().chain(["A.sol"])).is_err());
+        assert!(
+            Cli::try_parse_from(run.into_iter().chain([
+                "--closure",
+                "src",
+                "--prepare-translation"
+            ]))
+            .is_ok()
+        );
+        let Cmd::Run(args) = Cli::parse_from(run.into_iter().chain([
+            "A.sol",
+            "--prepare-translation",
+            "--tier",
+            "compiled",
+            "--init-args=1",
+        ]))
+        .command
+        else {
+            unreachable!("a run")
+        };
+        assert_eq!(args.policy.as_deref(), Some(Path::new("rules.json")));
+        assert_eq!(args.init_args.as_deref(), Some("1"));
     }
 }

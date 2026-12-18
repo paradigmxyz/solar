@@ -6,7 +6,7 @@ use crate::{
     ctx::{CtxCert, CtxError, Skip, ctx_gas, infer_ctx},
     frames::infer_frames,
     fuel::Unsupported,
-    gas, stage_fuel,
+    gas, program, stage_fuel,
 };
 use alloy_primitives::aliases::U512;
 use solar_certify_schema::{
@@ -141,11 +141,25 @@ impl Contract {
     /// [`Self::asm_cert`] with, given `fuel` (the final EVM IR's block fuel, such as
     /// [`Self::statement_fuel`]), the gas bound `gasBoundL` of its certificate at that fuel.
     pub fn asm_cert_at(&self, fuel: Option<U512>) -> Result<AsmCert, InferError> {
-        let (route, inferred) = asm::infer_route(&self.program, self.code())?;
+        self.asm_cert_for(&self.program, fuel)
+    }
+
+    fn asm_cert_for(&self, view: &evm::Program, fuel: Option<U512>) -> Result<AsmCert, InferError> {
+        let (route, inferred) = asm::infer_route(view, self.code())?;
         let gas_bound = fuel.map(|f| int(gas::gas_bound(f, &inferred.cert.costs, inferred.top)));
         let mut doc = self.inferred(route, inferred);
         doc.gas_bound = gas_bound;
         Ok(doc)
+    }
+
+    /// Witness for the translation checker, which also accepts a materialized call to
+    /// the next block. The stage and bytecode digests still name the original inputs.
+    /// Detect kept calls before inferring stack heights: matching just the number of
+    /// items can miss an extra jump when there are no later labels to synchronize on.
+    pub fn translation_cert(&self, fuel: Option<U512>) -> Result<AsmCert, InferError> {
+        let view =
+            program::explicit_transfers(&self.program, self.code()).map_err(InferError::Other)?;
+        self.asm_cert_for(&view, fuel)
     }
 
     /// The certificate of the checker of recursive code (`AssembleRec.checkF`) for the one

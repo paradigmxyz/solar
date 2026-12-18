@@ -39,6 +39,8 @@ pub struct EnvReason {
     pub reason: Reason,
     /// Whether it is about code only creation runs.
     pub creation: bool,
+    /// Whether data preparation alone may defer this check to the translation proof.
+    pub defer: bool,
 }
 
 /// A loop only creation runs (generic.py `Fns.ctor_loops`).
@@ -101,6 +103,13 @@ impl Envelope {
         }
         let reasons: Vec<Reason> = self.reasons.iter().map(|r| r.reason.clone()).collect();
         Some(group(&reasons))
+    }
+
+    /// Only a data export may defer a check. Keep the release envelope intact.
+    pub(crate) fn blocked_for_translation(&self) -> Option<Vec<Blocked>> {
+        let reasons: Vec<_> =
+            self.reasons.iter().filter(|r| !r.defer).map(|r| r.reason.clone()).collect();
+        (!reasons.is_empty()).then(|| group(&reasons))
     }
 }
 
@@ -278,7 +287,11 @@ pub fn ctor_word_params(inputs: &[Param]) -> Result<Vec<CtorWord>, Vec<String>> 
 
 /// Appends a reason.
 fn block(env: &mut Envelope, feature: &str, location: String, detail: String, creation: bool) {
-    env.reasons.push(EnvReason { reason: Reason::new(feature, location, detail), creation });
+    env.reasons.push(EnvReason {
+        reason: Reason::new(feature, location, detail),
+        creation,
+        defer: matches!(feature, "loop" | "inline assembly"),
+    });
 }
 
 /// The source envelope from solar's source facts and interface (generic.py `envelope`).
@@ -288,6 +301,17 @@ fn block(env: &mut Envelope, feature: &str, location: String, detail: String, cr
 /// `no functions` and `constructor parameters` from the interface; a closure run drops
 /// `imports` alone ([`Options::closure`]).
 pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envelope {
+    envelope_for(facts, iface, opts, false)
+}
+
+/// Only a data request carrying the whole creation frame can defer linking to Lean.
+/// Even then, keep every refusal on the ordinary proof path.
+pub(crate) fn envelope_for(
+    facts: &SourceFacts,
+    iface: &Interface,
+    opts: &Options,
+    fixed_creation: bool,
+) -> Envelope {
     let mut env = Envelope::default();
     // Facts and an interface of two contracts join nothing: every loop and constructor decision
     // below reads both.
@@ -418,7 +442,14 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
                 names.join(" and ")
             )
         };
-        block(&mut env, "recursion", line_of(&r.span), detail, false);
+        // An invocation with concrete arguments can reach its base case even without an
+        // annotation. Lean must establish this, as well as all MIR, stack and runtime obligations.
+        // Do not conflate a direct self-call with another reason also printed as "recursion".
+        env.reasons.push(EnvReason {
+            reason: Reason::new("recursion", line_of(&r.span), detail),
+            creation: false,
+            defer: r.functions.len() == 1,
+        });
     }
 
     // Calls through internal function values, after the cycles (generic.py 1242-1248).
@@ -447,16 +478,18 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
     if ctor_words.is_some() {
         // generic.py 1338-1345: immutables make the runtime bytes depend on the arguments.
         for v in &iface.immutables {
-            block(
-                &mut env,
-                "constructor parameters",
-                String::new(),
-                format!(
-                    "immutable {} with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
-                    v.name
+            env.reasons.push(EnvReason {
+                reason: Reason::new(
+                    CTOR_PARAMS,
+                    "",
+                    format!(
+                        "immutable {} with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+                        v.name
+                    ),
                 ),
-                false,
-            );
+                creation: false,
+                defer: fixed_creation,
+            });
         }
         env.ctor = ctor_words;
     }
@@ -1088,6 +1121,28 @@ unsupported: a call through an internal function value, so the call graph is not
     }
 
     #[test]
+    fn translation_defers_loops_and_assembly_but_not_external_calls() {
+        let mut f = with(|v| {
+            v["features"] = json!([feature("inline assembly", 4, "Yul", false)]);
+            v["loops"][0]["kind"] = json!("doWhile");
+        });
+        let env = envelope(&f, &iface(), &Options::default());
+        assert_eq!(env.blocked_for_translation(), None);
+        let release = Outcome::Blocked(env.blocked().unwrap());
+        assert_data_eq!(
+            release.line(),
+            str![
+                "BLOCKED: inline assembly (1x, first line 4: Yul); loop (1x, first line 7: bump: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only)"
+            ]
+        );
+        f.features
+            .push(serde_json::from_value(feature("external call", 5, "a.call()", false)).unwrap());
+        let env = envelope(&f, &iface(), &Options::default());
+        let input = Outcome::Blocked(env.blocked_for_translation().unwrap());
+        assert_data_eq!(input.line(), str!["BLOCKED: external call (1x, first line 5: a.call())"]);
+    }
+
+    #[test]
     fn loop_refusals() {
         let refused = |edit: &dyn Fn(&mut Value)| {
             let f = with(|v| edit(v));
@@ -1600,6 +1655,13 @@ parameter e of type uint8: only uintN and address words are bound for every argu
                 "BLOCKED: constructor parameters (1x, first immutable owner with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode)"
             ]
         );
+        let ordinary = envelope(&f, &i, &Options::default());
+        assert!(ordinary.blocked_for_translation().is_some());
+        let linked = envelope_for(&f, &i, &Options::default(), true);
+        assert_eq!(linked.blocked(), ordinary.blocked());
+        assert!(linked.blocked_for_translation().is_none());
+        assert_eq!(constructor_widths(&linked), vec![64]);
+
         // The lifecycle tier states the creation itself: no word parameters, no widths.
         let env = envelope(&f, &i, &Options { lifecycle: true, ..Options::default() });
         assert!(constructor_widths(&env).is_empty());
@@ -1874,6 +1936,41 @@ Fixed None 0 caller route: the fixed caller 0x2000 (runtime-only tier: the const
 Fixed None 1 caller route: BLOCKED (msg.sender)
 Fixed None 0 caller route: the fixed caller 0x2000 (the check for every caller refuses it)
 "#]]
+        );
+    }
+
+    #[test]
+    fn defer_only_direct_self_calls() {
+        let single = with(|v| {
+            v["loops"] = json!([]);
+            v["features"] = json!([]);
+            v["recursion"] = json!([
+                {"functions": ["C.run"], "decreases": null, "span": span(8)},
+            ]);
+        });
+        let env = envelope(&single, &iface(), &Options::default());
+        assert_data_eq!(
+            Outcome::Blocked(env.blocked().unwrap()).line(),
+            str![
+                "BLOCKED: recursion (1x, first line 8: unsupported: run can call itself (no @custom:decreases measure for its recursive call sites))"
+            ]
+        );
+        assert_eq!(env.blocked_for_translation(), None);
+
+        let mixed = with(|v| {
+            v["loops"] = json!([]);
+            v["features"] = json!([feature("recursion", 11, "indirect", false)]);
+            v["recursion"] = json!([
+                {"functions": ["C.run"], "decreases": null, "span": span(8)},
+                {"functions": ["C.g", "C.h"], "decreases": null, "span": span(9)},
+            ]);
+        });
+        let env = envelope(&mixed, &iface(), &Options::default());
+        assert_data_eq!(
+            Outcome::Blocked(env.blocked_for_translation().unwrap()).line(),
+            str![
+                "BLOCKED: recursion (2x, first line 9: unsupported: g and h can call each other (only one function calling itself, with @custom:decreases, has cut points))"
+            ]
         );
     }
 }

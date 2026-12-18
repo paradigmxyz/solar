@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run the translation checker from a dedicated, trusted checkout.
+# This never fetches, resets a checkout or executes a proof store.
+set -euo pipefail
+
+die() { echo "translate: $*" >&2; exit 1; }
+if (($# < 2)); then
+    echo "usage: scripts/translate CHECKER_DIR SOURCE --out DIR [OPTIONS]" >&2
+    echo "       scripts/translate CHECKER_DIR verify STORE INPUTS_SHA256" >&2
+    exit 2
+fi
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE CDPATH
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+pin=$(cat "$root/tools/certify/solidity-lean.translation.rev")
+[[ $pin =~ ^[0-9a-f]{40}$ ]] || die "invalid checker revision"
+checker=$(cd -- "$1" && pwd -P)
+shift
+[[ $(git -C "$checker" rev-parse --show-toplevel) == "$checker" ]] ||
+    die "expected the root of the checker checkout"
+[[ $(git -C "$checker" rev-parse --verify HEAD) == "$pin" ]] ||
+    die "expected solidity-lean at $pin"
+changes=$(git -C "$checker" status --porcelain --untracked-files=normal)
+[[ -z $changes ]] || die "expected a clean checker checkout"
+[[ -f $checker/scripts/translation/certify.py ]] || die "missing translation driver"
+
+# Keep relative source and output names relative to the caller.
+exec python3 -IB "$checker/scripts/translation/certify.py" "$@"

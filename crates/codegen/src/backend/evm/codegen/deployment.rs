@@ -135,11 +135,19 @@ impl<'gcx> EvmCodegen<'gcx> {
                 Some((site, placement))
             })
             .collect();
+        let mut heap_floors = resolved(&self.heap_floor_sites);
+        if let Some(map) = &schedule_map {
+            for (&function, &floor) in &map.earlier_floors {
+                if let Some(word) = floor {
+                    heap_floors.entry(function).or_insert_with(|| U256::from(word));
+                }
+            }
+        }
         if crate::lean_stages::backend_words(
             self.gcx,
             module,
             &resolved(&self.entry_heap_sites),
-            &resolved(&self.heap_floor_sites),
+            &heap_floors,
             &placements,
             &crate::lean_stages::MultiReturns {
                 buffers: &resolved(&self.return_buffer_sites),

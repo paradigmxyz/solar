@@ -15,13 +15,27 @@ use solar_certify_infer::{
         halt_goals, halt_goals_w, hyp, infer, lean_f, lean_w, mir_candidate, parse_legacy_f, smt,
         translate, weval, while_candidate,
     },
-    leaves::{LoopLeaves, OByte, Out, Tree, WhileHeader, Word, json, word},
+    leaves::{Leaf, LoopLeaves, OByte, Out, Tree, WhileHeader, Word, json, word},
 };
 use solar_certify_schema::invariant::{BinOp, CandidateSource, UnOp};
 use std::path::{Path, PathBuf};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/loop_infer/cases")
+}
+
+#[test]
+fn a_counterexample_needs_a_different_observation() {
+    let end = |writes| Tree::Halt { ok: true, out: vec![], writes, logs: 0 };
+    let differs = |left, right| {
+        let entry = [Leaf { facts: vec![], out: Out::Exit { tree: end(left) } }];
+        engine::concrete_cex(&entry, &[], &end(right), &[vec![]]).is_some()
+    };
+    assert!(!differs(vec![], vec![(lit(0), lit(0))]));
+    assert!(!differs(vec![(lit(1), lit(0)), (lit(1), lit(3))], vec![]));
+    let two = vec![(lit(1), lit(2)), (lit(2), lit(3))];
+    assert!(!differs(two.clone(), two.into_iter().rev().collect()));
+    assert!(differs(vec![(lit(1), lit(3)), (lit(1), lit(0))], vec![]));
 }
 
 /// Whether z3 runs (`SOLAR_VERIFY_Z3`, else `z3`); the tests that need it skip without it,

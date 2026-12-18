@@ -15,6 +15,7 @@
 #[cfg(test)]
 use {snapbox as _, tempfile as _};
 
+mod advice;
 pub mod bind;
 pub mod cli;
 pub mod closure;

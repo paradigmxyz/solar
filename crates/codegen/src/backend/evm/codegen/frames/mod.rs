@@ -837,6 +837,16 @@ impl<'gcx> EvmCodegen<'gcx> {
                 }
             }
         }
+        // A lowered MIR stage can read the floor even if later passes removed the read.
+        // Record only the final placement, after merging the entries that share live reads.
+        if let Some(map) = &mut self.schedule_map {
+            for (entry, reach) in &own_reach {
+                let floor = free_memory_floors[entry];
+                for function in reach.iter() {
+                    map.record_floor(function, floor);
+                }
+            }
+        }
         self.entry_frame_ends = entry_frame_ends;
         for (entry, id) in self.runtime_free_memory_consts.drain() {
             let floor = free_memory_floors[&entry];
