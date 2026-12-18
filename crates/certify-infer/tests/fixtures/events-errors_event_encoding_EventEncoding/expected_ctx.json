@@ -1,0 +1,282 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "34",
+        "4",
+        "39",
+        "12",
+        "13",
+        "21",
+        "70",
+        "9",
+        "9",
+        "13",
+        "2",
+        "12",
+        "10"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "2",
+                "0"
+              ],
+              [
+                "5",
+                "0"
+              ],
+              [
+                "6",
+                "0"
+              ],
+              [
+                "8",
+                "0"
+              ],
+              [
+                "10",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "4",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "4",
+                "0"
+              ],
+              [
+                "7",
+                "0"
+              ],
+              [
+                "9",
+                "0"
+              ],
+              [
+                "11",
+                "0"
+              ]
+            ],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "5",
+            "need": "5",
+            "rets": [],
+            "succ": [
+              [
+                "4",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "5",
+            "need": "5",
+            "rets": [],
+            "succ": [
+              [
+                "3",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ]
+            ],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "12",
+                "0"
+              ]
+            ],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "4",
+            "need": "4",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ]
+      ],
+      "env": true,
+      "offsets": [
+        "0",
+        "61",
+        "65",
+        "137",
+        "148",
+        "195",
+        "223",
+        "338",
+        "383",
+        "426",
+        "477",
+        "479",
+        "527"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "err": "error: blocks [3, 4, 6] reach memory at offsets the checker does not know"
+  },
+  "ctxgas_slice2": {
+    "err": "error: blocks [3, 4] reach memory at offsets the checker does not know"
+  }
+}

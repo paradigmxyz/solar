@@ -1,0 +1,1309 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "28",
+        "16",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "14",
+        "11",
+        "10",
+        "4"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "61",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "2",
+            "need": "2",
+            "rets": [],
+            "succ": [
+              [
+                "2",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "3",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "4",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "5",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "6",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "7",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "8",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "9",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "10",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "11",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "12",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "13",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "14",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "15",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "16",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "17",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "18",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "19",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "20",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "21",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "22",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "23",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "24",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "25",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "26",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "27",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "28",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "29",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "30",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "31",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "32",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "33",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "34",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "35",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "36",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "37",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "38",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "39",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "40",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "41",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "42",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "43",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "44",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "45",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "46",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "47",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "48",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "49",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "50",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "51",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "52",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "53",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "54",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "55",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "56",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "57",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "58",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "59",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "60",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "2",
+            "need": "2",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ]
+      ],
+      "env": false,
+      "offsets": [
+        "0",
+        "40",
+        "58",
+        "73",
+        "88",
+        "103",
+        "118",
+        "133",
+        "148",
+        "164",
+        "180",
+        "196",
+        "212",
+        "228",
+        "244",
+        "261",
+        "278",
+        "296",
+        "314",
+        "332",
+        "350",
+        "368",
+        "386",
+        "404",
+        "422",
+        "441",
+        "460",
+        "479",
+        "498",
+        "517",
+        "536",
+        "555",
+        "574",
+        "594",
+        "614",
+        "634",
+        "654",
+        "674",
+        "694",
+        "714",
+        "734",
+        "755",
+        "776",
+        "797",
+        "818",
+        "839",
+        "860",
+        "881",
+        "902",
+        "924",
+        "946",
+        "968",
+        "990",
+        "1012",
+        "1034",
+        "1056",
+        "1078",
+        "1101",
+        "1124",
+        "1147",
+        "1166",
+        "1179"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "err": "error: blocks [60] reach memory at offsets the checker does not know"
+  },
+  "ctxgas_slice2": {
+    "err": "error: blocks [60] reach memory at offsets the checker does not know"
+  }
+}

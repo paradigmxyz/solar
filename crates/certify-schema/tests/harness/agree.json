@@ -1,0 +1,55 @@
+{
+  "contract": "Counter",
+  "source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+  "source_sha256": "28af3c6bf35e4bde0636e2861c1f3eb6a5791d6f944a96af70b00fa46df54ad5",
+  "solidcore_source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+  "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+  "solc_pipeline": "legacy",
+  "solar_runtime_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
+  "solar_runtime_overridden": false,
+  "solar_deployed_runtime_matches": true,
+  "seed": 1,
+  "fuel": 100000,
+  "calls": 70,
+  "compared": 70,
+  "skipped_resource_limit": 0,
+  "skipped_solc_resource_limit": 0,
+  "solc_resource_limited": 0,
+  "functions": [
+    {
+      "signature": "get()",
+      "calls": 17,
+      "compared": 17,
+      "uncovered": null
+    },
+    {
+      "signature": "inc(uint256)",
+      "calls": 53,
+      "compared": 53,
+      "uncovered": null
+    }
+  ],
+  "incomplete_functions": [],
+  "deployment": {
+    "solidcore": [],
+    "solidcore_status": "returned",
+    "runs": [
+      {
+        "args": "0x",
+        "solc": [],
+        "solar": [],
+        "divergences": []
+      }
+    ],
+    "divergences": []
+  },
+  "divergences": [],
+  "lean": {
+    "secs": 4.801214095,
+    "peak_rss_kb": 2637800,
+    "memory_cap_mb": 16384,
+    "timeout_secs": 1800,
+    "log": "DEPLOY returned st=\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/agree/run-22049-0/Counter/Diff.lean\"\n\tUser time (seconds): 3.59\n\tSystem time (seconds): 1.27\n\tPercent of CPU this job got: 105%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.62\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0\n\tAverage stack size (kbytes): 0\n\tAverage total size (kbytes): 0\n\tAverage resident set size (kbytes): 0"
+  },
+  "verdict": "agree"
+}

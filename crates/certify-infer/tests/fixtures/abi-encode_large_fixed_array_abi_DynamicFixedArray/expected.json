@@ -1,0 +1,247 @@
+{
+  "dyn": {
+    "err": "error: the stack heights of the final EVM IR have no bound the assembly checker accepts: the cycle bb4 -> bb6 -> bb3 -> bb4 gains stack words on every round; bb3 returns by a dynamic jump, which the checker sends to every return label, so a return re-enters an earlier call's return site higher"
+  },
+  "fuel10": {
+    "err": "bb9: an instruction the stage does not follow: .effect (.call .staticcall) 6"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "32",
+          "3",
+          "9",
+          "11",
+          "14",
+          "4",
+          "11",
+          "5",
+          "3",
+          "14",
+          "9",
+          "4",
+          "16",
+          "3",
+          "23",
+          "4",
+          "14",
+          "4",
+          "13",
+          "3",
+          "5",
+          "9",
+          "3",
+          "3",
+          "36",
+          "9",
+          "4",
+          "13",
+          "3",
+          "5",
+          "3",
+          "9"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "1",
+          "1",
+          "5",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "1",
+          "1",
+          "4",
+          "4",
+          "0",
+          "1",
+          "5",
+          "5",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "1",
+          "4",
+          "4",
+          "0",
+          "0",
+          "0",
+          "0"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1",
+          "4",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "1",
+          "1",
+          "4",
+          "4",
+          "0",
+          "1",
+          "5",
+          "5",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "1",
+          "4",
+          "4",
+          "0",
+          "0",
+          "0",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "63",
+          "67",
+          "86",
+          "109",
+          "130",
+          "138",
+          "190",
+          "229",
+          "296",
+          "343",
+          "360",
+          "368",
+          "533",
+          "607",
+          "644",
+          "652",
+          "698",
+          "706",
+          "757",
+          "776",
+          "792",
+          "838",
+          "859",
+          "914",
+          "959",
+          "976",
+          "984",
+          "1035",
+          "1054",
+          "1099",
+          "1173"
+        ],
+        "reads": false,
+        "rets": [
+          "4",
+          "7",
+          "19",
+          "20",
+          "28",
+          "29"
+        ],
+        "top": "192",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            true,
+            false,
+            false,
+            false
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [],
+          [],
+          []
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm13.json"
+}

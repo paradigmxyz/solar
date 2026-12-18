@@ -1,0 +1,152 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "23",
+        "13",
+        "12",
+        "4",
+        "10"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "2",
+                "0"
+              ],
+              [
+                "3",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "4",
+            "need": "4",
+            "rets": [],
+            "succ": [
+              [
+                "2",
+                "0"
+              ],
+              [
+                "4",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "4",
+            "need": "4",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "4",
+            "need": "4",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ]
+      ],
+      "env": false,
+      "offsets": [
+        "0",
+        "34",
+        "47",
+        "61",
+        "65"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "ok": {
+      "F": [],
+      "bound10": "5083006",
+      "costs": [
+        "23",
+        "13",
+        "12",
+        "4",
+        "10"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "64"
+    }
+  },
+  "ctxgas_slice2": {
+    "ok": {
+      "F": [
+        "3",
+        "4"
+      ],
+      "bound10": "5083003",
+      "costs": [
+        "23",
+        "13",
+        "12",
+        "0",
+        "0"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "32"
+    }
+  }
+}

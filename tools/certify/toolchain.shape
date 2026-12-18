@@ -1,0 +1,30 @@
+x ./bin/cadical
+x ./bin/clang
+x ./bin/con-leche
+x ./bin/con-ron
+x ./bin/lake
+x ./bin/ld.lld
+x ./bin/lean
+x ./bin/lean4lean
+x ./bin/leanc
+x ./bin/leanchecker
+x ./bin/leanchecker-paranoid
+x ./bin/leanexport
+x ./bin/leanir
+x ./bin/leanmake
+x ./bin/leantar
+x ./bin/llvm-ar
+x ./bin/nanoda_bin
+l ./lib/libLLVM-23.so -> libLLVM.so.23.1
+l ./lib/libLLVM.so -> libLLVM.so.23.1
+l ./lib/libatomic.so -> libatomic.so.1.2.0
+l ./lib/libatomic.so.1 -> libatomic.so.1.2.0
+l ./lib/libc++.so.1 -> libc++.so.1.0
+l ./lib/libc++abi.so -> libc++abi.so.1
+l ./lib/libc++abi.so.1 -> libc++abi.so.1.0
+l ./lib/libclang-cpp.so -> libclang-cpp.so.23.1
+l ./lib/libgcc_s.so -> libgcc_s.so.1
+l ./lib/libunwind.so -> libunwind.so.1
+l ./lib/libunwind.so.1 -> libunwind.so.1.0
+l ./lib/libz.so -> libz.so.1.2.11
+l ./lib/libz.so.1 -> libz.so.1.2.11

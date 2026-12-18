@@ -1,0 +1,474 @@
+== A/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "A",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "A"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "A",
+        "name": "n",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== A/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "A",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 394,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 4,
+          "start": 168
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== B/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "B",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "B",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "m",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "bad_override_loop",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1512,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 57,
+              "start": 1477
+            },
+            "tag": "custom:requires",
+            "text": "m < 100 && n < 100"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 1552,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 58,
+              "start": 1521
+            },
+            "tag": "custom:ensures",
+            "text": "n == old(n) + m"
+          }
+        ],
+        "outputs": [],
+        "selector": 74608274,
+        "signature": "bad_override_loop(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1734,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 59,
+          "start": 1557
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "ok_base_pure",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 1029,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 42,
+              "start": 1002
+            },
+            "tag": "custom:ensures",
+            "text": "result == 7"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 954485181,
+        "signature": "ok_base_pure()",
+        "span": {
+          "column": 5,
+          "end": 1118,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 43,
+          "start": 1034
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ok_base",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 662,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 27,
+              "start": 616
+            },
+            "tag": "custom:ensures",
+            "text": "result == 1 && n == old(n) + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2142969871,
+        "signature": "ok_base()",
+        "span": {
+          "column": 5,
+          "end": 740,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 28,
+          "start": 667
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "m",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ok_base_loop",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 1204,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 47,
+              "start": 1124
+            },
+            "tag": "notice",
+            "text": "The loop's writes through `A.f()` are A's: the invariant holds only of them."
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 1248,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 48,
+              "start": 1213
+            },
+            "tag": "custom:requires",
+            "text": "m < 100 && n < 100"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 1288,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 49,
+              "start": 1257
+            },
+            "tag": "custom:ensures",
+            "text": "n == old(n) + m"
+          }
+        ],
+        "outputs": [],
+        "selector": 3101544463,
+        "signature": "ok_base_loop(uint256)",
+        "span": {
+          "column": 5,
+          "end": 1467,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 50,
+          "start": 1293
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "ok_override",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 796,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 32,
+              "start": 750
+            },
+            "tag": "custom:ensures",
+            "text": "result == 2 && n == old(n) + 2"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3201388724,
+        "signature": "ok_override()",
+        "span": {
+          "column": 5,
+          "end": 876,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 33,
+          "start": 801
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "bad_base",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 913,
+              "file": "crates/verify/tests/cases/base_call.sol",
+              "line": 37,
+              "start": 886
+            },
+            "tag": "custom:ensures",
+            "text": "result == 2"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3301916830,
+        "signature": "bad_base()",
+        "span": {
+          "column": 5,
+          "end": 992,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 38,
+          "start": 918
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "B",
+      "A"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "A",
+        "name": "n",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== B/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "B",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "ok_base_loop: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1461,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 52,
+          "start": 1399
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "bad_override_loop: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 1728,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 61,
+          "start": 1668
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "B.ok_base_loop",
+        "invariants": [
+          "i <= m && n == old(n) + i"
+        ],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 1461,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 52,
+          "start": 1399
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "B.bad_override_loop",
+        "invariants": [
+          "i <= m && n == old(n) + i"
+        ],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 1728,
+          "file": "crates/verify/tests/cases/base_call.sol",
+          "line": 61,
+          "start": 1668
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

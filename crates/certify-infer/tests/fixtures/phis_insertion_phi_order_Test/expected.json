@@ -1,0 +1,169 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "90",
+          "14",
+          "24",
+          "3",
+          "4",
+          "24",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "7",
+          "6",
+          "5",
+          "9",
+          "9",
+          "5"
+        ],
+        "needs": [
+          "0",
+          "7",
+          "6",
+          "0",
+          "9",
+          "9",
+          "5"
+        ],
+        "offsets": [
+          "0",
+          "114",
+          "129",
+          "159",
+          "163",
+          "167",
+          "195"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "a cycle besides the loop's back edges (a nested or irreducible loop)"
+  },
+  "outside": true,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "58",
+          "3",
+          "21",
+          "3",
+          "4",
+          "8",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "0",
+          "0",
+          "3",
+          "0",
+          "0",
+          "5"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "5"
+        ],
+        "offsets": [
+          "0",
+          "114",
+          "129",
+          "159",
+          "163",
+          "167",
+          "195"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "96",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm9.json"
+}

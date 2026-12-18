@@ -1,0 +1,126 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "22",
+        "10",
+        "9",
+        "4"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "2",
+                "0"
+              ],
+              [
+                "3",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "2",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ]
+      ],
+      "env": false,
+      "offsets": [
+        "0",
+        "33",
+        "43",
+        "54"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "ok": {
+      "F": [],
+      "bound10": "4862003",
+      "costs": [
+        "22",
+        "10",
+        "9",
+        "4"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "32"
+    }
+  },
+  "ctxgas_slice2": {
+    "ok": {
+      "F": [
+        "3"
+      ],
+      "bound10": "4862003",
+      "costs": [
+        "22",
+        "10",
+        "9",
+        "0"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "32"
+    }
+  }
+}

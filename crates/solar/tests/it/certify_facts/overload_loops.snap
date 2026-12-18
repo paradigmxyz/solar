@@ -1,0 +1,248 @@
+== Overload/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Overload",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Overload",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "uint256",
+            "name": "m",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "f",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 332507694,
+        "signature": "f(uint256,uint256)",
+        "span": {
+          "column": 5,
+          "end": 552,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 13,
+          "start": 387
+        }
+      },
+      {
+        "declared_in": "Overload",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "f",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3017696395,
+        "signature": "f(uint256)",
+        "span": {
+          "column": 5,
+          "end": 381,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 7,
+          "start": 246
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Overload"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Overload/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Overload",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "f: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 375,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 8,
+          "start": 312
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "f: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 527,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 14,
+          "start": 464
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "g: outside the source erasure's counted loop: a loop in internal function g: the erasure covers a loop in an external function's own body, not in a callee",
+        "feature": "loop",
+        "span": {
+          "column": 9,
+          "end": 666,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 21,
+          "start": 624
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "Overload.f",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 375,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 8,
+          "start": 312
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "Overload.f",
+        "invariants": [],
+        "kind": "for",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 527,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 14,
+          "start": 464
+        },
+        "trip_count": null
+      },
+      {
+        "body": [],
+        "counter": null,
+        "creation_only": false,
+        "depth": 0,
+        "exits": [],
+        "function": "Overload.g",
+        "invariants": [],
+        "kind": "while",
+        "parent": null,
+        "span": {
+          "column": 9,
+          "end": 666,
+          "file": "crates/solar/tests/it/certify_facts/overload_loops.sol",
+          "line": 21,
+          "start": 624
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}

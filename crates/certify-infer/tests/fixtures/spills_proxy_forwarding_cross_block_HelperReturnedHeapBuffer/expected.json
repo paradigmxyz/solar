@@ -1,0 +1,72 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "70",
+          "3"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "3"
+        ],
+        "needs": [
+          "0",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "97"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          []
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "bb0: an instruction the stage does not follow: .effect (.call .call) 7"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "58",
+          "3"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "3"
+        ],
+        "needs": [
+          "0",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "97"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "96",
+        "turned": [],
+        "types": [
+          [],
+          []
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm5.json"
+}

@@ -64,9 +64,9 @@ vault=(--source "$fixtures/Vault.sol" --contract Vault --all-functions)
 # difference, so the checks that reach `spawn` are incomplete.
 check bank incomplete "spawn(uint256),<other calldata>" "$solar" "[]" "${bank[@]}" \
   --constructor-args "$fee5" --promise-no-reent
-# From arbitrary storage, Forge cannot replay its models of mapping reads, so
-# the checks that reach `bal` are incomplete.
-check vault-arbitrary-storage incomplete "bal(address),<other calldata>" "$solar" "[]" \
+# From arbitrary storage, Forge keeps its models of mapping reads consistent
+# (foundry-rs/foundry#18936), so every check agrees.
+check vault-arbitrary-storage bounded_agreement "" "$solar" "[]" \
   "${vault[@]}" --arbitrary-storage
 
 # These check that solsymdiff catches each kind of difference, using solc and

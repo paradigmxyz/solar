@@ -1,0 +1,59 @@
+{
+  "I": [
+    [
+      "le",
+      [
+        "arg",
+        1
+      ],
+      [
+        "arg",
+        2
+      ]
+    ],
+    [
+      "eq",
+      [
+        "arg",
+        2
+      ],
+      [
+        "arg",
+        0
+      ]
+    ],
+    [
+      "eq",
+      [
+        "arg",
+        3
+      ],
+      [
+        "lit",
+        0
+      ]
+    ]
+  ],
+  "I_lean": "[(F.le (WExpr.arg 1) (WExpr.arg 2)), (F.eq (WExpr.arg 2) (WExpr.arg 0)), (F.eq (WExpr.arg 3) (WExpr.lit 0))]",
+  "I_math": [
+    "x1 <= x2",
+    "x2 = x0",
+    "x3 = 0"
+  ],
+  "format": "loop infer candidate 1",
+  "mu": [
+    "bin",
+    "sub",
+    [
+      "arg",
+      2
+    ],
+    [
+      "arg",
+      1
+    ]
+  ],
+  "mu_lean": "(WExpr.bin BinOp.sub (WExpr.arg 2) (WExpr.arg 1))",
+  "mu_math": "(x2 - x1)",
+  "source": "candidate"
+}

@@ -1,0 +1,4 @@
+error: -Zemit-lean-stages: the stages of MIR input `MirInputData` cannot be completed: assembly does not place the program data of a MIR input
+
+error: aborting due to 1 previous error
+

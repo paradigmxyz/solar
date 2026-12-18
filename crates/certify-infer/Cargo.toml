@@ -1,0 +1,31 @@
+[package]
+name = "solar-certify-infer"
+description = "Untrusted inference of the certificates solar's certification hands to Lean"
+homepage = "https://github.com/paradigmxyz/solar/tree/main/crates/certify-infer"
+publish = false
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solar-certify-schema = { path = "../certify-schema" }
+alloy-primitives.workspace = true
+sha2.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+snapbox = { workspace = true, features = ["json"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

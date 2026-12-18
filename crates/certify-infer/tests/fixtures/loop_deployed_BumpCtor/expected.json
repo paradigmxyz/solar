@@ -1,0 +1,182 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "12",
+          "3",
+          "9",
+          "29",
+          "17",
+          "13",
+          "10",
+          "1"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "4",
+          "1",
+          "3",
+          "4",
+          "4",
+          "3"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "3",
+          "1",
+          "3",
+          "4",
+          "4",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "19",
+          "23",
+          "41",
+          "77",
+          "110",
+          "127",
+          "139"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "ok": {
+      "B": "2",
+      "E": "2",
+      "F": "25",
+      "X": "3",
+      "header": "6"
+    }
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "12",
+          "3",
+          "9",
+          "29",
+          "17",
+          "13",
+          "10",
+          "1"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "4",
+          "1",
+          "3",
+          "4",
+          "4",
+          "3"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "3",
+          "1",
+          "3",
+          "4",
+          "4",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "19",
+          "23",
+          "41",
+          "77",
+          "110",
+          "127",
+          "139"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "128",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm8.json"
+}

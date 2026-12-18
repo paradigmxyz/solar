@@ -1,0 +1,82 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Entry",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Entry",
+        "inputs": [
+          {
+            "abi_type": "bool",
+            "name": "enabled",
+            "words": [
+              "bool"
+            ]
+          },
+          {
+            "abi_type": "uint256",
+            "name": "value",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "echo",
+        "natspec": [
+          {
+            "span": {
+              "column": 5,
+              "end": 72,
+              "file": "Entry.sol",
+              "line": 3,
+              "start": 40
+            },
+            "tag": "custom:ensures",
+            "text": "result == value"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "result",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2404511224,
+        "signature": "echo(bool,uint256)",
+        "span": {
+          "column": 5,
+          "end": 210,
+          "file": "Entry.sol",
+          "line": 4,
+          "start": 80
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Entry"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}

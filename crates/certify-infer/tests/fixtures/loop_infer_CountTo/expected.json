@@ -1,0 +1,114 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "10",
+          "3"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "3",
+          "3",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "3",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "33",
+          "37",
+          "50"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          []
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "ok": {
+      "B": "2",
+      "E": "1",
+      "F": "23",
+      "X": "2",
+      "header": "2"
+    }
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "10",
+          "3"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "3",
+          "3",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "3",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "33",
+          "37",
+          "50"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "32",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false
+          ],
+          []
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm6.json"
+}

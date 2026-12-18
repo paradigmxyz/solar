@@ -138,7 +138,18 @@ pub fn run_passes(
     passes: &[&dyn MirPass],
     name: Option<&str>,
 ) -> bool {
-    run_passes_inner(gcx, module, passes, name).0
+    run_passes_inner(gcx, module, passes, name, &mut PassRuns::default()).0
+}
+
+/// How many times each pass ran since its pipeline started, by name: a pass's invocation, counted
+/// from 0, which `-Zemit-lean-stages` records.
+pub(crate) type PassRuns = solar_data_structures::map::FxHashMap<&'static str, u32>;
+
+/// Counts a run of `pass` in `runs` and returns its invocation, counted from 0.
+pub(crate) fn count_run(runs: &mut PassRuns, pass: &'static str) -> u32 {
+    let count = runs.entry(pass).or_insert(0);
+    *count += 1;
+    *count - 1
 }
 
 #[must_use]
@@ -147,8 +158,9 @@ pub(crate) fn run_passes_inner(
     module: &mut Module,
     passes: &[&dyn MirPass],
     name: Option<&str>,
+    runs: &mut PassRuns,
 ) -> (bool, Option<ErrorGuaranteed>) {
-    run_passes_with(gcx, module, passes, name, &mut ModuleAnalyses::default())
+    run_passes_with(gcx, module, passes, name, &mut ModuleAnalyses::default(), runs)
 }
 
 /// Runs one stage of the default pipeline, reusing the local memory summaries the previous stage
@@ -159,9 +171,10 @@ pub(crate) fn run_pipeline_stage(
     module: &mut Module,
     passes: &[&dyn MirPass],
     local_summaries: &mut LocalSummaryCache,
+    runs: &mut PassRuns,
 ) -> (bool, Option<ErrorGuaranteed>) {
     let mut analyses = ModuleAnalyses::with_local_summaries(std::mem::take(local_summaries));
-    let result = run_passes_with(gcx, module, passes, None, &mut analyses);
+    let result = run_passes_with(gcx, module, passes, None, &mut analyses, runs);
     *local_summaries = analyses.into_local_summaries();
     result
 }
@@ -172,6 +185,7 @@ fn run_passes_with(
     passes: &[&dyn MirPass],
     name: Option<&str>,
     analyses: &mut ModuleAnalyses,
+    runs: &mut PassRuns,
 ) -> (bool, Option<ErrorGuaranteed>) {
     let output_name = if gcx.sess.opts.unstable.pass_diff || gcx.sess.opts.unstable.print_after_each
     {
@@ -200,10 +214,14 @@ fn run_passes_with(
         }
 
         if enabled {
+            let run = count_run(runs, pass_name);
             let origins =
                 crate::debugify::enabled(gcx).then(|| crate::debugify::Origins::mir(module));
             let key = pass.cache_key();
             let cached = key.is_some_and(|key| unchanged.contains(&key));
+            if let Err(error) = crate::lean_stages::mir_input(gcx, module) {
+                return (changed, Some(error));
+            }
             let tv = crate::solar_tv::MirSnapshot::capture(gcx, cached, module);
             let timer = PassTimer::new(gcx.sess.opts.unstable.time_passes);
             let pass_changed = if cached {
@@ -218,6 +236,7 @@ fn run_passes_with(
                         .map(|objective| pass.runs_on(objective)),
                     module.functions.len(),
                 );
+                let phase = module.phase();
                 // A pass that edits the module, reported or not, outdates the check, unless the
                 // pass itself advanced the phase after its last edit.
                 let lowered_checked = module.take_lowered_check();
@@ -227,6 +246,10 @@ fn run_passes_with(
                     lowered_checked && !pass_changed && !analyses.unreported_edit,
                 );
                 analyses.finish_pass(pass_changed);
+                if let Err(error) = crate::lean_stages::mir_pass(gcx, pass_name, run, phase, module)
+                {
+                    return (changed | pass_changed, Some(error));
+                }
                 if pass_changed || analyses.unreported_edit {
                     // Passes rename the storage alias bases they replace, but not the ones they
                     // delete with their last other use.

@@ -1,0 +1,115 @@
+== AbicoderV1/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "AbicoderV1",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "AbicoderV1",
+        "inputs": [
+          {
+            "abi_type": "address",
+            "name": "a",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "set",
+        "natspec": [],
+        "outputs": [],
+        "selector": 671179134,
+        "signature": "set(address)",
+        "span": {
+          "column": 5,
+          "end": 315,
+          "file": "crates/solar/tests/it/certify_facts/abicoder_v1.sol",
+          "line": 10,
+          "start": 256
+        }
+      },
+      {
+        "declared_in": "AbicoderV1",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "owner",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2376452955,
+        "signature": "owner()",
+        "span": {
+          "column": 5,
+          "end": 249,
+          "file": "crates/solar/tests/it/certify_facts/abicoder_v1.sol",
+          "line": 8,
+          "start": 229
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "AbicoderV1"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "AbicoderV1",
+        "name": "owner",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_address"
+      }
+    ]
+  }
+}
+== AbicoderV1/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_facts",
+  "body": {
+    "contract": "AbicoderV1",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "`pragma abicoder v1`: the compiler decodes and encodes with ABI coder v2, not the ABI coder v1 the source asks for",
+        "feature": "language version",
+        "span": {
+          "column": 1,
+          "end": 201,
+          "file": "crates/solar/tests/it/certify_facts/abicoder_v1.sol",
+          "line": 5,
+          "start": 182
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}

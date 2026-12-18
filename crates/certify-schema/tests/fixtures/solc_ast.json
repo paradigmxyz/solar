@@ -1,0 +1,21 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "solc_ast",
+  "body": {
+    "ast": {
+      "absolutePath": "Entry.sol",
+      "nodeType": "SourceUnit",
+      "nodes": []
+    },
+    "closure": null,
+    "solc": {
+      "sha256": "3535353535353535353535353535353535353535353535353535353535353535",
+      "version": "0.8.35"
+    },
+    "source": {
+      "path": "Entry.sol",
+      "sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1"
+    }
+  }
+}
