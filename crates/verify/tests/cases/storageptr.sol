@@ -63,4 +63,44 @@ contract StoragePtr {
     // expect: may run outside code
     /// @custom:ensures m[0].x == 1
     function bad_param_reentrant(address t) external { _poke(m[0], t); }
+
+    // A call to a function that is not view may reenter just as well.
+    function _pokeFeed(S storage p, IFeed t) internal { p.x = 1; t.update(); }
+    // expect: may run outside code
+    /// @custom:ensures m[0].x == 1
+    function bad_param_nonstatic_call(IFeed t) external { _pokeFeed(m[0], t); }
+
+    // Outside code a static call runs writes no storage, so the copy written back is exact.
+    function _pokeStatic(S storage p, IFeed t) internal returns (uint256 v) {
+        p.x = 1;
+        v = t.latest();
+    }
+    /// @custom:ensures m[0].x == 1 && m[1].x == old(m[1].x) && k == old(k)
+    function ok_param_static_call(IFeed t) external { _pokeStatic(m[0], t); }
+    /// @custom:ensures m[0].x == 2
+    function bad_param_static_call(IFeed t) external { _pokeStatic(m[0], t); }
+
+    // The call the compiler resolves counts: `IPoll.latest` is not view.
+    function _pokePoll(S storage p, IPoll t) internal { p.x = 1; t.latest(); }
+    // expect: may run outside code
+    /// @custom:ensures m[0].x == 1
+    function bad_param_same_name_call(IPoll t) external { _pokePoll(m[0], t); }
+
+    function _readStatic(S storage p, IFeed t) internal view returns (uint256) {
+        t.latest();
+        return p.x;
+    }
+    /// @custom:ensures result == m[k].x && m[k].x == old(m[k].x)
+    function ok_view_param_static_call(IFeed t) external view returns (uint256 result) {
+        return _readStatic(m[k], t);
+    }
+}
+
+interface IFeed {
+    function latest() external view returns (uint256);
+    function update() external;
+}
+
+interface IPoll {
+    function latest() external returns (uint256);
 }

@@ -645,6 +645,22 @@ struct JsonRow<'r> {
     ms: u128,
     checks: usize,
     msgs: &'r [String],
+    /// The function by name and parameter types (see `fn_sig`).
+    sig: &'r str,
+    /// Each entry of `msgs`, in order, with an id that only its content sets (see
+    /// `mutate::Obligation`).
+    obligations: &'r [mutate::Obligation],
+}
+
+/// `C.f(T1,T2)`: function `f` of contract `c` by its parameter types, as the compiler names
+/// them (in name mode, as the verifier types them), so overloads differ and the name holds
+/// wherever the function is declared.
+fn fn_sig(program: &prog::Program<'_>, c: &prog::Contract<'_>, f: &prog::Func<'_>) -> String {
+    let params = match program.names.as_ref().and_then(|n| n.sig(f.span)) {
+        Some(s) => s.to_string(),
+        None => f.params.iter().map(|(_, t)| t.name()).collect::<Vec<_>>().join(","),
+    };
+    format!("{}.{}({params})", c.name, f.name)
 }
 
 /// A `--json` row as JSON text.
@@ -767,6 +783,12 @@ fn run() {
                         selected += 1;
                         statuses.insert(name.clone(), "unsupported".into());
                         if cli.json {
+                            let sig = fn_sig(&program, c, f);
+                            let obligations: Vec<mutate::Obligation> = program
+                                .errors
+                                .iter()
+                                .map(|(_, m)| mutate::Obligation::new(&sig, "unsupported", Some(m)))
+                                .collect();
                             json_rows.push(json_row(&JsonRow {
                                 file: &path.display().to_string(),
                                 func: &name,
@@ -775,6 +797,8 @@ fn run() {
                                 ms: 0,
                                 checks: 0,
                                 msgs: &why,
+                                sig: &sig,
+                                obligations: &obligations,
                             }));
                         }
                     }
@@ -885,14 +909,22 @@ fn run() {
                     }
                     statuses.insert(name, status.into());
                     if cli.json {
+                        let sig = fn_sig(&program, c, f);
                         let mut msgs: Vec<String> = vec![];
+                        let mut obligations = vec![];
                         if let Some((sp, m)) = &rep.unsupported {
                             msgs.push(format!("{}:{}", line(&sess, *sp), m));
+                            obligations.push(mutate::Obligation::new(&sig, "unsupported", Some(m)));
                         }
                         for fl in &rep.fails {
                             let sp = fl.spec.as_ref().map(|s| s.1).unwrap_or(fl.span);
                             let n = fl.note.clone().map(|n| format!(" ({n})")).unwrap_or_default();
                             msgs.push(format!("{}:{}{}{}", line(&sess, sp), fl.kind, fl.spec.as_ref().map(|s| format!(": {}", s.0)).unwrap_or_default(), n));
+                            obligations.push(mutate::Obligation::new(
+                                &sig,
+                                &fl.kind,
+                                fl.spec.as_ref().map(|s| s.0.as_str()),
+                            ));
                         }
                         let msgs: Vec<String> = msgs.iter().map(|m| m.replace('\n', " ")).collect();
                         json_rows.push(json_row(&JsonRow {
@@ -903,6 +935,8 @@ fn run() {
                             ms: t0.elapsed().as_millis(),
                             checks: rep.checks,
                             msgs: &msgs,
+                            sig: &sig,
+                            obligations: &obligations,
                         }));
                     }
                     if let Some((sp, msg)) = &rep.unsupported {

@@ -51,6 +51,9 @@ type R<T> = Result<T, (Span, String)>;
 /// full query (see `Enc::check`).
 const GROUND_FIRST_MS: u64 = 3000;
 
+/// The budget of the side query asking whether the reentrancy lock is held (`Enc::lock_held`).
+const LOCK_QUERY_MS: u64 = 5000;
+
 /// The most bits a power or shift folds into a decimal literal. A spec check substitutes
 /// sampled values, so an exponent of 2^25 would otherwise write a 10 MB literal to the solver;
 /// larger powers keep the symbolic encoding a proof uses.
@@ -250,6 +253,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// While computing what entry points open under the reentrancy lock may write: their external
     /// calls run under the same lock, so they reach only those entry points again.
     lock_modset: std::cell::Cell<bool>,
+    /// While `calls_out` asks only for outside code that is not static: run by no view or pure
+    /// function, and by no call `static_callee` admits.
+    calls_out_static_quiet: std::cell::Cell<bool>,
     /// Every name each body `modset_raw` or `mem_param_writes` is walking declares, innermost
     /// last; empty while `effects` walks the running body, whose names are `frame_names`.
     effect_frames: std::cell::RefCell<Vec<FxHashSet<String>>>,
@@ -324,9 +330,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// every name the running body declares (parameters, returns, locals), which may shadow a
     /// state variable of the same name
     frame_names: FxHashSet<String>,
-    /// Memory references of the running body that an assignment may have made share memory
-    /// (see `memalias::check`).
-    mem_shared: FxHashSet<String>,
+    /// Memory references of the running body that an assignment may have made share memory,
+    /// each with the calls whose result alone makes it share (see `memalias::check`).
+    mem_shared: FxHashMap<String, Option<Vec<Span>>>,
     /// Memory locals that are only another name for a memory reference (see
     /// `memalias::must_alias`): each declaration's key, to the key of the reference it names,
     /// which every identifier of the local resolves to (`resolve_at`).
@@ -507,6 +513,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             halt_ok: false,
             delegate: false,
             lock_modset: std::cell::Cell::new(false),
+            calls_out_static_quiet: std::cell::Cell::new(false),
             effect_frames: Default::default(),
             walk_scope: Default::default(),
             decl_scopes: vec![],
@@ -538,7 +545,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             slocals: FxHashSet::default(),
             cd_params: FxHashSet::default(),
             frame_names: FxHashSet::default(),
-            mem_shared: FxHashSet::default(),
+            mem_shared: FxHashMap::default(),
             mem_rename: FxHashMap::default(),
             mem_havoc_ok: false,
             mem_havoc: None,
@@ -628,6 +635,18 @@ impl<'p, 'a> Vc<'p, 'a> {
         seen: &mut FxHashSet<usize>,
     ) -> bool {
         if !seen.insert(item as *const _ as usize) {
+            return false;
+        }
+        // The compiler's analysis, which passed where it gave names, checks that a view or pure
+        // function writes no storage and calls out only statically, its modifiers and the
+        // functions it calls included.
+        if self.calls_out_static_quiet.get()
+            && self.prog.names.is_some()
+            && matches!(
+                item.header.state_mutability(),
+                ast::StateMutability::View | ast::StateMutability::Pure
+            )
+        {
             return false;
         }
         let mut stmts: Vec<&'a Stmt<'a>> = item.body.iter().flat_map(|b| b.stmts.iter()).collect();
@@ -751,6 +770,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
                 if matches!(base.kind, ExprKind::Type(_)) && m == "concat" {
+                    return false;
+                }
+                if self.calls_out_static_quiet.get() && self.static_callee(callee.span) {
                     return false;
                 }
                 if external_name(m) {
@@ -4709,7 +4731,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         && f.item
                             .body
                             .as_ref()
-                            .is_some_and(|b| self.name_written(b, n, Span::DUMMY))
+                            .is_some_and(|b| self.name_written(b, n, Span::DUMMY, None))
                 };
                 if runs > 0
                     && let Some((_, (n, _))) =
@@ -4888,7 +4910,11 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     fn bind(&mut self, name: &str, ty: Ty, val: Val) {
         let val = Self::coerce(&ty, val);
+        let summed = self.summable(name).is_some().then(|| val.t.clone());
         let t = self.def(name, &ty.sort(), &val.t);
+        if let Some(term) = summed {
+            self.sum_facts(name, &ty, &t, &term);
+        }
         let len = val.len.map(|l| self.def(&format!("{name}.length"), "Int", &l));
         let len = if let Ty::Arr(..) = ty {
             Some(match len {
@@ -4899,6 +4925,97 @@ impl<'p, 'a> Vc<'p, 'a> {
             len
         };
         self.env.insert(name.to_string(), Var { ty, t, len });
+    }
+
+    /// The type of the state variable that env key `k` holds, when a spec passes it to the
+    /// builtin `sum` and it is a mapping from a value type to an unsigned integer (see
+    /// `sum_facts`). Library code holds the host's state as `@host.` names.
+    fn summable(&self, k: &str) -> Option<Ty> {
+        if self.prog.sum_args.is_empty() {
+            return None;
+        }
+        let base = k.strip_prefix("@host.").unwrap_or(k);
+        if !self.prog.sum_args.contains(crate::hir::Names::display(base)) {
+            return None;
+        }
+        let sv = self.c.state.iter().chain(&self.host.state).find(|s| s.name == base)?;
+        if sv.constant || sv.immutable || sv.transient {
+            return None;
+        }
+        match &sv.ty {
+            Ty::Map(key, v)
+                if matches!(**v, Ty::Uint(_)) && (key.bounds().is_some() || **key == Ty::Bool) =>
+            {
+                Some(sv.ty.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The uninterpreted function that `sum(x)` applies to the value of state variable `x` (env
+    /// key `k`, of mapping type `ty`), declared on first use with the sum of the empty mapping.
+    fn sum_fn(&mut self, k: &str, ty: &Ty) -> String {
+        let base = k.strip_prefix("@host.").unwrap_or(k);
+        let base: String =
+            base.chars().map(|c| if c == '|' || c == '\\' { '_' } else { c }).collect();
+        let f = format!("|sum.{base}|");
+        if self.declared_funs.insert(f.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {f} ({}) Int)\n(assert (= ({f} {}) 0))\n",
+                ty.sort(),
+                ty.zero()
+            ));
+        }
+        f
+    }
+
+    /// Relates the sum of a mapping that `sum` names to the write that `bind` makes to it: the
+    /// mapping's new value `t` (an SSA name for `term`), on the paths of the guard. A write
+    /// `(store m k v)` gives `sum(m') = sum(m) - m[k] + v`, with `m[k] <= sum(m)` and both sums
+    /// non-negative, since every value is; a key outside the key type's range is in no sum.
+    ///
+    /// The chain of stores is followed through SSA names, such as those of a storage parameter
+    /// whose callee's body ran (its final value is written back here), down to a value of the
+    /// variable itself, whose own `bind` related it, or to any term that is no store (a havoc, a
+    /// join). Each store of such a chain is a write that every path of the guard made, in order,
+    /// so these facts hold of the variable's storage there, which has finitely many nonzero
+    /// entries. A term that is no store gets only the non-negative sum.
+    fn sum_facts(&mut self, k: &str, ty: &Ty, t: &str, term: &str) {
+        let Ty::Map(key, _) = ty else { return };
+        let f = self.sum_fn(k, ty);
+        let mut facts = vec![format!("(<= 0 ({f} {t}))")];
+        // The SSA names of the variable's own values (see `fresh`).
+        let own = {
+            let base = crate::hir::Names::strip_keys(k);
+            let base: String =
+                base.chars().map(|c| if c == '|' || c == '\\' { '_' } else { c }).collect();
+            format!("|{base}@")
+        };
+        let mut cur = ground::parse1(term);
+        for _ in 0..256 {
+            let Some(x) = &cur else { break };
+            if let Some(a) = x.as_atom() {
+                if a.starts_with(&own) {
+                    break;
+                }
+                cur = self.all_defs.get(a).and_then(|d| ground::parse1(d));
+                continue;
+            }
+            let Some([op, m, i, v]) = x.as_list() else { break };
+            if op.as_atom() != Some("store") {
+                break;
+            }
+            let (m, i, v) = (m.to_string(), i.to_string(), v.to_string());
+            let node = cur.as_ref().map(|x| x.to_string()).unwrap_or_default();
+            let inr = key.range(&i).unwrap_or_else(|| "true".into());
+            facts.push(format!(
+                "(= ({f} {node}) (ite {inr} (+ (- ({f} {m}) (select {m} {i})) {v}) ({f} {m})))"
+            ));
+            facts.push(format!("(=> {inr} (<= (select {m} {i}) ({f} {m})))"));
+            facts.push(format!("(<= 0 ({f} {m}))"));
+            cur = ground::parse1(&m);
+        }
+        self.smt.send(&format!("(assert (=> {} (and {})))\n", self.guard, facts.join(" ")));
     }
 
     fn ty_of_decl(&self, t: &'a ast::Type<'a>) -> Ty {
@@ -5214,6 +5331,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         ];
         (BUILTINS.contains(&n) && self.prog.global(n))
             || (n == "real" && !self.prog.declares("real"))
+            || (n == "sum" && !self.prog.declares("sum"))
             || n.starts_with("__q")
             || self.prog.is_type_name(n)
             // An error's or event's constructor, only where no function or variable (state,
@@ -5404,6 +5522,23 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         found
+    }
+
+    /// Whether the call whose callee is at `callee` is one the type checker resolves to a view or
+    /// pure function, other than one `using for` attaches: the compiler makes such an external
+    /// call by `STATICCALL`, whose code writes no storage.
+    fn static_callee(&self, callee: Span) -> bool {
+        let Some(r) = self.prog.names.as_ref().and_then(|ns| ns.callee(callee)) else {
+            return false;
+        };
+        !r.attached
+            && !r.item.is_dummy()
+            && self
+                .prog
+                .contracts
+                .iter()
+                .flat_map(|c| c.funcs.iter().chain(&c.overridden))
+                .any(|f| f.span == r.item && f.is_static())
     }
 
     /// What a call to `f` may write when this contract's reentrancy lock is held at the call and
@@ -6615,6 +6750,39 @@ impl<'p, 'a> Vc<'p, 'a> {
                         {
                             self.smt.send(&format!("(assert {r})\n"));
                         }
+                        // An entry of a mapping that `sum` names is at most its sum (see
+                        // `sum_facts`); under a quantifier, a fact of its body.
+                        if let ExprKind::Ident(id) = &base.peel_parens().kind
+                            && !self.aliases.contains_key(&self.key(id))
+                            && let Some(mty) = self.summable(&self.key(id))
+                        {
+                            let f = self.sum_fn(&self.key(id), &mty);
+                            let inr = k.range(&i.t).unwrap_or_else(|| "true".into());
+                            let fact = format!("(=> {inr} (<= {t} ({f} {})))", b.t);
+                            let binders = self
+                                .bound
+                                .iter()
+                                .filter_map(|n| self.env.get(n).map(|v| v.t.clone()))
+                                .collect::<Vec<_>>();
+                            if self.bound.is_empty() {
+                                self.smt.send(&format!("(assert (=> {} {fact}))\n", self.guard));
+                            } else if !binders.iter().any(|x| b.t.contains(x.as_str())) {
+                                // A mapping value the binders do not build gets the bound at every
+                                // key, as an axiom: guarding the body with it would weaken a
+                                // quantified assumption to the keys already known to be bounded.
+                                self.n += 1;
+                                let x = format!("|sum.key!{}|", self.n);
+                                let inr = k.range(&x).unwrap_or_else(|| "true".into());
+                                let sel = format!("(select {} {x})", b.t);
+                                self.smt.send(&format!(
+                                    "(assert (forall (({x} {})) (! (=> {inr} (<= {sel} ({f} {}))) :pattern ({sel}))))\n",
+                                    k.sort(),
+                                    b.t
+                                ));
+                            } else if let Some(top) = self.quant_facts.last_mut() {
+                                top.push(fact);
+                            }
+                        }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
                         Ok(out)
@@ -7229,7 +7397,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let (Ok(bx), Ok(k)) = (x.parse::<BigInt>(), y.parse::<u64>()) {
                             return Ok(Self::val(ty, num(&(bx >> k))));
                         }
-                        if self.spec || a.ty.bounds().is_none() {
+                        // The table's quotient is exact for an operand in a word or an amount
+                        // below 256. Where the interval analysis shows either, keep code's term
+                        // (which the bitvector lowering reads as a shift); a spec's integer may
+                        // be past a word (spec math, a ghost's update), so otherwise guard it.
+                        let w = pow2(256);
+                        let exact = self.iv(&x).is_some_and(|(lo, hi)| lo >= -w.clone() && hi < w)
+                            || self.iv(&y).is_some_and(|(lo, hi)| {
+                                lo >= BigInt::from(0) && hi < BigInt::from(256)
+                            });
+                        if !exact && (self.spec || a.ty.bounds().is_none()) {
                             // (ite (and (<= 0 y) (or (< y 256) (and (<= (- 2^256) x) (< x 2^256))))
                             //   (div x (|pow2| y))
                             //   (sv_shr x y))
@@ -7403,6 +7580,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(id) = self.prog.names.as_ref().and_then(|ns| ns.interface_id(t.span)) {
                     return Ok(Self::val(Ty::Bytes(32), id.to_string()));
                 }
+                // The compiler resolves no type name of a spec: read the interface the name means
+                // in the spec's scope, so a spec and its code agree on the id.
+                if self.spec
+                    && let ast::TypeKind::Custom(p) = &t.kind
+                    && p.segments().len() == 1
+                    && let Some(ns) = self.prog.names.as_ref()
+                    && let Some(crate::hir::Meaning::Type(d)) = ns.in_scope(
+                        self.prog.spec_scope(t.span).as_deref(),
+                        self.prog.spec_site(t.span),
+                        &n,
+                    )
+                    && let Some(id) = ns.interface_id_of(*d)
+                {
+                    return Ok(Self::val(Ty::Bytes(32), id.to_string()));
+                }
                 // Declarations of one interface name in several files may have different ids.
                 if self.prog.shared_interfaces.contains(&n) {
                     return Err((
@@ -7573,8 +7765,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // otherwise the call is resolved as code below, or refused where which one it
                 // means is not known. The spec language's own names (`old`, `real`, `__`) decide
                 // for themselves.
-                let global =
-                    self.calls_global(n) || n == "old" || n == "real" || n.starts_with("__");
+                let global = self.calls_global(n)
+                    || n == "old"
+                    || n == "real"
+                    || n == "sum"
+                    || n.starts_with("__");
                 // A declared global's name runs the code it names only where the compiler
                 // resolves the call to a function of the code; anything else (a struct
                 // constructor, an out-of-scope declaration, a spec's call, name mode) is refused.
@@ -7666,6 +7861,41 @@ impl<'p, 'a> Vc<'p, 'a> {
                             ));
                         }
                         return Ok(vec![r]);
+                    }
+                    // The spec builtin, unless the code declares something of its name (see
+                    // `sum_facts`).
+                    "sum"
+                        if self.spec
+                            && argv.len() == 1
+                            && matches!(args.kind, ast::CallArgsKind::Unnamed(_))
+                            && !self.prog.declares("sum") =>
+                    {
+                        if self.in_check {
+                            return Err((
+                                e.span,
+                                "`sum` is proof-only, and a @custom:check runs as a `require` of code".into(),
+                            ));
+                        }
+                        let a = argv[0].peel_parens();
+                        let refuse = || {
+                            Err((
+                                a.span,
+                                "sum() takes a state variable that is a mapping from a value type to an unsigned integer".to_string(),
+                            ))
+                        };
+                        let ExprKind::Ident(id) = &a.kind else { return refuse() };
+                        if self.bound.iter().any(|b| b == id.as_str()) {
+                            return refuse();
+                        }
+                        let k = self.key(id);
+                        let Some(ty) = self.summable(&k) else { return refuse() };
+                        let m = self.eval(argv[0])?;
+                        let f = self.sum_fn(&k, &ty);
+                        let t = format!("({f} {})", m.t);
+                        // The sum of a mapping of unsigned integers is never negative. The
+                        // mapping's term is a state's, which names no quantifier's binder.
+                        self.smt.send(&format!("(assert (=> {} (<= 0 {t})))\n", self.guard));
+                        return Ok(vec![Self::val(Ty::Lit, t)]);
                     }
                     "__implies" => {
                         let a = self.eval(argv[0])?;
@@ -9093,8 +9323,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     walk::root(e).into_iter().filter(|r| mem.contains_key(r)).collect()
                 }
+                // a callee may return a reference into any memory argument, the receiver of
+                // `v.f(..)` (`using for`) included
                 ExprKind::Call(callee, args) if vc.user_call(callee) => {
-                    args.exprs().flat_map(walk::root).filter(|r| mem.contains_key(r)).collect()
+                    let receiver = match &callee.peel_parens().kind {
+                        ExprKind::Member(b, _) => Some(&**b),
+                        _ => None,
+                    };
+                    receiver
+                        .into_iter()
+                        .chain(args.exprs())
+                        .flat_map(|a| held(vc, mem, a))
+                        .collect()
                 }
                 // a struct constructor or an array literal holds references to its members'
                 // objects.
@@ -9108,14 +9348,85 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ExprKind::Ternary(_, a, b) => {
                     sources(vc, mem, a).into_iter().chain(sources(vc, mem, b)).collect()
                 }
+                ExprKind::Tuple(xs) => xs
+                    .iter()
+                    .filter_map(|x| x.as_ref().unspan())
+                    .flat_map(|x| sources(vc, mem, x))
+                    .collect(),
                 _ => vec![],
+            }
+        }
+        // the memory names an argument may hand a callee a reference into: none for a value
+        // read out of memory, and every name in an expression of another kind
+        fn held<'a>(vc: &Vc<'_, 'a>, mem: &FxHashMap<String, Ty>, e: &'a Expr<'a>) -> Vec<String> {
+            match &e.peel_parens().kind {
+                ExprKind::Ident(_)
+                | ExprKind::Member(..)
+                | ExprKind::Index(..)
+                | ExprKind::Array(_)
+                | ExprKind::Ternary(..) => sources(vc, mem, e),
+                ExprKind::Call(callee, _)
+                    if vc.user_call(callee)
+                        || matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
+                            if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                {
+                    sources(vc, mem, e)
+                }
+                ExprKind::Lit(..) | ExprKind::Binary(..) => vec![],
+                _ => {
+                    let mut out = vec![];
+                    walk::sub_exprs(e, &mut |x| {
+                        if let ExprKind::Ident(i) = &x.kind
+                            && mem.contains_key(i.as_str())
+                        {
+                            out.push(i.as_str().to_string());
+                        }
+                    });
+                    out
+                }
             }
         }
         let sources = |e: &'a Expr<'a>| sources(self, &mem, e);
         // Locals that name another reference again (`memalias::must_alias`) are no new
         // reference; a write through one is a write through what it names, and the reverse.
         let mut class: Vec<(String, String)> = vec![];
-        let mut pairs: Vec<(String, String, Span)> = vec![];
+        // each alias: the two names, the span of what made it, and where it holds from (see
+        // `name_written`)
+        let mut pairs: Vec<(String, String, Span, (Span, Span))> = vec![];
+        // `l = r` in statement `st` at `at`: `n = r`, or bytes stored into a memory object
+        // (`n.f = r`, `n[i] = r`), which then shares them (`crate::memalias` follows struct
+        // and array references stored into containers); a tuple binds its components one by one
+        let assign = |l: &'a Expr<'a>,
+                      r: &'a Expr<'a>,
+                      at: Span,
+                      st: Span,
+                      pairs: &mut Vec<(String, String, Span, (Span, Span))>| {
+            let ls: Vec<Option<&'a Expr<'a>>> = match &l.peel_parens().kind {
+                ExprKind::Tuple(xs) => {
+                    xs.iter().map(|x| x.as_ref().unspan().map(|x| &**x)).collect()
+                }
+                _ => vec![Some(l)],
+            };
+            let rs: Option<Vec<Option<&'a Expr<'a>>>> = match &r.peel_parens().kind {
+                ExprKind::Tuple(xs) if ls.len() > 1 && xs.len() == ls.len() => {
+                    Some(xs.iter().map(|x| x.as_ref().unspan().map(|x| &**x)).collect())
+                }
+                _ => None,
+            };
+            for (j, c) in ls.into_iter().enumerate() {
+                let Some(c) = c else { continue };
+                let Some(rc) = rs.as_ref().map_or(Some(r), |rs| rs[j]) else { continue };
+                let into_bytes = !matches!(c.peel_parens().kind, ExprKind::Ident(_))
+                    && path_ty(self, &mem, c).is_none_or(|t| t == Ty::Opaque);
+                if matches!(c.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
+                    for n in walk::root(c).into_iter().filter(|n| mem.contains_key(n)) {
+                        for src in sources(rc) {
+                            pairs.push((n.clone(), src, at, (st, r.span)));
+                        }
+                    }
+                }
+            }
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 if let StmtKind::DeclSingle(v) = &s.kind
@@ -9132,38 +9443,31 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(i) = v.initializer.as_deref()
                 {
                     for r in sources(i) {
-                        pairs.push((n.as_str().to_string(), r, s.span));
+                        pairs.push((n.as_str().to_string(), r, s.span, (s.span, i.span)));
                     }
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
                         if let ExprKind::Assign(l, None, r) = &x.kind {
-                            // `n = r`; or bytes stored into a memory object (`n.f = r`,
-                            // `n[i] = r`), which then shares them (`crate::memalias` follows
-                            // struct and array references stored into containers).
-                            let into_bytes = !matches!(l.peel_parens().kind, ExprKind::Ident(_))
-                                && path_ty(self, &mem, l).is_none_or(|t| t == Ty::Opaque);
-                            if matches!(l.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
-                                for n in walk::root(l).into_iter().filter(|n| mem.contains_key(n)) {
-                                    for src in sources(r) {
-                                        pairs.push((n.clone(), src, x.span));
-                                    }
-                                }
-                            }
+                            assign(l, r, x.span, s.span, &mut pairs);
                         }
                     })
                 });
             });
         }
-        for (a, b, span) in pairs {
+        // A body a modifier may run more than once has no statement that surely runs before
+        // another: every write counts.
+        let reruns = crate::memalias::body_reruns(self.prog, self.c, f);
+        for (a, b, span, site) in pairs {
             if a == b {
                 continue;
             }
+            let site = (!reruns).then_some(site);
             for n in [&a, &b] {
-                let written = self.name_written(body, n, span)
+                let written = self.name_written(body, n, span, site)
                     || class.iter().any(|(x, y)| {
-                        (x == n && self.name_written(body, y, span))
-                            || (y == n && self.name_written(body, x, span))
+                        (x == n && self.name_written(body, y, span, site))
+                            || (y == n && self.name_written(body, x, span, site))
                     });
                 if written {
                     return Err((
@@ -9183,8 +9487,39 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
     /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
     /// external call (which ABI-copies its arguments) and a builtin write nothing.
-    /// The assignment at `except` (the one that made the alias) does not count.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
+    /// The assignment at `except` (the one that made the alias) does not count, and with
+    /// `after` (the statement that made the alias and the right-hand side it bound) neither
+    /// does a write that runs before the alias holds and never again after it: one in that
+    /// right-hand side or in an earlier statement, outside every loop around the alias. Such a
+    /// write changed the object that one name held then, and the alias copies its value as it
+    /// stands once bound.
+    fn name_written(
+        &self,
+        body: &'a ast::Block<'a>,
+        n: &str,
+        except: Span,
+        after: Option<(Span, Span)>,
+    ) -> bool {
+        let mut loops: Vec<Span> = vec![];
+        if after.is_some() {
+            for s in body.stmts.iter() {
+                walk::all_stmts(s, &mut |s| {
+                    if matches!(
+                        s.kind,
+                        StmtKind::For { .. } | StmtKind::While(..) | StmtKind::DoWhile(..)
+                    ) {
+                        loops.push(s.span);
+                    }
+                });
+            }
+        }
+        // a loop around both runs the write again after the alias, wherever it is
+        let counts = |w: Span| {
+            after.is_none_or(|(st, rhs)| {
+                loops.iter().any(|l| l.contains(w) && l.contains(st))
+                    || (!rhs.contains(w) && w.lo() >= st.lo())
+            })
+        };
         // A local run as another name for `n`'s object (`memalias::must_alias`) writes it too;
         // by name, so a local of another body may count as well.
         let mut ns = vec![n.to_string()];
@@ -9205,13 +9540,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // Assembly that names `n` may write it; one that does not may still write memory
                 // through an address it computes, unless it writes only the scratch space and
                 // binds no Solidity variable (see `yul::asm_keeps_memory`).
-                if let StmtKind::Assembly(a) = &s.kind {
+                if let StmtKind::Assembly(a) = &s.kind
+                    && counts(s.span)
+                {
                     hit |= yul::asm_names(&a.block).iter().any(|r| is_n(r))
                         || !yul::asm_keeps_memory(&a.block, n, &|_| Some(true));
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
                         ExprKind::Assign(..) if x.span == except => {}
+                        _ if !counts(x.span) => {}
                         ExprKind::Assign(l, _, _) => match &l.peel_parens().kind {
                             ExprKind::Tuple(xs) => {
                                 for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
@@ -9507,6 +9845,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     ) -> bool {
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
+        // Storing `n` in another reference writes `n`'s object only if that reference may then
+        // be written (see `memalias::stash_keeps`).
+        let stash_keeps = std::cell::OnceCell::new();
+        let stash_writes =
+            || !*stash_keeps.get_or_init(|| crate::memalias::stash_keeps(self.prog, self.c, f, n));
         let mut hit = false;
         let mut out = BTreeSet::new();
         let mut all = false;
@@ -9529,7 +9872,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         hit = true;
                     }
                 }
-                ExprKind::Assign(_, _, r) if is_n(r) => hit = true,
+                ExprKind::Assign(_, _, r) if is_n(r) && stash_writes() => hit = true,
                 ExprKind::Ternary(_, a, b) if is_n(a) || is_n(b) => hit = true,
                 _ => {}
             }
@@ -9809,7 +10152,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             return true;
         }
         let guard = self.guard.clone();
-        matches!(self.smt.check(&guard, &t, &[]), Res::Unsat)
+        // A side query: unknown and sat both leave the lock taken as open, the sound choice, so
+        // z3 runs alone without MBQI rather than searching for a model under quantified facts. A
+        // held lock follows from the guard at once, so a short budget loses nothing.
+        let ms = self.smt.timeout_ms().min(LOCK_QUERY_MS);
+        matches!(self.smt.check_side(&guard, &t, ms), Res::Unsat)
     }
 
     /// State names (constants included) a guard expression mentions: an entry point that reaches
@@ -12337,7 +12684,8 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Before a call to f: the index values of each storage argument, for writing it back. A
     /// storage parameter is modelled as a copy written back after the call, which is exact
     /// only when nothing else reaches the same storage during the call, so two storage
-    /// arguments with one root, or a callee that names an argument's root, are refused.
+    /// arguments with one root, or a callee that names an argument's root or may run outside
+    /// code that is not static, are refused.
     fn storage_arg_caps(
         &mut self,
         f: &'p Func<'a>,
@@ -12356,8 +12704,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let pn = f.params[i].0.clone();
                     // The callee's write through its parameter reaches every reference that
                     // shares the argument's memory, which the copy written back does not.
-                    if self.mem_shared.iter().any(|m| Self::any_named(&r, m))
-                        && self.mem_param_written(f, &pn)
+                    // (a reference shared only through this call's own result shares nothing
+                    // while the call runs)
+                    if self.mem_shared.iter().any(|(m, calls)| {
+                        Self::any_named(&r, m)
+                            && calls.as_ref().is_none_or(|cs| cs.iter().any(|c| *c != span))
+                    }) && self.mem_param_written(f, &pn)
                         && !self.mem_havoc_call(f)
                     {
                         let r = crate::hir::Names::display(Self::unq(&r));
@@ -12435,12 +12787,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ));
             }
             // Outside code the callee runs may reenter and change the argument's storage; the
-            // copy written back after the call would then overwrite that change.
-            if self
+            // copy written back after the call would then overwrite that change. Code a static
+            // call runs writes no storage, so such calls are no concern.
+            self.calls_out_static_quiet.set(true);
+            let out = self
                 .prog
                 .contract(&f.contract)
-                .is_none_or(|c| self.calls_out(c, f.item, &mut FxHashSet::default()))
-            {
+                .is_none_or(|c| self.calls_out(c, f.item, &mut FxHashSet::default()));
+            self.calls_out_static_quiet.set(false);
+            if out {
                 return Err((
                     span,
                     format!(

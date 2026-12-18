@@ -12,9 +12,15 @@
 //! no reference into it (`v`, `v.inner`, `v[i]` of a struct or array type) is used anywhere but
 //! as the base of a further access, as an assignment target, as a returned value, or as an
 //! argument that is copied (`abi.*`, hashing, events, a write to storage), at any point before
-//! the write or in a loop around it. A container that receives such a reference shares too. The
-//! analysis is over names, in source order, and counts every statement of a modifier as both
-//! before and after the body, so it only ever rejects more.
+//! the write or in a loop around it. A container that receives such a reference (`v.f = a`,
+//! `v[i] = a`) shares only what it holds there: a later write into the object at `v.f` (or any
+//! element of `v`) is refused, while one that replaces what `v` holds (`v.f = b`, `v[j] = b`,
+//! `v.g = 1`) writes only `v`'s own object. Likewise `v` holds memory not allocated for it only
+//! from the first statement that may bind it so (`v = a`, `(v, w) = ..`, assembly) on: a write
+//! before that, outside any loop around it, writes the object `v` owned then. The analysis is
+//! over names, in source order, and counts every statement of a modifier as both before and
+//! after the body (and every statement of a body a modifier may run more than once as both
+//! before and after every other), so it only ever rejects more.
 
 use crate::{
     prog::{Contract, Func, Program},
@@ -42,26 +48,72 @@ struct Pass<'p, 'a> {
     mem: FxHashMap<String, Ty>,
     /// Storage variables and storage pointers: writes to them copy.
     storage: FxHashSet<String>,
+    /// Calldata parameters and locals, and names also declared in another location (by name,
+    /// one may be either): a memory value read out of calldata is a copy only for the first.
+    calldata: FxHashSet<String>,
+    not_calldata: FxHashSet<String>,
     /// Memory references that may hold memory not freshly allocated for them.
     borrowed: FxHashSet<String>,
+    /// Where a memory reference may have been bound to memory not freshly allocated for it:
+    /// the reference, the position, and the loops around it.
+    borrows: Vec<(String, usize, Vec<usize>)>,
     /// Memory references an assignment or initializer may have made share memory with another:
     /// what it assigned into and every reference it assigned.
     aliased: FxHashSet<String>,
+    /// For each of `aliased`, the calls (by span) whose returned value alone may share its
+    /// memory, outside loops (`None`: anything else may).
+    alias_tags: FxHashMap<String, Option<Vec<Span>>>,
+    /// A modifier may run the body more than once (see [`body_reruns`]).
+    reruns: bool,
+    /// Parameters of the function and its modifiers: their objects outlive the call, so an
+    /// earlier call of the function may have made them share.
+    params: FxHashSet<String>,
     /// Names the body declares, and the contract's functions and state: none of them is a
     /// builtin when called.
     user_names: FxHashSet<String>,
-    /// Where a reference into a memory reference escaped: the reference, the position, and the
-    /// loops around it.
-    shares: Vec<(String, usize, Vec<usize>)>,
-    /// In-place writes: the reference written through, the position, the loops around it.
-    writes: Vec<(String, usize, Vec<usize>, Span)>,
+    /// Where a reference into a memory reference escaped: the reference, the position, the
+    /// loops around it, and the access path below which the objects it holds are shared (`None`:
+    /// all of it, its own object included).
+    shares: Vec<(String, usize, Vec<usize>, Option<Path>)>,
+    writes: Vec<Write>,
     /// The position of the statement being read (0 and usize::MAX for modifiers).
     pos: usize,
     loops: Vec<usize>,
     modifier: bool,
     /// Locals that are another name for a memory reference (see [`must_alias`]): keyed as it.
     rename: FxHashMap<String, String>,
+    /// The contract whose functions a call by name runs.
+    c: &'p Contract<'a>,
+    /// Names of variables (state, parameters, locals): a call through one runs no function
+    /// of that name.
+    vars: FxHashSet<String>,
+    /// Memory references a returned value may hold a reference into.
+    returned: FxHashSet<String>,
+    /// Memory references assembly names.
+    asm_named: FxHashSet<String>,
+    /// Memory references a call (other than a copying builtin) gets a reference into.
+    passed: FxHashSet<String>,
+    /// References bound to, or receiving, memory not allocated for them, with the references
+    /// what they received may point into (`*`: any).
+    holders: Vec<(String, Vec<String>)>,
+    /// See [`run`].
+    keeping: Vec<(usize, usize)>,
 }
+
+/// One step of an access path into a memory reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seg {
+    Field(String),
+    /// Any element.
+    Index,
+}
+
+/// An access path into a memory reference, from its root: `v.f[i]` is `[f, []]`.
+type Path = Vec<Seg>;
+
+/// An in-place write: the reference written through, the position, the loops around it, the
+/// span, and the access path of the object written (`None`: unknown).
+type Write = (String, usize, Vec<usize>, Span, Option<Path>);
 
 /// A struct, an array, or (in memory) bytes or a string.
 fn is_ref(t: &Ty) -> bool {
@@ -74,14 +126,68 @@ fn is_ref(t: &Ty) -> bool {
 ///
 /// Returns the memory references an assignment may have made share memory with another: a
 /// callee that writes one of them through its parameter changes what the others read, which
-/// the caller must refuse (see `Vc::storage_arg_caps`).
+/// the caller must refuse (see `Vc::storage_arg_caps`). Each comes with the calls whose
+/// returned value alone makes it share (`None`: anything else may): the call itself runs
+/// before that value exists.
 pub(crate) fn check<'p, 'a>(
     prog: &'p Program<'a>,
     c: &'p Contract<'a>,
     f: &'p Func<'a>,
     params_own: bool,
     rename: FxHashMap<String, String>,
-) -> R<FxHashSet<String>> {
+) -> R<FxHashMap<String, Option<Vec<Span>>>> {
+    // A function's own memory parameters are written back to the caller's argument after an
+    // inlined call (see `Vc::write_back_storage_params`), so they count as owned here; two
+    // arguments naming one object are refused at the call.
+    let _ = params_own;
+    let mut p = run(prog, c, f, rename, vec![]);
+    if let Some(e) = p.unknown.take() {
+        return Err(e);
+    }
+    // A body a modifier may run more than once: each of its statements may follow any other.
+    let reruns = p.reruns;
+    let looped = |a: &[usize], b: &[usize]| a.iter().any(|l| b.contains(l));
+    for (v, w, wl, span, wp) in &p.writes {
+        // bound to memory it may not own at or before the write (the binding statement may
+        // write after binding), or in a loop around it
+        let borrowed =
+            p.borrows.iter().any(|(r, at, bl)| r == v && (reruns || at <= w || looped(bl, wl)));
+        // a share covers the write when the written object lies at or below what it shares
+        let covers = |sp: &Option<Path>| match (sp, wp) {
+            (Some(s), Some(w)) => w.starts_with(s),
+            _ => true,
+        };
+        let shared = p
+            .shares
+            .iter()
+            .any(|(r, at, sl, sp)| r == v && (reruns || at < w || looped(sl, wl)) && covers(sp));
+        if borrowed || shared {
+            let v = crate::hir::Names::display(v);
+            return Err((
+                *span,
+                format!(
+                    "write through memory reference `{v}`, which may share its memory with another reference (memory structs and arrays are modelled as values)"
+                ),
+            ));
+        }
+    }
+    let mut out = p.alias_tags;
+    for r in p.borrowed {
+        out.insert(r, None);
+    }
+    Ok(out)
+}
+
+/// Reads `f`'s body and modifiers: its memory references, where each may come to share memory,
+/// and its in-place writes. `keeping`: the parameters [`keeps`] is asking about, by function
+/// and position, which a call back into one of them is taken to let escape.
+fn run<'p, 'a>(
+    prog: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    f: &'p Func<'a>,
+    rename: FxHashMap<String, String>,
+    keeping: Vec<(usize, usize)>,
+) -> Pass<'p, 'a> {
     let mut user_names: FxHashSet<String> = c.funcs.iter().map(|f| f.name.clone()).collect();
     // State by its name (several variables of one name are one name here): the analysis keys
     // state as `Names::resolve` does.
@@ -93,8 +199,14 @@ pub(crate) fn check<'p, 'a>(
         scope: c.lin.clone(),
         mem: FxHashMap::default(),
         storage: c.state.iter().map(shown).collect(),
+        calldata: FxHashSet::default(),
+        not_calldata: FxHashSet::default(),
         borrowed: FxHashSet::default(),
+        borrows: vec![],
         aliased: FxHashSet::default(),
+        alias_tags: FxHashMap::default(),
+        reruns: body_reruns(prog, c, f),
+        params: FxHashSet::default(),
         user_names,
         shares: vec![],
         writes: vec![],
@@ -102,16 +214,20 @@ pub(crate) fn check<'p, 'a>(
         loops: vec![],
         modifier: false,
         rename,
+        c,
+        vars: FxHashSet::default(),
+        returned: FxHashSet::default(),
+        asm_named: FxHashSet::default(),
+        passed: FxHashSet::default(),
+        holders: vec![],
+        keeping,
     };
+    p.vars.extend(c.state.iter().map(shown));
     let mut bodies: Vec<(&'a ast::Block<'a>, bool)> = vec![];
     if let Some(b) = &f.item.body {
         bodies.push((b, false));
     }
     let mut params: Vec<(&'a ast::VariableDefinition<'a>, bool)> = vec![];
-    // A function's own memory parameters are written back to the caller's argument after an
-    // inlined call (see `Vc::write_back_storage_params`), so they count as owned here; two
-    // arguments naming one object are refused at the call.
-    let _ = params_own;
     for v in f.item.header.parameters.iter() {
         params.push((v, false));
     }
@@ -130,6 +246,11 @@ pub(crate) fn check<'p, 'a>(
     }
     for (v, borrowed) in params {
         p.declare(v, borrowed);
+        p.params.insert(p.dkey(v));
+        // a modifier's parameter holds whatever its argument named, from the start
+        if borrowed && p.mem.contains_key(&p.dkey(v)) {
+            p.borrows.push((p.dkey(v), 0, vec![]));
+        }
     }
     let mut stmts: Vec<&'a Stmt<'a>> = vec![];
     for (b, _) in &bodies {
@@ -144,13 +265,6 @@ pub(crate) fn check<'p, 'a>(
             StmtKind::DeclSingle(v) => {
                 let fresh = v.initializer.as_deref().is_none_or(|i| p.fresh(i));
                 p.declare(v, !fresh);
-                if !fresh
-                    && let (Some(_), Some(i)) = (v.name, v.initializer.as_deref())
-                    && p.mem.contains_key(&p.dkey(v))
-                {
-                    p.aliased.insert(p.dkey(v));
-                    p.note_alias(i);
-                }
             }
             StmtKind::DeclMulti(vs, _) => {
                 for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
@@ -165,27 +279,7 @@ pub(crate) fn check<'p, 'a>(
             p.walk(s, *modifier);
         }
     }
-    if let Some(e) = p.unknown.take() {
-        return Err(e);
-    }
-    for (v, w, wl, span) in &p.writes {
-        let shared = p
-            .shares
-            .iter()
-            .any(|(r, at, sl)| r == v && (at < w || sl.iter().any(|l| wl.contains(l))));
-        if p.borrowed.contains(v) || shared {
-            let v = crate::hir::Names::display(v);
-            return Err((
-                *span,
-                format!(
-                    "write through memory reference `{v}`, which may share its memory with another reference (memory structs and arrays are modelled as values)"
-                ),
-            ));
-        }
-    }
-    let mut out = p.aliased;
-    out.extend(p.borrowed);
-    Ok(out)
+    p
 }
 
 impl<'p, 'a> Pass<'p, 'a> {
@@ -248,19 +342,48 @@ impl<'p, 'a> Pass<'p, 'a> {
     }
 
     fn share(&mut self, r: String) {
+        self.share_at(r, None);
+    }
+
+    /// `r` shares the objects it holds at or below `path` (`None`: all of it).
+    fn share_at(&mut self, r: String, path: Option<Path>) {
         // A modifier's statements may run before the body.
         let at = if self.modifier { 0 } else { self.pos };
-        self.shares.push((r, at, self.loops.clone()));
+        self.shares.push((r, at, self.loops.clone(), path));
+    }
+
+    /// `h` holds what `e` may point into (`None`: anything).
+    fn hold(&mut self, h: String, e: Option<&'a Expr<'a>>) {
+        let mut roots = vec![];
+        match e {
+            Some(e) => self.held_roots(e, &mut roots),
+            None => roots.push("*".to_string()),
+        }
+        self.holders.push((h, roots));
+    }
+
+    /// `r` may hold memory not allocated for it from here on.
+    fn borrow(&mut self, r: String) {
+        // A modifier's statements may run before the body.
+        let at = if self.modifier { 0 } else { self.pos };
+        self.borrows.push((r.clone(), at, self.loops.clone()));
+        self.borrowed.insert(r);
     }
 
     fn declare(&mut self, v: &'a ast::VariableDefinition<'a>, borrowed: bool) {
         let Some(shown) = v.name.map(|n| n.as_str().to_string()) else { return };
+        self.vars.insert(shown.clone());
         self.user_names.insert(shown);
         let n = self.dkey(v);
         // A local of a state variable's name is that local wherever it is in scope: the name
         // no longer surely names storage (the analysis is over names, so it never does).
         if v.data_location != Some(ast::DataLocation::Storage) {
             self.storage.remove(&n);
+        }
+        if v.data_location == Some(ast::DataLocation::Calldata) {
+            self.calldata.insert(n.clone());
+        } else {
+            self.not_calldata.insert(n.clone());
         }
         match v.data_location {
             Some(ast::DataLocation::Storage) => {
@@ -310,7 +433,26 @@ impl<'p, 'a> Pass<'p, 'a> {
     fn note_alias(&mut self, e: &'a Expr<'a>) {
         let mut roots = vec![];
         crate::walk::sub_exprs(e, &mut |x| roots.extend(self.ref_root(x)));
-        self.aliased.extend(roots);
+        // A reference passed to a call shares memory with the call's result only once the
+        // call returns, unless an earlier run of the same statement bound another result (or,
+        // for a parameter, an earlier call of this function did).
+        let once = !self.modifier && !self.reruns && self.loops.is_empty();
+        let tag = (once && matches!(e.peel_parens().kind, ExprKind::Call(..))).then_some(e.span);
+        for r in roots {
+            let tag = tag.filter(|_| !self.params.contains(&r));
+            self.alias(r, tag);
+        }
+    }
+
+    /// `r` may share memory with another reference: through the result of the call at `tag`
+    /// only, or (`None`) otherwise.
+    fn alias(&mut self, r: String, tag: Option<Span>) {
+        self.aliased.insert(r.clone());
+        let entry = self.alias_tags.entry(r).or_insert_with(|| Some(vec![]));
+        match (entry.as_mut(), tag) {
+            (Some(tags), Some(t)) => tags.push(t),
+            _ => *entry = None,
+        }
     }
 
     fn is_storage(&self, e: &'a Expr<'a>) -> bool {
@@ -353,9 +495,7 @@ impl<'p, 'a> Pass<'p, 'a> {
         {
             return true;
         }
-        let mut inner_ref = false;
-        crate::walk::sub_exprs(e, &mut |x| inner_ref |= self.ref_root(x).is_some());
-        if inner_ref {
+        if self.holds_ref(e) {
             return false;
         }
         match &e.peel_parens().kind {
@@ -377,22 +517,75 @@ impl<'p, 'a> Pass<'p, 'a> {
                 },
                 _ => false,
             },
-            ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => self.is_storage(e),
+            // a copy out of storage or calldata
+            ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => {
+                self.is_storage(e) || self.is_calldata(e)
+            }
             _ => false,
         }
+    }
+
+    /// Whether `e` is, or builds its value from, a reference into a memory reference. A value
+    /// read out of one (`p.x` of a value type) is none.
+    fn holds_ref(&self, e: &'a Expr<'a>) -> bool {
+        let mut held = vec![];
+        self.held_roots(e, &mut held);
+        !held.is_empty()
+    }
+
+    /// The memory references `e` may hold a reference into (see [`Self::holds_ref`]).
+    fn held_roots(&self, e: &'a Expr<'a>, out: &mut Vec<String>) {
+        if let Some(r) = self.ref_root(e) {
+            out.push(r);
+            return;
+        }
+        if matches!(e.peel_parens().kind, ExprKind::Member(..) | ExprKind::Index(..))
+            && self.chain(e).is_some()
+        {
+            return;
+        }
+        crate::walk::sub_exprs_direct(e, &mut |x| self.held_roots(x, out));
+    }
+
+    /// Whether every root of `e` is a calldata variable (and no other variable of its name).
+    fn is_calldata(&self, e: &'a Expr<'a>) -> bool {
+        let roots = crate::walk::root_idents(e);
+        !roots.is_empty()
+            && roots.iter().all(|i| {
+                let k = self.key_ro(i);
+                self.calldata.contains(&k) && !self.not_calldata.contains(&k)
+            })
+    }
+
+    /// The access path of `e` from the variable it is rooted at, where it is one.
+    fn access_path(&self, e: &'a Expr<'a>) -> Option<Path> {
+        let (b, seg) = match &e.peel_parens().kind {
+            ExprKind::Ident(_) => return Some(vec![]),
+            ExprKind::Member(b, m) => (b, Seg::Field(m.as_str().to_string())),
+            ExprKind::Index(b, ast::IndexKind::Index(_)) => (b, Seg::Index),
+            _ => return None,
+        };
+        let mut p = self.access_path(b)?;
+        p.push(seg);
+        Some(p)
     }
 
     fn stmt(&mut self, s: &'a Stmt<'a>, modifier: bool) {
         self.modifier = modifier;
         match &s.kind {
-            StmtKind::Return(Some(e)) => match &e.peel_parens().kind {
-                ExprKind::Tuple(xs) => {
-                    for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
-                        self.expr(x, true);
+            StmtKind::Return(Some(e)) => {
+                let mut held = vec![];
+                self.held_roots(e, &mut held);
+                self.returned.extend(held);
+                match &e.peel_parens().kind {
+                    ExprKind::Tuple(xs) => {
+                        for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
+                            self.expr(x, true);
+                        }
                     }
+                    _ => self.expr(e, true),
                 }
-                _ => self.expr(e, true),
-            },
+            }
             StmtKind::Emit(_, args) => {
                 for a in args.exprs() {
                     self.expr(a, true);
@@ -403,6 +596,13 @@ impl<'p, 'a> Pass<'p, 'a> {
             StmtKind::DeclSingle(v) if self.rename.contains_key(&self.dkey(v)) => {}
             StmtKind::DeclSingle(v) => {
                 if let Some(i) = &v.initializer {
+                    let k = self.dkey(v);
+                    if self.mem.contains_key(&k) && !self.fresh(i) {
+                        self.hold(k.clone(), Some(i));
+                        self.borrow(k.clone());
+                        self.alias(k, None);
+                        self.note_alias(i);
+                    }
                     let copy = v.data_location == Some(ast::DataLocation::Storage);
                     self.expr(i, copy);
                 }
@@ -412,7 +612,16 @@ impl<'p, 'a> Pass<'p, 'a> {
                     self.expr(e, false);
                 }
             }
-            StmtKind::DeclMulti(_, e) => self.expr(e, false),
+            StmtKind::DeclMulti(vs, e) => {
+                for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
+                    let k = self.dkey(v);
+                    if self.mem.contains_key(&k) {
+                        self.hold(k.clone(), Some(e));
+                        self.borrow(k);
+                    }
+                }
+                self.expr(e, false)
+            }
             StmtKind::Assembly(a) => self.asm(&a.block, s.span),
             _ => crate::walk::stmt_exprs(s, &mut |e| self.expr(e, false)),
         }
@@ -471,6 +680,12 @@ impl<'p, 'a> Pass<'p, 'a> {
         }
         let mut es = vec![];
         exprs(b, &mut es);
+        let mut named = vec![];
+        for e in &es {
+            roots(e, &mut named);
+        }
+        let named: Vec<String> = named.iter().map(|i| self.key_ro(i)).collect();
+        self.asm_named.extend(named);
         let mut written = vec![];
         while let Some(e) = es.pop() {
             if let E::Call(c) = &e.kind {
@@ -487,7 +702,7 @@ impl<'p, 'a> Pass<'p, 'a> {
         let written: Vec<String> = written.iter().map(|i| self.key_ro(i)).collect();
         for r in written {
             if self.mem.contains_key(&r) {
-                self.writes.push((r, at, self.loops.clone(), span));
+                self.writes.push((r, at, self.loops.clone(), span, None));
             }
         }
         let mut assigned = vec![];
@@ -495,8 +710,9 @@ impl<'p, 'a> Pass<'p, 'a> {
         let assigned: Vec<String> = assigned.iter().map(|i| self.key_ro(i)).collect();
         for r in assigned {
             if self.mem.contains_key(&r) {
-                self.aliased.insert(r.clone());
-                self.borrowed.insert(r);
+                self.hold(r.clone(), None);
+                self.alias(r.clone(), None);
+                self.borrow(r);
             }
         }
     }
@@ -526,27 +742,14 @@ impl<'p, 'a> Pass<'p, 'a> {
                 }
             }
             ExprKind::Assign(l, op, r) => {
-                self.target(l);
-                if op.is_none()
-                    && let ExprKind::Ident(i) = &l.peel_parens().kind
-                    && let k = self.key(i)
-                    && self.mem.contains_key(&k)
-                    && !self.fresh(r)
-                {
-                    self.borrowed.insert(k);
-                    self.note_alias(r);
+                self.target(l, false);
+                if op.is_none() {
+                    self.bind(l, Some(r));
                 }
-                let copy = self.is_storage(l);
-                // A container that receives a reference shares it.
-                if !copy
-                    && !self.fresh(r)
-                    && let Some(w) = self.ref_root(l)
-                    && !matches!(l.peel_parens().kind, ExprKind::Ident(_))
-                {
-                    self.aliased.insert(w.clone());
-                    self.note_alias(r);
-                    self.share(w);
-                }
+                // A tuple's components are bound one by one: storage among them copies only
+                // what it receives.
+                let copy =
+                    !matches!(l.peel_parens().kind, ExprKind::Tuple(_)) && self.is_storage(l);
                 self.expr(r, copy);
             }
             ExprKind::Unary(op, x)
@@ -555,11 +758,12 @@ impl<'p, 'a> Pass<'p, 'a> {
                     UnOpKind::PreInc | UnOpKind::PostInc | UnOpKind::PreDec | UnOpKind::PostDec
                 ) =>
             {
-                self.target(x)
+                self.target(x, false)
             }
-            ExprKind::Delete(x) => self.target(x),
+            ExprKind::Delete(x) => self.target(x, true),
             ExprKind::Call(callee, args) => {
                 let copies = self.copies(callee);
+                let kept = self.kept_args(callee, args);
                 match &callee.peel_parens().kind {
                     // `v.f(..)` through `using for` passes `v` along.
                     ExprKind::Member(b, _) => self.expr(b, false),
@@ -570,20 +774,93 @@ impl<'p, 'a> Pass<'p, 'a> {
                     }
                     _ => {}
                 }
-                for a in args.exprs() {
-                    self.expr(a, copies);
+                if !copies {
+                    let mut held = vec![];
+                    if let ExprKind::Member(b, _) = &callee.peel_parens().kind {
+                        self.held_roots(b, &mut held);
+                    }
+                    for a in args.exprs() {
+                        self.held_roots(a, &mut held);
+                    }
+                    self.passed.extend(held);
+                }
+                for (j, a) in args.exprs().enumerate() {
+                    self.expr(a, copies || kept.get(j).copied().unwrap_or(false));
                 }
             }
             _ => crate::walk::sub_exprs_direct(e, &mut |x| self.expr(x, false)),
         }
     }
 
+    /// `l = r` (`r` is `None` for one of the values of a call returning several): a memory
+    /// reference bound to memory not allocated for it may share that memory from here on, and
+    /// a container that receives a reference (`w.f = a`) shares what it holds there.
+    fn bind(&mut self, l: &'a Expr<'a>, r: Option<&'a Expr<'a>>) {
+        if let ExprKind::Tuple(ls) = &l.peel_parens().kind {
+            let rs = match r.map(|r| &r.peel_parens().kind) {
+                Some(ExprKind::Tuple(rs)) if rs.len() == ls.len() => Some(rs),
+                _ => None,
+            };
+            // `(a, b) = f(..)`: each component may get any reference the call can return
+            if rs.is_none()
+                && let Some(r) = r
+            {
+                self.note_alias(r);
+            }
+            for (j, x) in ls.iter().enumerate() {
+                let Some(x) = x.as_ref().unspan() else { continue };
+                match rs {
+                    Some(rs) => self.bind_part(x, rs[j].as_ref().unspan().map(|e| &**e), None),
+                    // one of the call's values, not its whole value
+                    None => self.bind_part(x, None, r),
+                }
+            }
+            return;
+        }
+        self.bind_part(l, r, None);
+    }
+
+    /// One component of [`Self::bind`] getting `r`, or one of the values of the call `whole`.
+    fn bind_part(&mut self, l: &'a Expr<'a>, r: Option<&'a Expr<'a>>, whole: Option<&'a Expr<'a>>) {
+        if matches!(l.peel_parens().kind, ExprKind::Tuple(_)) {
+            self.bind(l, r);
+            return;
+        }
+        let fresh = r.is_some_and(|r| self.fresh(r));
+        if let ExprKind::Ident(i) = &l.peel_parens().kind {
+            let k = self.key(i);
+            if self.mem.contains_key(&k) && !fresh {
+                self.hold(k.clone(), r.or(whole));
+                self.borrow(k);
+                if let Some(r) = r {
+                    self.note_alias(r);
+                }
+            }
+            return;
+        }
+        // A container that receives a reference shares what it holds there.
+        if !fresh
+            && !self.is_storage(l)
+            && let Some(w) = self.ref_root(l)
+        {
+            self.hold(w.clone(), r.or(whole));
+            self.alias(w.clone(), None);
+            if let Some(r) = r {
+                self.note_alias(r);
+            }
+            let path = self.access_path(l);
+            self.share_at(w, path);
+        }
+    }
+
     /// An assignment target: a write through a memory reference when it is an access into one.
-    fn target(&mut self, l: &'a Expr<'a>) {
+    /// The object written is the one holding `l`, or for `delete` of a struct or array the one
+    /// `l` holds, which the analysis takes as cleared in place.
+    fn target(&mut self, l: &'a Expr<'a>, delete: bool) {
         match &l.peel_parens().kind {
             ExprKind::Tuple(xs) => {
                 for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
-                    self.target(x);
+                    self.target(x, delete);
                 }
             }
             ExprKind::Ident(_) => {}
@@ -592,7 +869,14 @@ impl<'p, 'a> Pass<'p, 'a> {
                     && self.mem.contains_key(&r)
                 {
                     let at = if self.modifier { usize::MAX } else { self.pos };
-                    self.writes.push((r, at, self.loops.clone(), l.span));
+                    let whole = delete && self.chain(l).is_none_or(|(_, t)| is_ref(&t));
+                    let path = self.access_path(l).map(|mut p| {
+                        if !whole {
+                            p.pop();
+                        }
+                        p
+                    });
+                    self.writes.push((r, at, self.loops.clone(), l.span, path));
                 }
                 // Index expressions inside the target are reads.
                 let mut cur = l.peel_parens();
@@ -611,6 +895,38 @@ impl<'p, 'a> Pass<'p, 'a> {
             }
             _ => self.expr(l, false),
         }
+    }
+
+    /// For each argument of a call of internal functions by name (`g(..)`, `L.g(..)` of a
+    /// library `L`), whether every function of that name and arity keeps it to itself (see
+    /// [`keeps`]): a reference passed there does not escape. Empty for any other call.
+    fn kept_args(&self, callee: &'a Expr<'a>, args: &'a ast::CallArgs<'a>) -> Vec<bool> {
+        let ast::CallArgsKind::Unnamed(xs) = &args.kind else { return vec![] };
+        let n = xs.len();
+        let (c, name) = match &callee.peel_parens().kind {
+            ExprKind::Ident(i) if !self.vars.contains(i.as_str()) => (self.c, i.as_str()),
+            ExprKind::Member(b, m) => {
+                let ExprKind::Ident(l) = &b.peel_parens().kind else { return vec![] };
+                if self.vars.contains(l.as_str()) {
+                    return vec![];
+                }
+                let Some(lib) = self.prog.contract(l.as_str()) else { return vec![] };
+                if lib.kind != ast::ContractKind::Library {
+                    return vec![];
+                }
+                (lib, m.as_str())
+            }
+            _ => return vec![],
+        };
+        let gs: Vec<&'p Func<'a>> = c
+            .funcs
+            .iter()
+            .filter(|g| g.name == name && g.item.header.parameters.len() == n)
+            .collect();
+        if gs.is_empty() {
+            return vec![];
+        }
+        (0..n).map(|j| gs.iter().all(|g| keeps(self.prog, c, g, j, &self.keeping))).collect()
     }
 
     /// Calls whose arguments are copied: ABI encoding and decoding, hashing, events.
@@ -764,4 +1080,105 @@ pub(crate) fn must_alias<'p, 'a>(
     let renamed: Vec<String> = out.keys().cloned().collect();
     out.retain(|_, s| !renamed.contains(s));
     out
+}
+
+/// Whether `g` keeps its memory parameter `i` to itself: its body (and modifiers) store no
+/// reference into it in another reference, return none, hand none to a call that may not keep
+/// it, never rebind it and never name it in assembly; no modifier takes it as an argument. A
+/// reference passed there then shares nothing once the call returns. A call back into a
+/// parameter being asked about lets it escape, so recursion keeps nothing.
+fn keeps<'p, 'a>(
+    prog: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    g: &'p Func<'a>,
+    i: usize,
+    keeping: &[(usize, usize)],
+) -> bool {
+    let id = (std::ptr::from_ref(g.item).addr(), i);
+    if keeping.contains(&id) || g.item.body.is_none() {
+        return false;
+    }
+    let Some(v) = g.item.header.parameters.get(i) else { return false };
+    let Some(name) = v.name else { return false };
+    // a modifier argument naming it
+    let mut named = false;
+    for m in g.item.header.modifiers.iter() {
+        for a in m.arguments.exprs() {
+            crate::walk::sub_exprs(a, &mut |x| {
+                named |= matches!(&x.kind, ExprKind::Ident(i) if i.as_str() == name.as_str());
+            });
+        }
+    }
+    if named {
+        return false;
+    }
+    let mut keeping = keeping.to_vec();
+    keeping.push(id);
+    let p = run(prog, c, g, must_alias(prog, c, g), keeping);
+    let k = p.dkey(v);
+    p.unknown.is_none()
+        && !p.shares.iter().any(|(r, ..)| *r == k)
+        && !p.aliased.contains(&k)
+        && !p.borrowed.contains(&k)
+        && !p.returned.contains(&k)
+        && !p.asm_named.contains(&k)
+}
+
+/// Whether `g` may store its memory parameter `n` in another reference without the object
+/// changing: `g` passes [`check`] (no write through a reference that may share memory), and
+/// every reference that receives a reference into it is never handed to a call, used as a
+/// value, or named in assembly. Storing `n` then writes nothing to `n`'s object.
+pub(crate) fn stash_keeps<'p, 'a>(
+    prog: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    g: &'p Func<'a>,
+    n: &str,
+) -> bool {
+    let Some(v) = g.item.header.parameters.iter().find(|v| v.name.is_some_and(|i| i.as_str() == n))
+    else {
+        return false;
+    };
+    let rename = must_alias(prog, c, g);
+    if check(prog, c, g, false, rename.clone()).is_err() {
+        return false;
+    }
+    let p = run(prog, c, g, rename, vec![]);
+    let k = p.dkey(v);
+    p.unknown.is_none()
+        && p.holders.iter().filter(|(_, rs)| rs.iter().any(|r| *r == k || r == "*")).all(
+            |(h, _)| {
+                !p.shares.iter().any(|(r, _, _, path)| r == h && path.is_none())
+                    && !p.passed.contains(h)
+                    && !p.asm_named.contains(h)
+            },
+        )
+}
+
+/// Whether a modifier of `f` may run its body more than once (more than one `_`, or one in a
+/// loop): a statement of the body may then run after any other, its own later ones included.
+pub(crate) fn body_reruns<'p, 'a>(
+    prog: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    f: &'p Func<'a>,
+) -> bool {
+    fn count<'a>(s: &'a Stmt<'a>, looped: bool, n: &mut usize, again: &mut bool) {
+        let looped = looped
+            || matches!(s.kind, StmtKind::For { .. } | StmtKind::While(..) | StmtKind::DoWhile(..));
+        if matches!(s.kind, StmtKind::Placeholder) {
+            *n += 1;
+            *again |= looped;
+        }
+        crate::walk::sub_stmts(s, &mut |x| count(x, looped, n, again));
+    }
+    f.item.header.modifiers.iter().any(|m| {
+        let Some(md) = prog.mod_scope(c, f).modifiers.get(m.name.last().as_str()) else {
+            return false;
+        };
+        let Some(b) = &md.body else { return false };
+        let (mut n, mut again) = (0, false);
+        for s in b.stmts.iter() {
+            count(s, false, &mut n, &mut again);
+        }
+        again || n > 1
+    })
 }

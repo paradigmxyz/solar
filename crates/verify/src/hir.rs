@@ -417,6 +417,11 @@ impl Names {
     pub(crate) fn interface_id(&self, ty: Span) -> Option<u32> {
         self.iids.get(&self.type_ref(ty)?).copied()
     }
+
+    /// The ERC-165 interface id of the interface declared with its name at `decl`.
+    pub(crate) fn interface_id_of(&self, decl: Span) -> Option<u32> {
+        self.iids.get(&decl).copied()
+    }
 }
 
 /// Runs Solar's semantic analysis over `files` (parsed into `sess`'s source map) and reads its
