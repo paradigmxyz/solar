@@ -12,17 +12,17 @@
 //! 1. **Constant propagation & boundary seeds:** extracts dominating guard facts (intersecting
 //!    across `or` branches), propagates fixed equalities through the SSA DAG, and checks the
 //!    resulting assignment plus domain boundary seeds in milliseconds with no external solver.
-//! 2. **Full-query QF_NRA relaxation:** translates `Int` to `Real`, signed/unsigned wrapping
-//!    `mod` to no-wrap reals, and signed/unsigned `div` to real division, solves with Z3's
-//!    `qfnra-nlsat`, rounds rational/decimal models with arbitrary precision, and searches local
-//!    integer neighborhoods.
+//! 2. **Full-query QF_NRA relaxation:** translates `Int` to `Real`, signed/unsigned wrapping `mod`
+//!    to no-wrap reals, and signed/unsigned `div` to real division, solves with Z3's `qfnra-nlsat`,
+//!    rounds rational/decimal models with arbitrary precision, and searches local integer
+//!    neighborhoods.
 //! 3. **Denominator-singularity root probing:** collects every non-constant denominator `d`
 //!    appearing in `div`/`mod`, slices `d`'s backward cone of influence together with compatible
 //!    domain preconditions, solves `d = 0` in QF_NRA to locate poles analytically, refines each
-//!    pole to the exact integer sign-change root via binary search, and probes fine and
-//!    exponential integer neighborhoods around the pole.
-//! 4. **Goal-cone QF_NRA probing:** slices `(not goal)`'s backward cone of influence together
-//!    with domain preconditions for non-singularity nonlinear bugs buried inside large functions.
+//!    pole to the exact integer sign-change root via binary search, and probes fine and exponential
+//!    integer neighborhoods around the pole.
+//! 4. **Goal-cone QF_NRA probing:** slices `(not goal)`'s backward cone of influence together with
+//!    domain preconditions for non-singularity nonlinear bugs buried inside large functions.
 
 use crate::{
     operator::Operator,
@@ -478,7 +478,8 @@ impl Query {
     }
 
     /// Evaluates a concrete candidate input assignment and returns the full validated environment
-    /// **if and only if** EVERY active assertion in `self.asserts` evaluates to `Ok(Val::Bool(true))`.
+    /// **if and only if** EVERY active assertion in `self.asserts` evaluates to
+    /// `Ok(Val::Bool(true))`.
     fn validate(&self, inputs: &FxHashMap<String, Val>) -> Option<FxHashMap<String, Val>> {
         let mut env = FxHashMap::default();
         env.reserve(self.decls.len());
@@ -1878,7 +1879,8 @@ fn relax_to_real(
     }
 }
 
-/// A real model value rounded to nearest `BigInt` plus optional alternate rounding (`floor`/`ceil`).
+/// A real model value rounded to nearest `BigInt` plus optional alternate rounding
+/// (`floor`/`ceil`).
 #[derive(Clone, Debug)]
 enum RoundedVal {
     Int(BigInt, Option<BigInt>),
@@ -2176,7 +2178,8 @@ mod tests {
 ";
         let cancel = AtomicBool::new(false);
         let cex = vec![("x".into(), "|x@1|".into()), ("y".into(), "|y@2|".into())];
-        // False assertion: x^2 + y^2 < 50_000_000 (e.g. x=8000, y=500 violates it while x*y <= 5e6).
+        // False assertion: x^2 + y^2 < 50_000_000 (e.g. x=8000, y=500 violates it while x*y <=
+        // 5e6).
         let goal = "(< (+ (* |x@1| |x@1|) (* |y@2| |y@2|)) 50000000)";
         let got = refute(transcript, "true", goal, &cex, 5000, &cancel);
         let vals = got.expect("should find polynomial counterexample");

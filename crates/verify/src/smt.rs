@@ -845,7 +845,8 @@ impl Smt {
                     answer = Some((RaceOutcome::Unsat, name));
                     break;
                 }
-                // Validated exact model from `refute`, or exact-encoding sat (never weakened `,qf` / `,nobv`).
+                // Validated exact model from `refute`, or exact-encoding sat (never weakened `,qf`
+                // / `,nobv`).
                 RaceOutcome::Sat(vals)
                     if answer.is_none()
                         && (name == "refute"
