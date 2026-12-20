@@ -122,7 +122,7 @@ contract MemAlias {
     }
 
     // The receiver of a library call may come back too.
-    // expect: may share its memory with another reference
+    // expect: aliased memory is not modelled
     /// @custom:ensures result == 0
     function bad_receiver_alias(uint256[] memory xs) public pure returns (uint256) {
         require(xs.length > 0);

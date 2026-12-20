@@ -402,8 +402,10 @@ impl<'s, 'a> Loader<'s, 'a> {
                             names.insert(alias.as_str().to_string());
                         }
                         ast::ImportItems::Aliases(paths) => {
-                            for (name, alias) in paths.iter() {
-                                names.insert(alias.as_ref().unwrap_or(name).as_str().to_string());
+                            for (_, alias) in paths.iter() {
+                                if let Some(alias) = alias {
+                                    names.insert(alias.as_str().to_string());
+                                }
                             }
                         }
                     }

@@ -607,7 +607,18 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
 
     pub(super) fn coerce_value(&mut self, value: ValueId, from: Ty<'gcx>, to: Ty<'gcx>) -> ValueId {
         if matches!(to.peel_refs().kind, TyKind::Enum(_)) {
-            self.validate_enum(to, value);
+            // Sign-extend narrow signed integers before range validation so negative
+            // values (e.g. int8(-128) = 0x80) do not alias unsigned variant indices 128..255.
+            let check_value = if from.peel_refs().is_signed()
+                && let Some(from_bits) = types::TypeLowerer::mir_type(from).integer_bits()
+                && from_bits < 256
+            {
+                let value = self.builder.cast(value, types::TypeLowerer::mir_type(from));
+                self.builder.emit_inst(InstKind::Sext(value, from_bits, 256), Some(MirType::I256))
+            } else {
+                value
+            };
+            self.validate_enum(to, check_value);
         }
         if let (Some(from_bits), Some(to_bits)) = (
             types::TypeLowerer::mir_type(from).integer_bits(),

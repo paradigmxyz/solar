@@ -65,24 +65,34 @@ pub(crate) struct Pending {
     goal: String,
 }
 
+#[derive(Debug)]
+enum RaceOutcome {
+    Unsat,
+    Sat(Vec<(String, String)>),
+    Unknown,
+}
+
 /// Solvers racing on one query, each a process of its own (see [`Smt::race_start`]).
 struct Race {
-    rx: Receiver<(String, Option<bool>)>,
+    rx: Receiver<(String, RaceOutcome)>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hs: Vec<std::thread::JoinHandle<()>>,
     exact: bool,
     t0: Instant,
     /// Answers already taken from `rx` by `proved`, in arrival order.
-    got: Vec<(String, Option<bool>)>,
+    got: Vec<(String, RaceOutcome)>,
 }
 
 impl Race {
-    /// Whether a racer has proved the query by now (it answered unsat), without waiting.
+    /// Whether a racer has settled the query by now (proved unsat or found a validated
+    /// counterexample), without waiting.
     fn proved(&mut self) -> bool {
         while let Ok(a) = self.rx.try_recv() {
             self.got.push(a);
         }
-        self.got.iter().any(|(_, r)| *r == Some(true))
+        self.got.iter().any(|(who, r)| {
+            matches!(r, RaceOutcome::Unsat) || (who == "refute" && matches!(r, RaceOutcome::Sat(_)))
+        })
     }
 }
 
@@ -528,16 +538,19 @@ impl Smt {
     pub(crate) fn check_end(&mut self, p: Box<Pending>) -> Res {
         let Pending { why, race, role, t0, guard, goal } = *p;
         let (res, solver) = match race.and_then(|r| self.race_finish(r)) {
-            Some((true, who)) => {
+            Some((RaceOutcome::Unsat, who)) => {
                 *self.stats.wins.entry(who.clone()).or_default() += 1;
                 (Res::Unsat, Some(who))
             }
-            // the same Int query as the incremental one, given the whole budget.
-            Some((false, who)) if who == "z3(int)" => (Res::Sat(vec![]), Some(who)),
-            Some((false, who)) => {
+            // Validated exact integer model from `refute`, or the same Int query from `z3(int)`.
+            Some((RaceOutcome::Sat(vals), who)) if who == "refute" || who == "z3(int)" => {
+                *self.stats.wins.entry(who.clone()).or_default() += 1;
+                (Res::Sat(vals), Some(who))
+            }
+            Some((RaceOutcome::Sat(_), who)) => {
                 (Res::Unknown(format!("{why}; {who} found a model of the query")), None)
             }
-            None => (Res::Unknown(why), None),
+            _ => (Res::Unknown(why), None),
         };
         self.finish(&guard, &goal, role, t0, res, solver)
     }
@@ -674,7 +687,7 @@ impl Smt {
         if self.no_race {
             return Ok((Res::Unknown(why), None));
         }
-        let race = pending.or_else(|| self.race_start(guard, goal, short < full, full));
+        let race = pending.or_else(|| self.race_start(guard, goal, cex, short < full, full));
         Err((why, race))
     }
 
@@ -683,7 +696,14 @@ impl Smt {
     /// get its exact bitvector lowering (bvlower), which settles the bit-twiddling and wide
     /// fixed-point arithmetic integer solvers struggle with.
     /// Starts the solvers on the query, each in a thread of its own, with `t` ms each.
-    fn race_start(&self, guard: &str, goal: &str, int_z3: bool, t: u64) -> Option<Race> {
+    fn race_start(
+        &self,
+        guard: &str,
+        goal: &str,
+        cex: &[(String, String)],
+        int_z3: bool,
+        t: u64,
+    ) -> Option<Race> {
         if std::env::var("SOLAR_VERIFY_RACE").as_deref() == Ok("off") {
             return None;
         }
@@ -777,12 +797,30 @@ impl Smt {
         let exact = matches!(&lowered, Some((_, 0, _)));
         let t0 = Instant::now();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (tx, rx) = channel::<(String, Option<bool>)>();
+        let (tx, rx) = channel::<(String, RaceOutcome)>();
         let mut hs = vec![];
+        if std::env::var("SOLAR_VERIFY_NRA_REFUTE").as_deref() != Ok("off") {
+            let (tx, cancel) = (tx.clone(), cancel.clone());
+            let transcript = transcript.clone();
+            let guard = guard.to_string();
+            let goal = goal.to_string();
+            let cex = cex.to_vec();
+            hs.push(std::thread::spawn(move || {
+                let r = match crate::refute::refute(&transcript, &guard, &goal, &cex, t, &cancel) {
+                    Some(vals) => RaceOutcome::Sat(vals),
+                    None => RaceOutcome::Unknown,
+                };
+                let _ = tx.send(("refute".into(), r));
+            }));
+        }
         for (name, bin, args, script) in jobs {
             let (tx, cancel) = (tx.clone(), cancel.clone());
             hs.push(std::thread::spawn(move || {
-                let r = run_solver(&bin, &args, &script, t + 2000, &cancel);
+                let r = match run_solver(&bin, &args, &script, t + 2000, &cancel) {
+                    Some(true) => RaceOutcome::Unsat,
+                    Some(false) => RaceOutcome::Sat(vec![]),
+                    None => RaceOutcome::Unknown,
+                };
                 let _ = tx.send((name, r));
             }));
         }
@@ -790,7 +828,7 @@ impl Smt {
     }
 
     /// Waits for the first definite answer of a started race, then stops the rest.
-    fn race_finish(&mut self, race: Race) -> Option<(bool, String)> {
+    fn race_finish(&mut self, race: Race) -> Option<(RaceOutcome, String)> {
         let Race { rx, cancel, hs, exact, t0, got } = race;
         let waited = Instant::now();
         let mut answer = None;
@@ -803,18 +841,19 @@ impl Smt {
                 eprintln!("race: {name} -> {r:?} after {} ms", t0.elapsed().as_millis());
             }
             match r {
-                Some(true) => {
-                    answer = Some((true, name));
+                RaceOutcome::Unsat => {
+                    answer = Some((RaceOutcome::Unsat, name));
                     break;
                 }
-                // a model of a weakened query (`,qf`, `,nobv`) is no model of the query
-                Some(false)
+                // Validated exact model from `refute`, or exact-encoding sat (never weakened `,qf` / `,nobv`).
+                RaceOutcome::Sat(vals)
                     if answer.is_none()
-                        && (name == "cvc5"
+                        && (name == "refute"
+                            || name == "cvc5"
                             || name == "z3(int)"
                             || (exact && !name.ends_with(",qf)") && !name.ends_with(",nobv)"))) =>
                 {
-                    answer = Some((false, name));
+                    answer = Some((RaceOutcome::Sat(vals), name));
                     break;
                 }
                 _ => {}
@@ -856,7 +895,7 @@ impl Smt {
         if let Some(budget) = early {
             first = self.read_answer((t0 + Duration::from_millis(EARLY_RACE_MS)).min(deadline));
             if first.is_none() {
-                self.pending = self.race_start(guard, goal, true, budget);
+                self.pending = self.race_start(guard, goal, cex, true, budget);
             }
         }
         let Some(ans) = first.or_else(|| self.read_answer_watching(deadline)) else {

@@ -44,7 +44,14 @@ Flags:
   verify, such as an `--only` that matches none, fails.
 - `--jobs N`: verify functions in N processes. A run that writes or checks a file of its own (the
   dumps, the Lean and spec exports, `--instrument`, the loop heads) runs in one process.
-- `--json`: also print one JSON row per function.
+- `--json`: also print one JSON row per function: its file, name (`fn`), declaration (`decl`, as
+  `file:line:column`), signature (`sig`, as `C.f(uint256,address)`, which tells overloads apart),
+  status, time, obligation count, messages (`msgs`, each `line:kind: spec`) and, for each message
+  in order, an obligation (`obligations`: `id`, `kind`, and the `spec` it checks or null). An
+  obligation's `id` is set by the function's signature, its kind and its spec text (whitespace
+  collapsed) alone, never by where anything is written, so it stays the same when specs or
+  functions are reordered or moved, and changes when that spec is edited. Several sites of one
+  kind and spec share an id.
 - `--dump-smt FILE`: write the SMT-LIB sent to the solver.
 - `--dry-run`: generate every obligation without running a solver (with `--dump-smt`).
 - `--dump-lean FILE`: write the SMT-LIB sent to the solver as a Lean module (`--lean-namespace NS`),
@@ -159,6 +166,8 @@ plus:
   read, assembly's `returndatasize()` is that call's, and a call's output buffer in the scratch
   space (at most 64 bytes at a constant offset) receives its first bytes. The Lean export refuses
   them.
+- `sum(m)`: the sum of the values of `m`, a state variable that maps a value type to an unsigned
+  integer (see Sums of mappings).
 - Calls to spec functions.
 
 ## Ghost code
@@ -251,6 +260,47 @@ the rational ones, but a counterexample may give a real ghost an irrational valu
 `exists real x :: x * x == 2` holds. A proved `forall real` claim holds of every rational, but an
 `exists real` claim promises no rational witness; to claim one, quantify over integers (a numerator
 and a nonzero denominator).
+
+## Sums of mappings
+
+`sum(m)` is the sum of every value of `m`, a state variable of type `mapping(K => uintN)` with `K`
+a value type, as a mathematical integer, so that a total kept beside a mapping can be proved equal
+to it:
+
+```solidity
+/// @custom:invariant totalSupply == sum(balanceOf)
+contract Token {
+    mapping(address => uint256) internal balanceOf;
+    uint256 internal totalSupply;
+
+    function mint(address to, uint256 a) public {
+        totalSupply += a;
+        unchecked { balanceOf[to] += a; }
+    }
+}
+```
+
+The sum is a function of the mapping's value that the solver knows only through what the code
+does, so a proof stays in quantifier-free arithmetic over arrays:
+
+- each write `m[k] = v` the proof runs (an assignment, a compound one, `delete`, `++`, through a
+  storage pointer, or to a storage parameter of a function whose body runs) gives
+  `sum(m') == sum(m) - m[k] + v`;
+- each entry `m[k]` that code or a spec reads, and each one a write replaces, is at most
+  `sum(m)`, so the unchecked addition above cannot wrap;
+- every sum is at least 0, and the empty mapping's, at deployment, is 0.
+
+These hold of every value storage gives the mapping, which has finitely many nonzero entries.
+Anything else that changes the mapping (a call whose contract says it may write the mapping, an
+external call that may reenter, a loop) leaves its sum unknown beyond what an invariant, a loop
+invariant or the callee's ensures says of it, so state it there, as in
+`@custom:ensures sum(m) == old(sum(m)) + a`.
+
+`sum` is proof-only: a `@custom:check` may not use it, `--spec-check` does not observe it (a
+sample whose specs need its value counts as undetermined), and the Lean export refuses it. Its
+argument is such a state variable by name: a mapping to signed integers or structs, a nested
+mapping or one of its elements, a local or a binder is refused. Where the code declares something
+named `sum`, `sum(..)` calls that, as for `real`.
 
 ## Read hooks
 
@@ -521,6 +571,20 @@ A call whose callee writes a memory argument that may share its memory with anot
 havocs every memory reference of the verified function once it returns, instead of being refused,
 when the function (body and modifiers) has no loop or assembly, the call is not under a `_` run, and
 the callee has one memory parameter and returns no memory reference (HIR mode).
+
+Memory values are copies in the executor, so two names for one memory object are accepted only
+where no write can tell the models apart. A write counts only from the statement that made the
+names share on (or anywhere in a loop around it, or in a body a modifier may run more than once):
+a write before `b = a` changed the object `b` held then. A container that receives a reference
+(`w.f = a`, `w[i] = a`) shares what it holds there, so replacing what it holds (`w[j] = c`,
+`w.g = 1`) writes only its own object, while a write into the object at `w.f` (or any element of
+`w`) is refused. Values read out of memory (`S(p.x, p.y)`), memory copies of calldata, and
+arguments of an internal function that never stores, returns, rebinds or hands on its parameter
+share nothing. An argument shares memory with a call's result only once the call returns, so the
+call itself may write it, unless the call is in a loop or the argument is a parameter. A callee
+that stores its memory parameter in another reference, and then never writes, passes on, or uses
+that reference as a value, does not write the parameter's object. Tuple assignments bind each
+component to the reference it receives.
 
 Library code runs in its caller's storage context: `tload` and `tstore` in an inlined library
 function act on the calling contract's transient storage, and a library function verified on its

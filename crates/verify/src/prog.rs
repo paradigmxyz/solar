@@ -280,6 +280,9 @@ pub(crate) struct Program<'a> {
     /// `walk::declared_names`): a name of the spec language that one of them takes (`real`) may
     /// mean the declaration, so its spec meaning is refused (see `Program::declares`).
     pub declared: FxHashSet<String>,
+    /// The name of every variable a spec passes to the builtin `sum` (`sum(balanceOf)`): the
+    /// verifier relates each write to such a mapping to its sum (see `Vc::sum_facts`).
+    pub sum_args: FxHashSet<String>,
 }
 
 impl<'a> Program<'a> {
@@ -635,6 +638,10 @@ struct Builder<'s, 'a> {
     /// Whether the code declares something named `require`: a `@custom:check` is assumed as
     /// the builtin, but its `require` would call that declaration (see `Program::global`).
     require_declared: bool,
+    /// Whether the code declares something named `sum` (see `Program::declared`).
+    sum_declared: bool,
+    /// See `Program::sum_args`.
+    sum_args: FxHashSet<String>,
     /// See `Program::succeeds_marks`.
     succeeds_marks: FxHashSet<Span>,
     decl_stmts: FxHashSet<Span>,
@@ -858,6 +865,13 @@ impl<'s, 'a> Builder<'s, 'a> {
             }
             Ok(e) => {
                 self.spec_sites.push((e.span, span));
+                if !self.sum_declared {
+                    crate::walk::sub_exprs(e, &mut |x| {
+                        if let Some(n) = sum_arg(x) {
+                            self.sum_args.insert(n.to_string());
+                        }
+                    });
+                }
                 Some(Spec { expr: e, text: text.to_string(), span })
             }
             Err(d) => {
@@ -1107,6 +1121,12 @@ impl<'s, 'a> Builder<'s, 'a> {
                 {
                     self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
                 }
+                if tag == "check"
+                    && !self.sum_declared
+                    && sp.as_ref().is_some_and(|sp| calls_sum(sp.expr))
+                {
+                    self.errors.push((span, format!("@custom:check must be executable Solidity: sum() is proof-only, and the check becomes a require: `{content}`")));
+                }
                 if let Some(sp) = sp {
                     v.push((tag, sp));
                 }
@@ -1161,6 +1181,9 @@ impl<'s, 'a> Builder<'s, 'a> {
                     let sp = self.parse_spec(&content, span);
                     if !self.real_declared && sp.as_ref().is_some_and(|sp| calls_real(sp.expr)) {
                         self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
+                    }
+                    if !self.sum_declared && sp.as_ref().is_some_and(|sp| calls_sum(sp.expr)) {
+                        self.errors.push((span, format!("@custom:check must be executable Solidity: sum() is proof-only, and the check becomes a require: `{content}`")));
                     }
                     if executable(&content) {
                         checks.extend(sp)
@@ -1366,6 +1389,8 @@ pub(crate) fn build<'s, 'a>(
         hook_refused: vec![],
         real_declared: declared.contains("real"),
         require_declared: declared.contains("require"),
+        sum_declared: declared.contains("sum"),
+        sum_args: FxHashSet::default(),
         succeeds_marks: FxHashSet::default(),
         decl_stmts: Default::default(),
         contract_names: vec![],
@@ -2515,6 +2540,7 @@ pub(crate) fn build<'s, 'a>(
     let mut unknown_seen = FxHashSet::default();
     let mut program = Program {
         declared,
+        sum_args: std::mem::take(&mut b.sum_args),
         contracts,
         quants: b.quants,
         stmt_specs: b.stmt_specs,
@@ -2678,6 +2704,35 @@ fn calls_real<'a>(e: &'a ast::Expr<'a>) -> bool {
         }
     });
     found
+}
+
+/// Whether spec expression `e` uses `sum`, at any depth, called or not (as `calls_real`).
+fn calls_sum<'a>(e: &'a ast::Expr<'a>) -> bool {
+    let mut found = false;
+    crate::walk::sub_exprs(e, &mut |x| {
+        if matches!(&x.kind, ast::ExprKind::Ident(i) if i.as_str() == "sum") {
+            found = true;
+        }
+    });
+    found
+}
+
+/// The variable a call of the spec builtin `sum` names (`balanceOf` in `sum(balanceOf)`), when
+/// `e` is one whose argument is a bare name. Where the code declares something named `sum`,
+/// the call means that instead (see `Program::declares`).
+pub(crate) fn sum_arg<'a>(e: &'a ast::Expr<'a>) -> Option<&'a str> {
+    let ast::ExprKind::Call(callee, args) = &e.kind else { return None };
+    if !matches!(&callee.kind, ast::ExprKind::Ident(i) if i.as_str() == "sum") {
+        return None;
+    }
+    let ast::CallArgsKind::Unnamed(xs) = &args.kind else { return None };
+    match &xs[..] {
+        [x] => match &x.peel_parens().kind {
+            ast::ExprKind::Ident(i) => Some(i.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub(crate) fn executable(text: &str) -> bool {
