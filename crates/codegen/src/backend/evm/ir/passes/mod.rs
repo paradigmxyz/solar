@@ -238,6 +238,7 @@ fn run_passes(
     module: &mut Module,
     passes: &[&dyn EvmPass],
     name: Option<&str>,
+    runs: &mut crate::mir::pass_manager::PassRuns,
 ) -> bool {
     let output_name =
         name.map(ToOwned::to_owned).unwrap_or_else(|| pipeline_output_name(gcx, module.name()));
@@ -254,6 +255,7 @@ fn run_passes(
         }
 
         if enabled {
+            let run = crate::mir::pass_manager::count_run(runs, pass_name);
             let origins =
                 crate::debugify::enabled(gcx).then(|| crate::debugify::Origins::evm(module));
             let errors_before = gcx.dcx().err_count();
@@ -278,6 +280,9 @@ fn run_passes(
                 module.drop_invalid_lent_invokes();
             }
             if gcx.dcx().err_count() != errors_before {
+                return changed;
+            }
+            if !cached && crate::lean_stages::evm_pass(gcx, pass_name, run, module).is_err() {
                 return changed;
             }
             if let Some(tv) = tv
@@ -337,15 +342,17 @@ pub fn run_pipeline(gcx: Gcx<'_>, module: &mut Module, name: Option<&str>) -> bo
         return false;
     }
 
+    // The invocations of each pass over the whole pipeline, which `-Zemit-lean-stages` records.
+    let mut runs = crate::mir::pass_manager::PassRuns::default();
     let Some(value) = gcx.sess.opts.unstable.evm_ir_pipeline.as_deref() else {
-        return run_passes(gcx, module, DEFAULT_PIPELINE, None);
+        return run_passes(gcx, module, DEFAULT_PIPELINE, None, &mut runs);
     };
     let pipeline = match parse_pass_pipeline(gcx, value, "EVM IR", lookup_pass) {
         Ok(pipeline) => pipeline,
         Err(_) => return false,
     };
     let Some(passes) = pipeline else {
-        return run_passes(gcx, module, DEFAULT_PIPELINE, None);
+        return run_passes(gcx, module, DEFAULT_PIPELINE, None, &mut runs);
     };
 
     let name =
@@ -353,7 +360,7 @@ pub fn run_pipeline(gcx: Gcx<'_>, module: &mut Module, name: Option<&str>) -> bo
     let mut changed = false;
     for pass in passes {
         if let Some(pass) = pass {
-            changed |= run_passes(gcx, module, &[pass], Some(&name));
+            changed |= run_passes(gcx, module, &[pass], Some(&name), &mut runs);
             if gcx.dcx().has_errors().is_err() {
                 break;
             }

@@ -1,0 +1,81 @@
+{
+  "contract": "ArgCtor",
+  "source": "/home/ubuntu/cs/tools/certify/examples/lifecycle/ArgCtor.sol",
+  "source_sha256": "5fe7b4799f14cc950e258f719a202fc75dbf5d7e3227608929f121ed61ab69a9",
+  "solidcore_source": "/home/ubuntu/cs/tools/certify/examples/lifecycle/ArgCtor.sol",
+  "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+  "solc_pipeline": "legacy",
+  "solar_runtime_sha256": "d2077d9c7b301490307295dcb23255dd918f4976aaab8913e1e020ad1b5100e5",
+  "solar_runtime_overridden": false,
+  "solar_deployed_runtime_matches": true,
+  "seed": 1,
+  "fuel": 100000,
+  "calls": 69,
+  "compared": 69,
+  "skipped_resource_limit": 0,
+  "skipped_solc_resource_limit": 0,
+  "solc_resource_limited": 0,
+  "functions": [
+    {
+      "signature": "get()",
+      "calls": 26,
+      "compared": 26,
+      "uncovered": null
+    },
+    {
+      "signature": "owner()",
+      "calls": 23,
+      "compared": 23,
+      "uncovered": null
+    },
+    {
+      "signature": "x()",
+      "calls": 20,
+      "compared": 20,
+      "uncovered": null
+    }
+  ],
+  "incomplete_functions": [],
+  "deployment": {
+    "solidcore": null,
+    "solidcore_status": "none",
+    "runs": [
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [],
+        "solar": [],
+        "divergences": []
+      },
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [
+          "0:1"
+        ],
+        "solar": [
+          "0:1"
+        ],
+        "divergences": []
+      },
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [
+          "0:2"
+        ],
+        "solar": [
+          "0:2"
+        ],
+        "divergences": []
+      }
+    ],
+    "divergences": []
+  },
+  "divergences": [],
+  "lean": {
+    "secs": 5.001340564,
+    "peak_rss_kb": 2640980,
+    "memory_cap_mb": 16384,
+    "timeout_secs": 1800,
+    "log": "DEPLOY none\nDEPLOYW 0,0 returned st=\nDEPLOYW 1,0 returned st=0:1\nDEPLOYW 2,0 returned st=0:2\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/argctor_agree/run-22714-0/ArgCtor/Diff.lean\"\n\tUser time (seconds): 3.95\n\tSystem time (seconds): 1.28\n\tPercent of CPU this job got: 104%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.98\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0"
+  },
+  "verdict": "agree"
+}

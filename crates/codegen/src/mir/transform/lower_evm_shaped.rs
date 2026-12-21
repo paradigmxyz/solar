@@ -25,8 +25,8 @@
 //! selects the phi successor. This pass isolates only those copies in a single-successor block.
 
 use crate::mir::{
-    Function, Immediate, InstId, InstKind, MirPhase, MirType, Module, Value, ValueId,
-    analysis::Liveness, pass::MirPass, transform::cfg_simplify::end_nonreturning_calls,
+    AllocationSemantics, Function, Immediate, InstId, InstKind, MirPhase, MirType, Module, Value,
+    ValueId, analysis::Liveness, pass::MirPass, transform::cfg_simplify::end_nonreturning_calls,
     utils::split_edge,
 };
 use solar_data_structures::{bit_set::DenseBitSet, map::FxHashMap};
@@ -55,11 +55,15 @@ impl MirPass for LowerEvmShaped {
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
         end_nonreturning_calls(module, true);
+        let keeps_deferred_allocs = module.has_assembly();
         let mut replacements = FxHashMap::default();
         let mut casts = DenseBitSet::new_empty(0);
         let mut instructions = Vec::new();
         for func in &mut module.functions {
             erase_pointer_types(func, &mut replacements, &mut casts, &mut instructions);
+            if !keeps_deferred_allocs {
+                remove_dead_deferred_allocs(func);
+            }
             split_clobbering_phi_edges(func);
         }
         if let Err(error) = module.advance_phase(gcx.sess, MirPhase::Lowered) {
@@ -184,5 +188,91 @@ fn split_clobbering_phi_edges(func: &mut Function) {
     edges.dedup();
     for (predecessor, successor) in edges {
         split_edge(func, predecessor, successor);
+    }
+}
+
+/// Removes unused deferred allocations and any dead pure instructions that depend on them before
+/// advancing to lowered MIR, so lowered stages do not retain allocations that lowered DCE removes
+/// before codegen places them.
+fn remove_dead_deferred_allocs(func: &mut Function) {
+    let is_deferred_alloc = |inst_id: InstId| {
+        let inst = func.inst(inst_id);
+        matches!(inst.kind, InstKind::Alloc { semantics: AllocationSemantics::INTERNAL, .. })
+            && inst.metadata.deferred_alloc()
+    };
+    if !func.instructions().any(is_deferred_alloc) {
+        return;
+    }
+
+    let mut discardable = DenseBitSet::new_empty(func.num_insts());
+    let mut live = DenseBitSet::<InstId>::new_empty(func.num_insts());
+    let mut pending = Vec::new();
+    for inst_id in func.instructions() {
+        let inst = func.inst(inst_id);
+        if !inst.kind.has_side_effects() || is_deferred_alloc(inst_id) {
+            discardable.insert(inst_id);
+        } else if live.insert(inst_id) {
+            pending.push(inst_id);
+        }
+    }
+    let mark_operand =
+        |operand: ValueId, live: &mut DenseBitSet<InstId>, pending: &mut Vec<InstId>| {
+            if let Value::Inst(producer) = *func.value(operand)
+                && live.insert(producer)
+            {
+                pending.push(producer);
+            }
+        };
+    for block in &func.blocks {
+        if let Some(term) = &block.terminator {
+            term.visit_operands(|operand| mark_operand(operand, &mut live, &mut pending));
+        }
+    }
+    while let Some(inst) = pending.pop() {
+        func.inst(inst)
+            .kind
+            .visit_operands(|operand| mark_operand(operand, &mut live, &mut pending));
+    }
+
+    let mut removed = DenseBitSet::<InstId>::new_empty(func.num_insts());
+    let mut worklist = Vec::new();
+    for inst_id in func.instructions() {
+        if is_deferred_alloc(inst_id) && !live.contains(inst_id) && removed.insert(inst_id) {
+            worklist.push(inst_id);
+        }
+    }
+    if worklist.is_empty() {
+        return;
+    }
+
+    let mut users: FxHashMap<ValueId, Vec<InstId>> = FxHashMap::default();
+    for inst_id in discardable.iter() {
+        if live.contains(inst_id) {
+            continue;
+        }
+        func.inst(inst_id).kind.visit_operands(|operand| {
+            if let Value::Inst(producer) = *func.value(operand)
+                && !live.contains(producer)
+            {
+                users.entry(operand).or_default().push(inst_id);
+            }
+        });
+    }
+    while let Some(inst_id) = worklist.pop() {
+        let Some(result) = func.inst_result_value(inst_id) else { continue };
+        let Some(inst_users) = users.get(&result) else { continue };
+        for &user in inst_users {
+            if removed.insert(user) {
+                worklist.push(user);
+            }
+        }
+    }
+
+    for inst_id in removed.iter() {
+        func.inst_mut(inst_id).metadata.drop_debug_loc(solar_evmir::debug::DebugLocKind::Dropped);
+    }
+    for block in &mut func.blocks {
+        // unused deferred allocation (and dead pure users) -> removed
+        block.instructions.retain(|&inst| !removed.contains(inst));
     }
 }

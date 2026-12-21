@@ -1,0 +1,14 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "source_differential",
+  "body": {
+    "contract": "Asm",
+    "error": "the front end refuses: error: excluded Solidity AST nodes present: InlineAssembly (inline assembly/Yul is intentionally out of scope); YulAssignment (Yul AST nodes are intentionally out of scope); YulBlock (Yul AST nodes are intentionally out of scope); YulFunctionCall (Yul AST nodes are intentionally out of scope); YulIdentifier (Yul AST nodes are intentionally out of scope); YulLiteral (Yul AST nodes are intentionally out of scope)",
+    "functions": [
+      "get()"
+    ],
+    "source": "/home/ubuntu/srcs/Asm.sol",
+    "verdict": "incomplete"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "I": [
+    [
+      "le",
+      [
+        "arg",
+        1
+      ],
+      [
+        "arg",
+        2
+      ]
+    ],
+    [
+      "eq",
+      [
+        "arg",
+        2
+      ],
+      [
+        "arg",
+        0
+      ]
+    ],
+    [
+      "eq",
+      [
+        "arg",
+        3
+      ],
+      [
+        "lit",
+        0
+      ]
+    ]
+  ],
+  "I_math": [
+    "x1 <= x2",
+    "x2 = x0",
+    "x3 = 0"
+  ],
+  "discovery": "found",
+  "exit": 0,
+  "failed": [],
+  "fn": "f",
+  "format": "loop infer 1",
+  "mu": [
+    "bin",
+    "sub",
+    [
+      "arg",
+      2
+    ],
+    [
+      "arg",
+      1
+    ]
+  ],
+  "mu_math": "(x2 - x1)",
+  "sequents": 14,
+  "source": "candidate",
+  "target": "the source's tree (while source)"
+}

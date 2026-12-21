@@ -1,0 +1,831 @@
+{
+  "contract": "Counter",
+  "source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+  "source_sha256": "28af3c6bf35e4bde0636e2861c1f3eb6a5791d6f944a96af70b00fa46df54ad5",
+  "solidcore_source": "/home/ubuntu/cs/tools/certify/examples/counter.sol",
+  "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+  "solc_pipeline": "legacy",
+  "solar_runtime_sha256": "73e3f4867b3a38707f9d49c10b7f847dc7adcab0fa75fc02657c6627e51ee6ae",
+  "solar_runtime_overridden": true,
+  "solar_deployed_runtime_matches": false,
+  "seed": 1,
+  "fuel": 100000,
+  "calls": 70,
+  "compared": 70,
+  "skipped_resource_limit": 0,
+  "skipped_solc_resource_limit": 0,
+  "solc_resource_limited": 0,
+  "functions": [
+    {
+      "signature": "get()",
+      "calls": 17,
+      "compared": 17,
+      "uncovered": null
+    },
+    {
+      "signature": "inc(uint256)",
+      "calls": 53,
+      "compared": 53,
+      "uncovered": null
+    }
+  ],
+  "incomplete_functions": [],
+  "deployment": {
+    "solidcore": [],
+    "solidcore_status": "returned",
+    "runs": [
+      {
+        "args": "0x",
+        "solc": [],
+        "solar": [],
+        "divergences": []
+      }
+    ],
+    "divergences": []
+  },
+  "divergences": [
+    {
+      "index": 9,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:1}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:1}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:1}"
+    },
+    {
+      "index": 10,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:1d2,1:207,2:24e,3:eb}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:1d2,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:1d2,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 11,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5ba,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5ba,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5ba,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 12,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": [
+          "0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd",
+          "1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+          "3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}"
+    },
+    {
+      "index": 13,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000002",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:2}",
+      "solar": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe}",
+      "solidcore": "returned out=0x logs=[] storage={0:2}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:2}"
+    },
+    {
+      "index": 14,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000002",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:1d3,1:207,2:24e,3:eb}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:1d3,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:1d3,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 15,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000002",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5bb,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5bb,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5bb,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 16,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000002",
+        "value": "0",
+        "storage": [
+          "0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd",
+          "1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+          "3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}"
+    },
+    {
+      "index": 17,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solar": "returned out=0x logs=[] storage={0:1}",
+      "solidcore": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}"
+    },
+    {
+      "index": 18,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solar": "returned out=0x logs=[] storage={0:1d2,1:207,2:24e,3:eb}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 19,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5ba,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 20,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": [
+          "0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd",
+          "1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
+          "3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solar": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd,1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,2:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe,3:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}"
+    },
+    {
+      "index": 21,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solar": "returned out=0x logs=[] storage={0:8000000000000000000000000000000000000000000000000000000000000001}",
+      "solidcore": "returned out=0x logs=[] storage={0:7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}"
+    },
+    {
+      "index": 22,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:80000000000000000000000000000000000000000000000000000000000001d0,1:207,2:24e,3:eb}",
+      "solar": "returned out=0x logs=[] storage={0:80000000000000000000000000000000000000000000000000000000000001d2,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:80000000000000000000000000000000000000000000000000000000000001d0,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:80000000000000000000000000000000000000000000000000000000000001d0,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 25,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfb6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f}",
+      "solar": "returned out=0x logs=[] storage={0:49465110f2d208547c06e35879b58ecaf3bcbf823e884908b68cfa3a2e554661}",
+      "solidcore": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f}"
+    },
+    {
+      "index": 26,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfb6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aabb70,1:207,2:24e,3:eb}",
+      "solar": "returned out=0x logs=[] storage={0:49465110f2d208547c06e35879b58ecaf3bcbf823e884908b68cfa3a2e554832,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aabb70,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:b6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aabb70,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 27,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfb6b9aeef0d2df7ab83f91ca7864a71350c43407dc177b6f7497305c5d1aab99f",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "returned out=0x logs=[] storage={0:cf2e0c2004f98dca5ca0cfc550ebcb70b709cb81ce9d4b8928484f12ff56fc1a,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 29,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000e7",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:e7}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff19}",
+      "solidcore": "returned out=0x logs=[] storage={0:e7}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:e7}"
+    },
+    {
+      "index": 30,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000e7",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:2b8,1:207,2:24e,3:eb}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:2b8,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:2b8,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 31,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000e7",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a0,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a0,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a0,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 33,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfde70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907}",
+      "solar": "returned out=0x logs=[] storage={0:218f2efe60399f7e5800f2c77978004dc37de040a6ef7e9c4ab4c3bf77e1d6f9}",
+      "solidcore": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907}"
+    },
+    {
+      "index": 34,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfde70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2ad8,1:207,2:24e,3:eb}",
+      "solar": "returned out=0x logs=[] storage={0:218f2efe60399f7e5800f2c77978004dc37de040a6ef7e9c4ab4c3bf77e1d8ca,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2ad8,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:de70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2ad8,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 35,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfde70d1019fc66081a7ff0d388687ffb23c821fbf59108163b54b3c40881e2907",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "returned out=0x logs=[] storage={0:a776ea0d726124f4389adf3450ae3cf386caec403704811cbc70189848e38cb2,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 37,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000ed",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:ed}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff13}",
+      "solidcore": "returned out=0x logs=[] storage={0:ed}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:ed}"
+    },
+    {
+      "index": 38,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000ed",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:2be,1:207,2:24e,3:eb}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1d1,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:2be,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:2be,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 39,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000ed",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a6,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a6,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b6a6,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 41,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790}",
+      "solar": "returned out=0x logs=[] storage={0:6498637a65328550e98a78d8d8ae13509b38f4f4f3a4b5700f50c31bd635e870}",
+      "solidcore": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790}"
+    },
+    {
+      "index": 42,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790",
+        "value": "0",
+        "storage": [
+          "0:1d1",
+          "1:207",
+          "2:24e",
+          "3:eb"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1961,1:207,2:24e,3:eb}",
+      "solar": "returned out=0x logs=[] storage={0:6498637a65328550e98a78d8d8ae13509b38f4f4f3a4b5700f50c31bd635ea41,1:207,2:24e,3:eb}",
+      "solidcore": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1961,1:207,2:24e,3:eb}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1961,1:207,2:24e,3:eb}"
+    },
+    {
+      "index": 43,
+      "function": "inc(uint256)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df9b679c859acd7aaf167587272751ecaf64c70b0b0c5b4a8ff0af3ce429ca1790",
+        "value": "0",
+        "storage": [
+          "0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9",
+          "1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8",
+          "2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0",
+          "3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63"
+        ]
+      },
+      "solc": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solar": "returned out=0x logs=[] storage={0:ea801e89775a0ac6ca246545afe44ff65e8600f483b9b7f0810c17f4a7379e29,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}",
+      "solidcore_runtime": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:85e7bb0f12278575e099ec6cd7363ca5c34d0bff9015028071bb54d8d101b5b9,1:9afcd44d14cf8bfe6775dc7701564f61cb435c8e74616796491718de357e3da8,2:2ac2ce17a5794a3b6f9b6dae6f4c57a887b341d690d7a28a7476cf8a4baa5dc0,3:e263183773ef6508ae84379630af89eed0bad0da572baaf1a534a6a6b7fd0b63}"
+    },
+    {
+      "index": 47,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:1}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:1}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:1}"
+    },
+    {
+      "index": 48,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": [
+          "0:1"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:2}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:1}",
+      "solidcore": "returned out=0x logs=[] storage={0:2}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:2}"
+    },
+    {
+      "index": 49,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000082",
+        "value": "0",
+        "storage": [
+          "0:2"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:84}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80}",
+      "solidcore": "returned out=0x logs=[] storage={0:84}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:84}"
+    },
+    {
+      "index": 51,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df3df9d9ce5974e6ed528f9e0312cacff83d285f4226bfd3856524e51ffe73cb44",
+        "value": "0",
+        "storage": [
+          "0:84"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:3df9d9ce5974e6ed528f9e0312cacff83d285f4226bfd3856524e51ffe73cbc8}",
+      "solar": "returned out=0x logs=[] storage={0:c2062631a68b1912ad7061fced353007c2d7a0bdd9402c7a9adb1ae0018c3540}",
+      "solidcore": "returned out=0x logs=[] storage={0:3df9d9ce5974e6ed528f9e0312cacff83d285f4226bfd3856524e51ffe73cbc8}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:3df9d9ce5974e6ed528f9e0312cacff83d285f4226bfd3856524e51ffe73cbc8}"
+    },
+    {
+      "index": 53,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600dfb8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624}",
+      "solar": "returned out=0x logs=[] storage={0:471abaf265c4ae54d6e6bad4bb24acbfff473c922feeac2f1093767d59f8d9dc}",
+      "solidcore": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624}"
+    },
+    {
+      "index": 56,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df00000000000000000000000000000000000000000000000000000000000000ad",
+        "value": "0",
+        "storage": [
+          "0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a60726d1}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a6072624}",
+      "solidcore": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a60726d1}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a60726d1}"
+    },
+    {
+      "index": 57,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000099",
+        "value": "0",
+        "storage": [
+          "0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a60726d1"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a607276a}",
+      "solar": "failed out=0x4e487b710000000000000000000000000000000000000000000000000000000000000011 logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a60726d1}",
+      "solidcore": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a607276a}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:b8e5450d9a3b51ab2919452b44db534000b8c36dd01153d0ef6c8982a607276a}"
+    },
+    {
+      "index": 58,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000001",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:1}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:1}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:1}"
+    },
+    {
+      "index": 60,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000002",
+        "value": "0",
+        "storage": [
+          "0:1"
+        ]
+      },
+      "solc": "returned out=0x logs=[] storage={0:3}",
+      "solar": "returned out=0x logs=[] storage={0:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff}",
+      "solidcore": "returned out=0x logs=[] storage={0:3}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:3}"
+    },
+    {
+      "index": 67,
+      "function": "inc(uint256) (sequence)",
+      "kinds": [
+        "solar-vs-solidcore",
+        "solc-vs-solar"
+      ],
+      "call": {
+        "calldata": "0x812600df0000000000000000000000000000000000000000000000000000000000000399",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x logs=[] storage={0:399}",
+      "solar": "returned out=0x logs=[] storage={0:fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc67}",
+      "solidcore": "returned out=0x logs=[] storage={0:399}",
+      "solidcore_runtime": "returned out=0x logs=[] storage={0:399}"
+    }
+  ],
+  "lean": {
+    "secs": 4.801223488,
+    "peak_rss_kb": 2641132,
+    "memory_cap_mb": 16384,
+    "timeout_secs": 1800,
+    "log": "DEPLOY returned st=\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/call_diverge/run-22236-0/Counter/Diff.lean\"\n\tUser time (seconds): 3.62\n\tSystem time (seconds): 1.29\n\tPercent of CPU this job got: 105%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:04.67\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0\n\tAverage stack size (kbytes): 0\n\tAverage total size (kbytes): 0\n\tAverage resident set size (kbytes): 0"
+  },
+  "verdict": "diverge"
+}

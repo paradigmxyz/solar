@@ -1,0 +1,43 @@
+[package]
+name = "solar-certify"
+description = "The certification driver: compiles, exports and checks a contract against its pinned proof inputs"
+publish = false
+
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "solar-certify"
+path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+solar-certify-schema.workspace = true
+solar-certify-infer.workspace = true
+alloy-primitives.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+libc.workspace = true
+nix = { version = "0.31", features = ["dir", "fs", "mount", "process", "sched", "user"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+snapbox.workspace = true
+tempfile.workspace = true

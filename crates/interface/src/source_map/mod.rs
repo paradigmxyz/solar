@@ -21,8 +21,7 @@ mod file;
 pub use file::*;
 
 mod file_resolver;
-pub(crate) use file_resolver::absolute_path;
-pub use file_resolver::{FileResolver, ResolveError, apply_import_remappings};
+pub use file_resolver::{FileResolver, ResolveError, absolute_path, apply_import_remappings};
 
 #[cfg(test)]
 mod tests;

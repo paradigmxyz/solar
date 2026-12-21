@@ -1,0 +1,11 @@
+{
+  "ctx": {
+    "err": "error: block 6 enters block 3 in two contexts"
+  },
+  "ctxgas": {
+    "err": "error: block 6 enters block 3 in two contexts"
+  },
+  "ctxgas_slice2": {
+    "err": "error: block 6 enters block 3 in two contexts"
+  }
+}

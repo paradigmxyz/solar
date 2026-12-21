@@ -1,0 +1,22 @@
+{
+  "functions": [
+    {"function": 2, "entry": null, "returns": false, "rebuilt": false, "unsupported": null, "blocks": [
+      {"block": 0, "start": [0, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 1, "start": [1, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 2, "start": [3, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 3, "start": [2, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 4, "start": [4, 0], "layout": [], "floating": true, "continues": null}
+    ], "calls": [
+    ]},
+    {"function": 0, "entry": 5, "returns": false, "rebuilt": false, "unsupported": null, "blocks": [
+      {"block": 0, "start": [5, 0], "layout": [], "floating": true, "continues": null}
+    ], "calls": [
+    ]},
+    {"function": 1, "entry": 6, "returns": false, "rebuilt": false, "unsupported": null, "blocks": [
+      {"block": 0, "start": [6, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 1, "start": [8, 0], "layout": [], "floating": true, "continues": null},
+      {"block": 2, "start": [7, 0], "layout": ["v4"], "floating": true, "continues": null}
+    ], "calls": [
+    ]}
+  ]
+}

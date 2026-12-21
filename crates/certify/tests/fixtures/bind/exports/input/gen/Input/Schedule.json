@@ -1,0 +1,11 @@
+{
+  "functions": [
+    {"function": 0, "entry": null, "returns": false, "rebuilt": true, "unsupported": null, "blocks": [
+      {"block": 0, "start": [0, 0], "layout": [], "floating": false, "continues": null},
+      {"block": 1, "start": [1, 0], "layout": ["v2"], "floating": false, "continues": null},
+      {"block": 2, "start": [2, 0], "layout": ["v1"], "floating": true, "continues": null},
+      {"block": 3, "start": null, "layout": ["v1"], "floating": false, "continues": 1}
+    ], "calls": [
+    ]}
+  ]
+}

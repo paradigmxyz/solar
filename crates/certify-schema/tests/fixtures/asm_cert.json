@@ -1,0 +1,80 @@
+{
+  "schema": "solar-certify",
+  "version": "2.6",
+  "kind": "asm_cert",
+  "body": {
+    "bytecode_sha256": "b9aaaf38441c3c4a82a8c9e32a0b0fdac4ba95c9808e9d052470afacf2ef7aa9",
+    "cert": {
+      "calls": false,
+      "costs": [
+        31,
+        3
+      ],
+      "creates": false,
+      "env": false,
+      "needs": [
+        0,
+        0
+      ],
+      "offsets": [
+        0,
+        49
+      ],
+      "reads": false,
+      "rets": [],
+      "top": "96",
+      "turned": [],
+      "types": [
+        [],
+        []
+      ]
+    },
+    "ctxs": [
+      [
+        {
+          "labs": [],
+          "max": 4,
+          "need": 0,
+          "rets": [],
+          "succ": [
+            [
+              1,
+              0
+            ]
+          ],
+          "types": []
+        }
+      ],
+      [
+        {
+          "labs": [
+            [
+              1
+            ]
+          ],
+          "max": 2,
+          "need": 0,
+          "rets": [
+            1
+          ],
+          "succ": [],
+          "types": [
+            true
+          ]
+        }
+      ]
+    ],
+    "frames": null,
+    "gas_bound": "1502803",
+    "knowns": null,
+    "maxs": [
+      4,
+      2
+    ],
+    "mem": null,
+    "route": "contexts",
+    "skipped": [],
+    "stage": "Evm6.json",
+    "stage_sha256": "f94dc59c540163ff6b49ae4bb8b0b65be6eb27816bf38a75d3e75b76b75b7a45"
+  }
+}

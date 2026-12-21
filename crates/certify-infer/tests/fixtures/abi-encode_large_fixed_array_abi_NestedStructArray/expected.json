@@ -1,0 +1,174 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "25",
+          "27",
+          "48",
+          "3",
+          "38",
+          "10",
+          "18",
+          "15"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "4",
+          "4",
+          "1",
+          "3",
+          "6",
+          "6",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "4",
+          "4",
+          "0",
+          "3",
+          "6",
+          "6",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "45",
+          "80",
+          "146",
+          "150",
+          "197",
+          "209",
+          "235"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "bb7: an instruction the stage does not follow: .effect (.call .staticcall) 6"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "25",
+          "12",
+          "11",
+          "3",
+          "7",
+          "3",
+          "18",
+          "14"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "4",
+          "4",
+          "1",
+          "0",
+          "0",
+          "0",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "4",
+          "4",
+          "0",
+          "0",
+          "0",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "45",
+          "80",
+          "146",
+          "150",
+          "197",
+          "209",
+          "235"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "20768",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [],
+          [],
+          [],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm15.json"
+}

@@ -1,0 +1,351 @@
+{
+  "contract": "PairCtor",
+  "source": "/home/ubuntu/cs/tools/certify/examples/lifecycle/PairCtor.sol",
+  "source_sha256": "df6250774908edf4da2cd11812f453d31052f752f5df3cabb302b82f159f3570",
+  "solidcore_source": "/home/ubuntu/srcs/PairCtor_plus1.sol",
+  "solc_sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+  "solc_pipeline": "legacy",
+  "solar_runtime_sha256": "2adbc0ada80d16499905f245f4b426290f2e39b5e5ef61bc75c2c9acc3d6673b",
+  "solar_runtime_overridden": false,
+  "solar_deployed_runtime_matches": true,
+  "seed": 1,
+  "fuel": 100000,
+  "calls": 69,
+  "compared": 69,
+  "skipped_resource_limit": 0,
+  "skipped_solc_resource_limit": 0,
+  "solc_resource_limited": 0,
+  "functions": [
+    {
+      "signature": "a()",
+      "calls": 25,
+      "compared": 25,
+      "uncovered": null
+    },
+    {
+      "signature": "b()",
+      "calls": 24,
+      "compared": 24,
+      "uncovered": null
+    },
+    {
+      "signature": "get()",
+      "calls": 20,
+      "compared": 20,
+      "uncovered": null
+    }
+  ],
+  "incomplete_functions": [],
+  "deployment": {
+    "solidcore": null,
+    "solidcore_status": "none",
+    "runs": [
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [],
+        "solar": [],
+        "divergences": [
+          "solc-vs-solidcore"
+        ]
+      },
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [
+          "0:1",
+          "1:1"
+        ],
+        "solar": [
+          "0:1",
+          "1:1"
+        ],
+        "divergences": [
+          "solc-vs-solidcore"
+        ]
+      },
+      {
+        "args": "0x00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000",
+        "solc": [
+          "0:2",
+          "1:2"
+        ],
+        "solar": [
+          "0:2",
+          "1:2"
+        ],
+        "divergences": [
+          "solc-vs-solidcore"
+        ]
+      }
+    ],
+    "divergences": [
+      "solc-vs-solidcore",
+      "solc-vs-solidcore",
+      "solc-vs-solidcore"
+    ]
+  },
+  "divergences": [
+    {
+      "index": 0,
+      "function": "a()",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 5,
+      "function": "b()",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 10,
+      "function": "get()",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x6d4ce63c",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 45,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 46,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 47,
+      "function": "a() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 48,
+      "function": "a() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 49,
+      "function": "get() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x6d4ce63c",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 50,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 63,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 64,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 65,
+      "function": "a() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 66,
+      "function": "a() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 67,
+      "function": "a() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x0dbe671f",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    },
+    {
+      "index": 68,
+      "function": "b() (sequence)",
+      "kinds": [
+        "solc-vs-solidcore",
+        "solar-vs-solidcore"
+      ],
+      "call": {
+        "calldata": "0x4df7e3d0",
+        "value": "0",
+        "storage": []
+      },
+      "solc": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solar": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}",
+      "solidcore": "returned out=0x0000000000000000000000000000000000000000000000000000000000000001 logs=[] storage={1:1}",
+      "solidcore_runtime": "returned out=0x0000000000000000000000000000000000000000000000000000000000000000 logs=[] storage={}"
+    }
+  ],
+  "lean": {
+    "secs": 5.201382327,
+    "peak_rss_kb": 2641212,
+    "memory_cap_mb": 16384,
+    "timeout_secs": 1800,
+    "log": "DEPLOY none\nDEPLOYW 0,0 returned st=1:1\nDEPLOYW 1,0 returned st=0:1,1:2\nDEPLOYW 2,0 returned st=0:2,1:3\nEND\n\tCommand being timed: \"/home/ubuntu/.elan/bin/lake env lean -M16384 /home/ubuntu/work/ctor_deploy_diverge/run-22875-0/PairCtor/Diff.lean\"\n\tUser time (seconds): 3.96\n\tSystem time (seconds): 1.29\n\tPercent of CPU this job got: 105%\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:05.00\n\tAverage shared text size (kbytes): 0\n\tAverage unshared data size (kbytes): 0"
+  },
+  "verdict": "diverge"
+}

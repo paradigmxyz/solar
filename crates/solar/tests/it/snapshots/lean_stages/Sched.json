@@ -1,0 +1,534 @@
+{
+  "body": {
+    "contract": "Adder",
+    "index": 0,
+    "pass": "stack-schedule",
+    "program": {
+      "sched": {
+        "blocks": [
+          {
+            "instrs": [
+              {
+                "effect": {
+                  "arity": 0,
+                  "effect": "callvalue"
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 3
+                }
+              },
+              {
+                "jump": {
+                  "target": 1
+                }
+              }
+            ],
+            "label": 0
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xe0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "shr"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1003e2d2"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 2
+                }
+              },
+              {
+                "jump": {
+                  "target": 3
+                }
+              }
+            ],
+            "label": 1
+          },
+          {
+            "instrs": [
+              {
+                "jump": {
+                  "target": 4
+                }
+              }
+            ],
+            "label": 2
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 3
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "calldatasize"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 8
+                }
+              },
+              {
+                "jump": {
+                  "target": 5
+                }
+              }
+            ],
+            "label": 4
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "add"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 7
+                }
+              },
+              {
+                "jump": {
+                  "target": 6
+                }
+              }
+            ],
+            "label": 5
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 2,
+                  "effect": "sstore"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ret"
+            ],
+            "label": 6
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x11"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4e487b71"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 7
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 8
+          }
+        ]
+      }
+    }
+  },
+  "kind": "stage",
+  "schema": "solar-certify",
+  "version": "2.6"
+}
