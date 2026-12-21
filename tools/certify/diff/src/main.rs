@@ -1,8 +1,8 @@
 //! `solar-certify-diff`: every valid call of a contract through three legs that must agree byte
 //! for byte (success, return or revert data, logs, final storage):
 //!
-//! 1. the pinned solc's bytecode on revm (a real EVM, the one forge runs),
-//! 2. solar's runtime bytecode (the bytes a certificate binds) on revm,
+//! 1. the pinned solc's bytecode on EVM2,
+//! 2. solar's runtime bytecode (the bytes a certificate binds) on EVM2,
 //! 3. SolidCore: solidity-lean's solc-AST front end and `SolidCore.Refinement.Source.result?`, the
 //!    source side of the published statement.
 //!
@@ -16,6 +16,7 @@
 
 mod abi;
 mod compile;
+mod erc20_mock;
 mod evm;
 mod frontend;
 mod lean;
@@ -23,13 +24,14 @@ mod obs;
 mod report;
 #[cfg(test)]
 mod tests;
+mod weth;
 
-use obs::{Call, Outcome, hex, word_hex};
+use alloy_primitives::U256;
+use obs::{Call, Obs, Outcome, hex, word_hex};
 use report::{
     CallDoc, ConstructStatus, DeployRun, Deployed, Deployment, Divergence, Doc, FunctionDoc, Kind,
-    LeanDoc, Pipeline, Report, Reverted, Stopped, Verdict,
+    LeanDoc, Pipeline, Report, Reverted, SequenceResult, SequenceStep, Stopped, Verdict,
 };
-use revm::primitives::U256;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -38,6 +40,9 @@ use std::{
 #[derive(Clone)]
 struct Opts {
     source: PathBuf,
+    project_root: Option<PathBuf>,
+    erc20_mock: Option<erc20_mock::Mode>,
+    weth: Option<weth::Mode>,
     contract: String,
     lean_source: Option<PathBuf>,
     lean_dir: PathBuf,
@@ -63,7 +68,7 @@ fn usage() -> ! {
         "usage: solar-certify-diff check --source F.sol --contract C --lean-dir DIR --solc SOLC --solar SOLAR \\
            [--lake LAKE] [--solc-sha256 HEX] [--solar-option OPT]... [--solar-runtime HEX] [--lean-source F.sol]
            [--seed N] [--random N] [--sequences N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
-           [--solc-via-ir] [--work DIR] [--out REPORT.json]
+           [--solc-via-ir] [--project-root DIR] [--erc20-mock-paths|--erc20-mock-matrix] [--solady-weth-paths|--solady-weth-matrix] [--work DIR] [--out REPORT.json]
        solar-certify-diff corpus --list LIST.tsv --out-dir DIR --jobs N (same options; LIST rows: id, source, contract)"
     );
     std::process::exit(2)
@@ -72,6 +77,9 @@ fn usage() -> ! {
 fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
     let mut o = Opts {
         source: PathBuf::new(),
+        project_root: None,
+        erc20_mock: None,
+        weth: None,
         contract: String::new(),
         lean_source: None,
         lean_dir: PathBuf::new(),
@@ -97,6 +105,29 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
         let mut v = || it.next().cloned().unwrap_or_else(|| usage());
         match a.as_str() {
             "--source" => o.source = v().into(),
+            "--project-root" => o.project_root = Some(absolute(&PathBuf::from(v()))),
+            "--erc20-mock-paths" | "--erc20-mock-matrix" => {
+                if o.erc20_mock.is_some() || o.weth.is_some() {
+                    usage();
+                }
+                o.erc20_mock = Some(if a == "--erc20-mock-paths" {
+                    erc20_mock::Mode::Certificate
+                } else {
+                    erc20_mock::Mode::Matrix
+                });
+                continue;
+            }
+            "--solady-weth-paths" | "--solady-weth-matrix" => {
+                if o.weth.is_some() || o.erc20_mock.is_some() {
+                    usage();
+                }
+                o.weth = Some(if a == "--solady-weth-paths" {
+                    weth::Mode::Certificate
+                } else {
+                    weth::Mode::Matrix
+                });
+                continue;
+            }
             "--contract" => o.contract = v(),
             "--lean-source" => o.lean_source = Some(v().into()),
             "--lean-dir" => o.lean_dir = v().into(),
@@ -137,7 +168,9 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
     if let Some(p) = &mut o.lean_source {
         *p = absolute(p);
     }
-    if let Some(p) = &mut o.out {
+    if let Some(p) = &mut o.out
+        && p != Path::new("-")
+    {
         *p = absolute(p);
     }
     (o, extra)
@@ -220,6 +253,7 @@ fn pinned_sha(lean_dir: &Path) -> Result<String, String> {
 
 fn call_doc(c: &Call) -> CallDoc {
     CallDoc {
+        caller: (c.caller != evm::CALLER).then(|| format!("0x{:040x}", c.caller)),
         calldata: format!("0x{}", hex(&c.data)),
         value: word_hex(&c.value),
         storage: c
@@ -227,6 +261,27 @@ fn call_doc(c: &Call) -> CallDoc {
             .iter()
             .map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v)))
             .collect(),
+    }
+}
+
+fn sequence_step(signature: String, call: &Call, observed: &Obs) -> SequenceStep {
+    SequenceStep {
+        function: signature,
+        call: CallDoc { caller: Some(format!("0x{:040x}", call.caller)), ..call_doc(call) },
+        expected: SequenceResult {
+            success: observed.success,
+            output: hex(&observed.output),
+            logs: observed
+                .logs
+                .iter()
+                .map(|(topics, data)| (topics.iter().map(word_hex).collect(), hex(data)))
+                .collect(),
+            storage: observed
+                .storage
+                .iter()
+                .map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v)))
+                .collect(),
+        },
     }
 }
 
@@ -417,11 +472,18 @@ fn check(o: &Opts) -> (Doc, i32) {
 fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let pin = check_solc_pin(o)?;
     let source = o.source.canonicalize().map_err(|e| format!("{}: {e}", o.source.display()))?;
-    let solc = compile::solc(&o.solc, &source, &o.contract, o.via_ir)?;
+    let project_root = o
+        .project_root
+        .as_ref()
+        .map(|root| root.canonicalize())
+        .transpose()
+        .map_err(|e| format!("project root: {e}"))?;
+    let solc = compile::solc(&o.solc, &source, &o.contract, o.via_ir, project_root.as_deref())?;
     let fns = abi::functions(&solc.abi, &solc.hashes)?;
     let ctor =
         abi::constructor(&solc.abi).map_err(|e| format!("the constructor's parameters: {e}"))?;
-    let solar = compile::solar(&o.solar, &source, &o.contract, &o.solar_options)?;
+    let solar =
+        compile::solar(&o.solar, &source, &o.contract, &o.solar_options, project_root.as_deref())?;
     let solar_runtime = match &o.solar_runtime {
         Some(h) => obs::unhex(h)?,
         None => solar.runtime.clone(),
@@ -511,7 +573,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         let s_high: Vec<(U256, U256)> =
             slots.iter().map(|k| (*k, U256::MAX - U256::from(rng.below(4)))).collect();
         starts.push((s0.clone(), ws.clone()));
-        for f in &fns {
+        for f in fns.iter().filter(|_| o.erc20_mock.is_none() && o.weth.is_none()) {
             let Ok(params) = &f.params else { continue };
             let lists = abi::arg_lists(params, o.random, &mut rng);
             for a in &lists {
@@ -537,7 +599,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     for (_, c, _) in &calls {
         legs_solc.push(evm::run(&solc_runtime, c)?);
     }
-    for n in 0..o.sequences {
+    for n in 0..if o.erc20_mock.is_some() || o.weth.is_some() { 0 } else { o.sequences } {
         if usable.is_empty() {
             break;
         }
@@ -561,6 +623,31 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
             }
             calls.push((format!("{} (sequence)", f.signature), c, ws.clone()));
             legs_solc.push(r);
+        }
+    }
+    let mut sequence = vec![];
+    if let Some(mode) = o.erc20_mock {
+        if o.contract != "ERC20Mock" || !ctor.is_empty() {
+            return Err("ERC20Mock paths require the zero-argument ERC20Mock deployment".into());
+        }
+        for (signature, call, observed) in
+            erc20_mock::run(mode, &fns, &solc_runtime, storage_pairs(&first.1.storage))?
+        {
+            sequence.push(sequence_step(signature.clone(), &call, &observed));
+            calls.push((signature, call, None));
+            legs_solc.push(Outcome::Done(observed));
+        }
+    }
+    if let Some(mode) = o.weth {
+        if o.contract != "WETH" || !ctor.is_empty() {
+            return Err("Solady WETH paths require the zero-argument WETH deployment".into());
+        }
+        for (signature, call, observed) in
+            weth::run(mode, &fns, &solc_runtime, storage_pairs(&first.1.storage))?
+        {
+            sequence.push(sequence_step(signature.clone(), &call, &observed));
+            calls.push((signature, call, None));
+            legs_solc.push(Outcome::Done(observed));
         }
     }
     let mut legs_solar = vec![];
@@ -696,7 +783,9 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         });
     }
     let mut fn_reports = vec![];
-    for f in &fns {
+    let mocked = o.erc20_mock.is_some() || o.weth.is_some();
+    let scoped = fns.iter().filter(|f| !mocked || per_fn.contains_key(&f.signature));
+    for f in scoped.clone() {
         let (n, c) = per_fn.get(&f.signature).cloned().unwrap_or((0, 0));
         fn_reports.push(FunctionDoc {
             signature: f.signature.clone(),
@@ -705,14 +794,13 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
             uncovered: f.params.as_ref().err().cloned(),
         });
     }
-    let incomplete: Vec<String> = fns
-        .iter()
+    let incomplete: Vec<String> = scoped
         .filter(|f| per_fn.get(&f.signature).map(|x| x.1).unwrap_or(0) == 0)
         .map(|f| f.signature.clone())
         .collect();
     let verdict = if !divergences.is_empty() || !deploy_div.is_empty() {
         Verdict::Diverge
-    } else if !incomplete.is_empty() || compared == 0 {
+    } else if !incomplete.is_empty() || compared == 0 || (mocked && compared != calls.len()) {
         Verdict::Incomplete
     } else {
         Verdict::Agree
@@ -723,6 +811,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         _ => 3,
     };
     let report = Report {
+        engine: "evm2".into(),
         contract: o.contract.clone(),
         source_sha256: compile::sha256_file(&source)?,
         source,
@@ -741,6 +830,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         solc_resource_limited: solc_resource,
         functions: fn_reports,
         incomplete_functions: incomplete,
+        sequence,
         deployment: Deployment {
             solidcore: deploy_solidcore.as_ref().map(render_st),
             solidcore_status: match &lrun.deploy {
@@ -863,8 +953,11 @@ fn main() {
             }
             let (report, code) = check(&o);
             let text = serde_json::to_string_pretty(&report).unwrap();
-            if let Some(p) = &o.out {
-                std::fs::write(p, &text).expect("writing the report");
+            let report_stdout = o.out.as_deref() == Some(Path::new("-"));
+            match &o.out {
+                Some(_) if report_stdout => println!("{text}"),
+                Some(p) => std::fs::write(p, &text).expect("writing the report"),
+                None => {}
             }
             match report.ran() {
                 Some(r) => eprintln!(
@@ -882,7 +975,7 @@ fn main() {
                     report.error().unwrap_or("")
                 ),
             }
-            if code == 0 {
+            if code == 0 && !report_stdout {
                 println!("DIFF-AGREE {}", o.contract);
             }
             std::process::exit(code);

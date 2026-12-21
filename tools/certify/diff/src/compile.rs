@@ -76,15 +76,24 @@ fn contract<T>(mut contracts: BTreeMap<String, T>, file: &str, name: &str) -> Re
     contracts.remove(&key).ok_or_else(|| format!("the compiler output has no {key}"))
 }
 
-fn rel(sol: &Path) -> (&Path, String) {
-    let dir = sol.parent().unwrap_or(Path::new("."));
-    (dir, sol.file_name().unwrap().to_string_lossy().into_owned())
+fn rel<'a>(sol: &'a Path, root: Option<&'a Path>) -> Result<(&'a Path, String), String> {
+    let dir = root.unwrap_or_else(|| sol.parent().unwrap_or(Path::new(".")));
+    let file = sol
+        .strip_prefix(dir)
+        .map_err(|_| format!("{} is outside {}", sol.display(), dir.display()))?;
+    Ok((dir, file.to_string_lossy().into_owned()))
 }
 
 /// solc at the Osaka rules: its default (legacy) pipeline, as the source-semantics corpus pins it,
 /// or with `via_ir` its IR pipeline.
-pub fn solc(solc: &Path, sol: &Path, name: &str, via_ir: bool) -> Result<Solc, String> {
-    let (dir, file) = rel(sol);
+pub fn solc(
+    solc: &Path,
+    sol: &Path,
+    name: &str,
+    via_ir: bool,
+    root: Option<&Path>,
+) -> Result<Solc, String> {
+    let (dir, file) = rel(sol, root)?;
     let mut cmd = Command::new(solc);
     if via_ir {
         cmd.arg("--via-ir");
@@ -112,8 +121,14 @@ pub struct Solar {
 }
 
 /// solar with the certify driver's options and `--emit=bin,bin-runtime`.
-pub fn solar(solar: &Path, sol: &Path, name: &str, options: &[String]) -> Result<Solar, String> {
-    let (dir, file) = rel(sol);
+pub fn solar(
+    solar: &Path,
+    sol: &Path,
+    name: &str,
+    options: &[String],
+    root: Option<&Path>,
+) -> Result<Solar, String> {
+    let (dir, file) = rel(sol, root)?;
     let out = Command::new(solar)
         .arg(&file)
         .args(options)

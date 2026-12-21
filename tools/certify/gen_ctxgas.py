@@ -451,7 +451,7 @@ def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
             "error: --skip names the entry block or a block past the program"
         )
     turned, _offsets, _labelled = asm_cert.layout(blocks, code)
-    inf = CtxInference.parse(asm_ctxl.infer_ctx(text, code))
+    inf = CtxInference.parse(asm_ctxl.infer_ctx(text, code, skip=F))
     # A block of F is never entered (the guard stage), so it needs no items: the bound's largest block
     # is the largest one a call of the statement runs.
     costs = [0 if b in F else x for b, x in enumerate(inf.costs)]

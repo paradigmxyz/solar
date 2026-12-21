@@ -31,11 +31,14 @@ solar-certify-schema = { path = "../certify-schema" }
 alloy-primitives.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 libc.workspace = true
-nix = { version = "0.31", features = ["fs", "mount", "process", "sched", "user"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["fs", "mount", "process", "sched", "user"] }
+
 [dev-dependencies]
 snapbox.workspace = true
-tempfile.workspace = true

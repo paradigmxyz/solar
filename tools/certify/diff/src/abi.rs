@@ -4,7 +4,7 @@
 //! too. Dynamic arrays of words, `bytes` and `string` are encoded as the ABI lays them out.
 
 use crate::obs::Call;
-use revm::primitives::U256;
+use alloy_primitives::U256;
 use serde::Deserialize;
 
 /// One parameter of solc's JSON ABI.
@@ -391,5 +391,5 @@ pub fn arg_lists(params: &[Param], random: usize, rng: &mut Rng) -> Vec<Vec<Arg>
 pub fn call(f: &Function, args: &[Arg], value: U256, storage: &[(U256, U256)]) -> Call {
     let mut data = f.selector.clone();
     data.extend(encode(args));
-    Call { data, value, storage: storage.to_vec() }
+    Call { caller: crate::evm::CALLER, data, value, storage: storage.to_vec() }
 }

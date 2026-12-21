@@ -3,12 +3,14 @@
 //! callee's storage before the call; whether it returned, its return or revert data, its logs
 //! (none when it failed) and the callee's storage after it (its initial storage when it failed).
 
-use revm::primitives::U256;
+use alloy_primitives::U256;
 use std::{collections::BTreeMap, fmt::Write as _};
 
-/// One external call from the fixed caller to the fixed callee.
+/// One external call to the fixed callee.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
+    /// The account sending the call.
+    pub caller: u64,
     /// The call data.
     pub data: Vec<u8>,
     /// The call value.

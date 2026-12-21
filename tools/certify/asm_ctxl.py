@@ -161,9 +161,12 @@ def _merge(a, b):
     return (need, mx, ty, a[3])
 
 
-def infer_ctx(program_text, code):
+def infer_ctx(program_text, code, skip=()):
+    """Infer contexts for every block: blocks in `skip` are outside the checker's fragment
+    and are not entered by the covered calls, so their instructions are not run."""
     blocks = asm_cert.parse_program(program_text)
     n = len(blocks)
+    skip = frozenset(skip)
     turned, offsets, labelled = asm_cert.layout(blocks, code)
     ctxs = [[] for _ in range(n)]  # per block: list of (need, max, ty, labs)
     ctxs[0].append((0, 0, (), ()))
@@ -176,9 +179,17 @@ def infer_ctx(program_text, code):
             raise SystemExit("error: the contexts do not settle")
         b, j = work.pop()
         need, mx, ty, labs = ctxs[b][j]
-        exits, pushed = run_ctx(
-            blocks, turned, b, need, list(ty), [list(l) if l else None for l in labs]
-        )
+        if b in skip:
+            exits, pushed = [], []
+        else:
+            exits, pushed = run_ctx(
+                blocks,
+                turned,
+                b,
+                need,
+                list(ty),
+                [list(l) if l else None for l in labs],
+            )
         pushes[(b, j)] = pushed
         m = {}
         for t, th, tty, tlabs in exits:
