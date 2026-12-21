@@ -901,6 +901,7 @@ const PURE_OPS: &[(&str, usize, bool)] = &[
     ("shl", 2, false),
     ("shr", 2, false),
     ("sar", 2, false),
+    ("clz", 1, false),
     ("lt", 2, true),
     ("gt", 2, true),
     ("slt", 2, true),
@@ -1521,6 +1522,7 @@ const STACK_OPS: &[&str] = &[
     "shl",
     "shr",
     "sar",
+    "clz",
     "lt",
     "gt",
     "slt",
@@ -2126,4 +2128,20 @@ pub fn write_manifest(
         write(gcx, &dir.join(file), text.as_bytes())?;
     }
     json::finish(&dir).map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solar_certify_schema::stage::evm::Op;
+
+    #[test]
+    fn pure_ops_match_stack_and_json_tables() {
+        for &(name, _, _) in PURE_OPS {
+            assert!(STACK_OPS.contains(&name), "{name} missing from STACK_OPS");
+            assert!(json::pure_op(name).is_some(), "{name} missing from json::pure_op");
+        }
+        assert!(PURE_OPS.contains(&("clz", 1, false)));
+        assert_eq!(json::pure_op("clz"), Some(Op::Clz));
+    }
 }

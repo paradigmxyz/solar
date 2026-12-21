@@ -5,7 +5,11 @@ use snapbox::{assert_data_eq, file, str};
 use solar_certify_schema::{
     Body,
     manifest::{Schedule, StageManifest, closure_sha256},
-    stage::{Program, Stage},
+    stage::{
+        Program, Stage,
+        evm::{Instr, MemoryOp, Op},
+        mir::Inst,
+    },
 };
 use std::{
     fs,
@@ -608,4 +612,81 @@ error: aborting due to 1 previous error; 1 warning emitted
 
 "#]]
     );
+}
+
+/// `CLZ` exports in both lowered MIR and scheduled EVM IR stages under Osaka, with Lean and JSON
+/// agreeing.
+#[test]
+fn clz_stage_export() {
+    const CLZ_SOURCE: &str = "contract Clz {
+    function count(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            r := clz(x)
+        }
+    }
+}
+";
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Clz.sol"), CLZ_SOURCE).unwrap();
+    let flags = vec!["--emit=bin-runtime".into(), "-Ogas".into(), "--evm-version=osaka".into()];
+    assert!(compile(dir.path(), Path::new("Clz.sol"), &flags));
+    let out = dir.path().join("out/Clz");
+
+    let stage0 = Stage::read(&read(&out.join("Stage0.json"))).unwrap();
+    let Program::Mir(mir) = stage0.program else { panic!("Stage0 is not MIR") };
+    assert!(
+        mir.functions
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.insts)
+            .any(|inst| matches!(inst, Inst::Pure { op: Op::Clz, .. })),
+        "Stage0.json missing Op::Clz"
+    );
+
+    let sched = Stage::read(&read(&out.join("Sched.json"))).unwrap();
+    let Program::Sched(evm) = sched.program else { panic!("Sched is not EVM") };
+    assert!(
+        evm.blocks
+            .iter()
+            .flat_map(|b| &b.instrs)
+            .any(|instr| matches!(instr, Instr::Op { op: MemoryOp::Stack { op: Op::Clz } })),
+        "Sched.json missing Op::Clz"
+    );
+
+    let mut lean = listed(&json(&read(&out.join("manifest.json"))));
+    lean.retain(|(_, kind, ..)| kind != "bytecode");
+    assert_eq!(lean, listed(&json(&read(&out.join("stages.json")))["body"]));
+}
+
+/// A deferred allocation whose stores die before `lower-evm-shaped` is removed before `Stage0`, so
+/// exporting does not fail with an unplaced allocation.
+#[test]
+fn dead_deferred_alloc_stage_export() {
+    const DEAD_ALLOC_SOURCE: &str = "contract DeadAlloc {
+    struct S {
+        uint256 x;
+    }
+
+    error E(S s);
+
+    function f() external pure {
+        revert E(S(42));
+    }
+}
+";
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("DeadAlloc.sol"), DEAD_ALLOC_SOURCE).unwrap();
+    let flags = vec!["--emit=bin-runtime".into(), "-Ogas".into(), "--evm-version=osaka".into()];
+    assert!(compile(dir.path(), Path::new("DeadAlloc.sol"), &flags));
+    let out = dir.path().join("out/DeadAlloc");
+
+    let manifest = StageManifest::read(&read(&out.join("stages.json"))).unwrap();
+    for entry in &manifest.stages {
+        Stage::read(&read(&out.join(&entry.file))).unwrap();
+    }
+    Schedule::read(&read(&out.join("stage_schedule.json"))).unwrap();
+
+    let mut lean = listed(&json(&read(&out.join("manifest.json"))));
+    lean.retain(|(_, kind, ..)| kind != "bytecode");
+    assert_eq!(lean, listed(&json(&read(&out.join("stages.json")))["body"]));
 }

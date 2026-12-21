@@ -315,7 +315,7 @@ fn w(value: U256) -> Word {
 // MIR.
 
 /// The Lean `EVM.Op` of a pure opcode.
-fn pure_op(name: &str) -> Option<Op> {
+pub(super) fn pure_op(name: &str) -> Option<Op> {
     Some(match name {
         "add" => Op::Add,
         "sub" => Op::Sub,
@@ -336,6 +336,7 @@ fn pure_op(name: &str) -> Option<Op> {
         "shl" => Op::Shl,
         "shr" => Op::Shr,
         "sar" => Op::Sar,
+        "clz" => Op::Clz,
         "lt" => Op::Lt,
         "gt" => Op::Gt,
         "slt" => Op::Slt,
