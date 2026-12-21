@@ -366,7 +366,7 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         with:
           header: codegen-runtime-bench
           path: target/codegen-bench/comment.md
@@ -432,7 +432,7 @@ jobs:
         with:
           version: ${{ env.PINNED_SCCACHE_VERSION }}
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-codspeed
       - name: Build the benchmark targets
