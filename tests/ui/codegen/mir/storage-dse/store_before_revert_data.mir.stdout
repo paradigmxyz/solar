@@ -1,0 +1,53 @@
+; === ROOT/tests/ui/codegen/mir/storage-dse/store_before_revert_data.sol:StoreBeforeRevertData ===
+@module StoreBeforeRevertData
+; function touchTransient(uint256 n) external [selector 0x4d868918]
+fn @touchTransient(arg0: i256) [selector=0x4d868918, abi_params=[uint256], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    tstore 0, arg0
+    icall require<custom_error [word]>, false, 0xdffa33d400000000000000000000000000000000000000000000000000000000, arg0
+    invalid
+}
+
+; function touchPersistent(uint256 n) external [selector 0x84473efe]
+fn @touchPersistent(arg0: i256) [selector=0x84473efe, abi_params=[uint256], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    sstore 0, arg0 !metadata(storage=slot(0))
+    icall require<custom_error [word]>, false, 0xdffa33d400000000000000000000000000000000000000000000000000000000, arg0
+    invalid
+}
+
+; function transient() external view returns (uint256) [selector 0xb4ca8c81]
+fn @transient() -> i256 [selector=0xb4ca8c81, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = address
+    v1 = abi_encode [word], object, selector 0x4d86891800000000000000000000000000000000000000000000000000000000, args 4
+    v2 = extcall static v0, v1
+    v3 = icall returndata_bytes<>
+    jumpi v2, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v4 = mload v3
+    jump bb3
+  bb1:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v5 = phi [bb1: 1], [bb2: v4]
+    ret v5
+}
+
+; function persistent() external view returns (uint256) [selector 0x6f984e89]
+fn @persistent() -> i256 [selector=0x6f984e89, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = address
+    v1 = abi_encode [word], object, selector 0x84473efe00000000000000000000000000000000000000000000000000000000, args 4
+    v2 = extcall static v0, v1
+    v3 = icall returndata_bytes<>
+    jumpi v2, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v4 = mload v3
+    jump bb3
+  bb1:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v5 = phi [bb1: 1], [bb2: v4]
+    ret v5
+}

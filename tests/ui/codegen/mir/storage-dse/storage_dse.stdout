@@ -159,6 +159,21 @@
       revert 0, 32
   }
   
+  fn @keep_before_revert_with_data() [cold] {
+    bb0 [cold]:
+-     sstore 0, 1
++     sstore 0, 1 !metadata(storage=slot(0))
+      mstore 0, 1
+      revert 0, 32
+  }
+  
+  fn @keep_before_revert_returndata() [cold] {
+    bb0 [cold]:
+-     sstore 0, 1
++     sstore 0, 1 !metadata(storage=slot(0))
+      revert_returndata
+  }
+  
   fn @remove_before_reverting_tail_call(arg0: i1) {
     bb0:
 -     sstore 0, 1
@@ -169,6 +184,19 @@
       stop
     bb1 [cold]:                                     ; preds = bb0
       tail_call @fail
+  }
+  
+  fn @keep_before_tail_call_with_revert_data() [cold] {
+    bb0 [cold]:
+-     sstore 0, 1
++     sstore 0, 1 !metadata(storage=slot(0))
+      tail_call @fail_with_data
+  }
+  
+  fn @remove_before_multi_block_empty_revert_tail_call(arg0: i1) [cold] {
+    bb0 [cold]:
+-     sstore 0, 1
+      tail_call @fail_multi, arg0
   }
   
   fn @keep_before_reading_tail_call(arg0: i1) {
@@ -212,5 +240,22 @@
       v0 = sload 0
       mstore 0, v0
       revert 0, 32
+  }
+  
+  fn @fail_with_data() [cold] {
+    bb0 [cold]:
+      mstore 0, 1
+      revert 0, 32
+  }
+  
+  fn @fail_multi(arg0: i1) [cold] {
+    bb0 [cold]:
+      jumpi arg0, bb1, bb2
+    bb2 [cold]:                                     ; preds = bb0
+      jump bb3
+    bb3 [cold]:                                     ; preds = bb2
+      revert 0, 0
+    bb1 [cold]:                                     ; preds = bb0
+      revert 0, 0
   }
   

@@ -48,6 +48,7 @@ fn @storedTwice() {
     jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb0
     v6 = calldataload 4
+    tstore 0, v6 !metadata(storage=slot(0))
     v2 = add v6, 1
     v3 = eq v2, 0
     jumpi v3, bb1, bb2
