@@ -25,6 +25,11 @@ DEFAULT_REQUIRED_FEATURES = (
     "loop",
     "mapping-write",
     "memory-array",
+    "struct",
+    "dynamic-array",
+    "checked-arithmetic",
+    "signed-arithmetic",
+    "abi-encode",
 )
 
 
@@ -60,6 +65,18 @@ class Generator:
             "loop": self._loop_body,
             "mapping-write": self._mapping_body,
             "memory-array": self._memory_array_body,
+            "struct": self._struct_body,
+            "dynamic-array": self._dynamic_array_body,
+            "storage-array": self._storage_array_body,
+            "string-bytes": self._string_body,
+            "packed-storage": self._packed_storage_body,
+            "checked-arithmetic": self._checked_arithmetic_body,
+            "signed-arithmetic": self._signed_arithmetic_body,
+            "events": self._events_body,
+            "custom-error": self._custom_error_body,
+            "abi-encode": self._abi_encode_body,
+            "virtual-dispatch": self._virtual_library_body,
+            "library-using": self._virtual_library_body,
         }.get(feature, self._combined_body)
         body, features = builder()
         source = _PREFIX + body + _SUFFIX
@@ -73,6 +90,17 @@ class Generator:
             self._mapping_body,
             self._memory_array_body,
             self._bytes_body,
+            self._struct_body,
+            self._dynamic_array_body,
+            self._storage_array_body,
+            self._string_body,
+            self._packed_storage_body,
+            self._checked_arithmetic_body,
+            self._signed_arithmetic_body,
+            self._events_body,
+            self._custom_error_body,
+            self._abi_encode_body,
+            self._virtual_library_body,
             self._combined_body,
         ]
         return self.rng.choice(builders)()
@@ -167,6 +195,77 @@ class Generator:
         )
         return body, ["calldata-bytes", "storage-read"]
 
+    def _struct_body(self) -> tuple[str, list[str]]:
+        expr = self._u256_expr()
+        body = (
+            f"Pair memory p = Pair({{x: a, y: {expr.code}}}); "
+            "pairs[a & 7] = p; r = p.x + p.y + values[b & 7];"
+        )
+        return body, [
+            "struct",
+            "mapping-read",
+            "mapping-write",
+            "storage-read",
+            *expr.features,
+        ]
+
+    def _dynamic_array_body(self) -> tuple[str, list[str]]:
+        expr = self._u256_expr()
+        body = (
+            "uint256[] memory xs = new uint256[](3); "
+            f"xs[0] = a; xs[1] = b; xs[2] = {expr.code}; "
+            "r = xs[a % 3] + xs[(b + 1) % 3];"
+        )
+        return body, ["dynamic-array", "memory-array", *expr.features]
+
+    def _storage_array_body(self) -> tuple[str, list[str]]:
+        body = "list.push(a); list.push(b); r = list[list.length - 1] + list[0];"
+        return body, ["storage-array", "storage-read", "storage-write"]
+
+    def _string_body(self) -> tuple[str, list[str]]:
+        body = (
+            'bytes memory encoded = abi.encodePacked("abc", data); '
+            "r = encoded.length + uint8(encoded[0]) + uint8(encoded[1]);"
+        )
+        return body, ["string-bytes", "abi-encode", "calldata-bytes"]
+
+    def _packed_storage_body(self) -> tuple[str, list[str]]:
+        body = (
+            "packed.lo = uint128(a); packed.hi = uint128(b); "
+            "r = uint256(packed.lo) + uint256(packed.hi);"
+        )
+        return body, ["packed-storage", "storage-read", "storage-write"]
+
+    def _checked_arithmetic_body(self) -> tuple[str, list[str]]:
+        body = "r = checkedAdd(a, type(uint256).max - (b & 1));"
+        return body, ["checked-arithmetic"]
+
+    def _signed_arithmetic_body(self) -> tuple[str, list[str]]:
+        body = (
+            "int256 x = int256(a & 0xff) - int256(b & 0xff); "
+            "int256 y = -x * 3; r = uint256(y);"
+        )
+        return body, ["signed-arithmetic"]
+
+    def _events_body(self) -> tuple[str, list[str]]:
+        body = "emit Seen(2, a); emit Seen(3, b); r = value + a + b;"
+        return body, ["events", "storage-read"]
+
+    def _custom_error_body(self) -> tuple[str, list[str]]:
+        body = "failBad(a); r = value + b;"
+        return body, ["custom-error", "storage-read"]
+
+    def _abi_encode_body(self) -> tuple[str, list[str]]:
+        body = (
+            "bytes memory encoded = abi.encode(a, b, data); "
+            "r = encoded.length + uint8(encoded[0]) + uint8(encoded[32]);"
+        )
+        return body, ["abi-encode", "calldata-bytes"]
+
+    def _virtual_library_body(self) -> tuple[str, list[str]]:
+        body = "r = virtualValue(a) + a.mixValue() + b;"
+        return body, ["virtual-dispatch", "library-using"]
+
     def _combined_body(self) -> tuple[str, list[str]]:
         expr = self._u256_expr()
         body = self.rng.choice(
@@ -190,10 +289,34 @@ class Generator:
 _PREFIX = (
     "/* SPDX-License-Identifier: MIT */\n"
     "pragma solidity ^0.8.0;\n\n"
-    "contract FandangoRuntime {\n"
+    "abstract contract SolsmithBase {\n"
+    "    function virtualValue(uint256 x) internal pure virtual returns (uint256);\n"
+    "}\n\n"
+    "library SolsmithLib {\n"
+    "    function mixValue(uint256 x) internal pure returns (uint256) {\n"
+    "        unchecked { return x ^ 0x55; }\n"
+    "    }\n"
+    "}\n\n"
+    "contract FandangoRuntime is SolsmithBase {\n"
+    "    using SolsmithLib for uint256;\n"
+    "    struct Pair { uint256 x; uint256 y; }\n"
+    "    struct Packed { uint128 lo; uint128 hi; }\n"
+    "    error Bad(uint256 value);\n"
     "    event Seen(uint256 indexed tag, uint256 value);\n"
     "    uint256 public value;\n"
-    "    mapping(uint256 => uint256) public values;\n\n"
+    "    mapping(uint256 => uint256) public values;\n"
+    "    uint256[] public list;\n"
+    "    mapping(uint256 => Pair) public pairs;\n"
+    "    Packed public packed;\n\n"
+    "    function virtualValue(uint256 x) internal pure override returns (uint256) {\n"
+    "        return x ^ 0x33;\n"
+    "    }\n\n"
+    "    function checkedAdd(uint256 x, uint256 y) internal pure returns (uint256) {\n"
+    "        return x + y;\n"
+    "    }\n\n"
+    "    function failBad(uint256 x) internal pure {\n"
+    "        if ((x & 255) == 0) { revert Bad(x); }\n"
+    "    }\n\n"
     "    function setup(uint256 seed) external {\n"
     "        unchecked {\n"
     "            value = seed & 1023;\n"
