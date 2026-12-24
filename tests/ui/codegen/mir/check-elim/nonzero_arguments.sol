@@ -8,13 +8,20 @@
 //@ run-call: direct 0x0000000000000000000000000000000000000000, 5 => 0
 //@ run-call: direct 0x00000000000000000000000000000000000000aa, 5 => 5
 //@ run-call-fail: reject 0x00000000000000000000000000000000000000aa => 0x830c4ac200000000000000000000000000000000000000000000000000000000000000aa
+//@ run-call-fail: reject 0x0000000000000000000000000000000000000000 => 0x
+//@ run-call-fail: rejectChecked 0x00000000000000000000000000000000000000aa => 0x830c4ac200000000000000000000000000000000000000000000000000000000000000aa
 //@ run-call-fail: rejectAny 0x0000000000000000000000000000000000000000 => 0xf4560403
 //@ run-call-fail: rejectAny 0x00000000000000000000000000000000000000aa => 0x830c4ac200000000000000000000000000000000000000000000000000000000000000aa
+//@ run-call: join 0x000000000000000000000000000000000000000a, true => 10
+//@ run-call: join 0x000000000000000000000000000000000000000a, false => 100
+//@ run-call-fail: join 0x0000000000000000000000000000000000000000, true => 0x
+//@ run-call-fail: drain 5 => 0x4e487b710000000000000000000000000000000000000000000000000000000000000012
 
 // Every caller of `_update` checks `to` against zero first, so its `to == address(0)` arm
 // goes. One caller of `_credit` does not, so its test stays. `_relay` passes on an argument
-// that its callers checked, and `_store` gets that fact one call further down. Tail calls count
-// like direct calls: `_fail` is reached only by checked tail calls, `_failAny` by one unchecked.
+// that its callers checked, and `_store` gets that fact one call further down. `_fail` is
+// reached only by checked calls and `_failAny` also by an unchecked one. `_join` divides by a phi
+// of its argument, and `_drain` decrements its argument to zero.
 contract C {
     error Zero();
     error Bad(address who);
@@ -116,6 +123,35 @@ contract C {
         require(to != address(0));
         total = 4;
         _failAny(to);
+    }
+
+    function join(address to, bool flag) external pure returns (uint256) {
+        require(to != address(0));
+        return _join(uint256(uint160(to)), flag);
+    }
+
+    // OPT-LABEL: fn @_join(
+    // OPT-NOT: 0x4e487b71
+    // OPT: ret
+    /// @custom:solar-inline never
+    function _join(uint256 x, bool flag) internal pure returns (uint256) {
+        uint256 y = flag ? x : 1;
+        return 100 / y;
+    }
+
+    function drain(uint256 x) external pure returns (uint256) {
+        require(x != 0);
+        return _drain(x);
+    }
+
+    /// @custom:solar-inline never
+    function _drain(uint256 x) internal pure returns (uint256) {
+        while (x != 0) {
+            unchecked {
+                x -= 1;
+            }
+        }
+        return 100 / x;
     }
 
     // OPT-LABEL: fn @_fail(

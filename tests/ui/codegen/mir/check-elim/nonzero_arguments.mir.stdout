@@ -189,6 +189,62 @@ fn @rejectChecked(arg0: i160) [selector=0xb466e63c, abi_params=[address], abi_re
     ret
 }
 
+; function join(address to, bool flag) external pure returns (uint256) [selector 0x1808a4aa]
+fn @join(arg0: i160, arg1: i1) -> i256 [selector=0x1808a4aa, pure, abi_params=[address, bool], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    v2 = zext i160 arg0 to i256
+    v3 = icall @_join, v2, arg1
+    ret v3
+}
+
+; function _join(uint256 x, bool flag) internal pure returns (uint256)
+fn @_join(arg0: i256, arg1: i1) -> i256 [pure] {
+  bb0:
+    jumpi arg1, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb1:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v0 = phi [bb1: arg0], [bb2: 1]
+    v1 = checked_div uint256, 100, v0
+    ret v1
+}
+
+; function drain(uint256 x) external pure returns (uint256) [selector 0xf6b19c74]
+fn @drain(arg0: i256) -> i256 [selector=0xf6b19c74, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ne arg0, 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    v2 = icall @_drain, arg0
+    ret v2
+}
+
+; function _drain(uint256 x) internal pure returns (uint256)
+fn @_drain(arg0: i256) -> i256 [pure] {
+  bb0:
+    jump bb1
+  bb1:                                            ; preds = bb0, bb5
+    v0 = phi [bb0: arg0], [bb5: v3]
+    v1 = phi [bb0: 0], [bb5: v1]
+    v2 = ne v0, 0
+    jumpi v2, bb3, bb4
+  bb4:                                            ; preds = bb1
+    jump bb2
+  bb2:                                            ; preds = bb4
+    v4 = checked_div uint256, 100, v0
+    ret v4
+  bb3:                                            ; preds = bb1
+    v3 = sub v0, 1
+    jump bb5
+  bb5:                                            ; preds = bb3
+    jump bb1
+}
+
 ; function _fail(address to) internal pure
 fn @_fail(arg0: i160) [pure] {
   bb0:
