@@ -1,0 +1,149 @@
+; === ROOT/tests/ui/codegen/mir/check-elim/nonzero_arguments.sol:C ===
+@module C
+@types
+  struct0: {i256, i256}
+
+; function mint(address to, uint256 id) external returns (uint256, uint256) [selector 0x40c10f19]
+fn @mint(arg0: i160, arg1: i256) -> struct0 [selector=0x40c10f19, abi_params=[address, uint256], abi_returns=[word, word], abi_return_params=[uint256, uint256]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    v2 = mapping_slot arg1, 1
+    v3 = sload v2 !metadata(storage=symbolic(v2))
+    v4 = trunc i256 v3 to i160
+    v5 = eq v4, i160 0
+    v6 = eq v5, false
+    icall revert_if<empty>, v6
+    icall @_update, i160 0, arg0, arg1
+    v7 = zext i160 arg0 to i256
+    v8 = mapping_slot v7, 0
+    v9 = sload v8 !metadata(storage=symbolic(v8))
+    v10 = sload 2 !metadata(storage=slot(2))
+    v11 = insert_value struct0, undef struct0, 0, v9
+    v12 = insert_value struct0, v11, 1, v10
+    ret v12
+}
+
+; function transfer(address to, uint256 id) external [selector 0xa9059cbb]
+fn @transfer(arg0: i160, arg1: i256) [selector=0xa9059cbb, abi_params=[address, uint256], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    v2 = mapping_slot arg1, 1
+    v3 = sload v2 !metadata(storage=symbolic(v2))
+    v4 = trunc i256 v3 to i160
+    v5 = caller
+    v6 = eq v5, v4
+    v7 = eq v6, false
+    icall revert_if<empty>, v7
+    icall @_update, v4, arg0, arg1
+    ret
+}
+
+; function _update(address from, address to, uint256 id) internal
+fn @_update(arg0: i160, arg1: i160, arg2: i256) {
+  bb0:
+    v0 = eq arg0, i160 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v3 = zext i160 arg0 to i256
+    v4 = mapping_slot v3, 0
+    v5 = sload v4 !metadata(storage=symbolic(v4))
+    v6 = checked_sub uint256, v5, 1
+    sstore v4, v6 !metadata(storage=symbolic(v4))
+    jump bb3
+  bb1:                                            ; preds = bb0
+    v1 = sload 2 !metadata(storage=slot(2))
+    v2 = checked_add uint256, v1, 1
+    sstore 2, v2 !metadata(storage=slot(2))
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v7 = eq arg1, i160 0
+    jumpi v7, bb4, bb5
+  bb5:                                            ; preds = bb3
+    v10 = zext i160 arg1 to i256
+    v11 = mapping_slot v10, 0
+    v12 = sload v11 !metadata(storage=symbolic(v11))
+    v13 = checked_add uint256, v12, 1
+    sstore v11, v13 !metadata(storage=symbolic(v11))
+    jump bb6
+  bb4:                                            ; preds = bb3
+    v8 = sload 2 !metadata(storage=slot(2))
+    v9 = checked_sub uint256, v8, 1
+    sstore 2, v9 !metadata(storage=slot(2))
+    jump bb6
+  bb6:                                            ; preds = bb4, bb5
+    v14 = mapping_slot arg2, 1
+    v15 = zext i160 arg1 to i256
+    v16 = and v15, 0xffffffffffffffffffffffffffffffffffffffff
+    sstore v14, v16 !metadata(storage=symbolic(v14))
+    ret
+}
+
+; function forward(address to, uint256 amount) external returns (uint256) [selector 0x58843b36]
+fn @forward(arg0: i160, arg1: i256) -> i256 [selector=0x58843b36, abi_params=[address, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    icall @_relay, arg0, arg1
+    v2 = checked_add uint256, arg1, 1
+    icall @_relay, arg0, v2
+    v3 = icall @_credit, arg0, 0
+    ret v3
+}
+
+; function direct(address to, uint256 amount) external returns (uint256) [selector 0xbf76dbed]
+fn @direct(arg0: i160, arg1: i256) -> i256 [selector=0xbf76dbed, abi_params=[address, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = icall @_credit, arg0, arg1
+    ret v0
+}
+
+; function _relay(address to, uint256 amount) internal
+fn @_relay(arg0: i160, arg1: i256) {
+  bb0:
+    icall @_store, arg0, arg1
+    icall @_store, arg0, arg1
+    ret
+}
+
+; function _store(address to, uint256 amount) internal
+fn @_store(arg0: i160, arg1: i256) {
+  bb0:
+    v0 = eq arg0, i160 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v1 = zext i160 arg0 to i256
+    v2 = mapping_slot v1, 0
+    sstore v2, arg1 !metadata(storage=symbolic(v2))
+    jump bb3
+  bb1:                                            ; preds = bb0
+    sstore 2, arg1 !metadata(storage=slot(2))
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    ret
+}
+
+; function _credit(address to, uint256 amount) internal returns (uint256)
+fn @_credit(arg0: i160, arg1: i256) -> i256 {
+  bb0:
+    v0 = eq arg0, i160 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb2
+    v1 = zext i160 arg0 to i256
+    v2 = mapping_slot v1, 0
+    v3 = sload v2 !metadata(storage=symbolic(v2))
+    v4 = checked_add uint256, v3, arg1
+    sstore v2, v4 !metadata(storage=symbolic(v2))
+    v5 = zext i160 arg0 to i256
+    v6 = mapping_slot v5, 0
+    v7 = sload v6 !metadata(storage=symbolic(v6))
+    ret v7
+  bb1:                                            ; preds = bb0
+    ret 0
+}

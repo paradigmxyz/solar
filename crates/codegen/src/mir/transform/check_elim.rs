@@ -201,6 +201,9 @@
 //! earlier immutable pass. Constructor-reachable functions retain their full-word semantics.
 //! Run late check elimination after the post-memory CSE. Only functions with removed checks receive
 //! CFG cleanup, avoiding unrelated late block merges in other functions.
+//!
+//! `check-elim` starts an internal function knowing that an argument is nonzero when every call
+//! to it proves so, as an address each caller checked against zero.
 
 use super::{
     call_cleanup,
@@ -249,9 +252,13 @@ impl MirPass for CheckElim {
         module: &mut Module,
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
+        let nonzero = nonzero_arguments(module);
         run_function_pass(module, analyses, |func, analyses| {
             let eliminator = CheckEliminator {
                 propagate_equalities: Some(analyses.runtime_target(gcx)),
+                nonzero_arguments: nonzero
+                    .get(&analyses.function())
+                    .map_or(&[], |args| args.as_slice()),
                 ..Default::default()
             };
             let cfg = CfgInfo::new(func);
@@ -497,6 +504,61 @@ fn narrow_immutable_layouts(module: &mut Module) -> bool {
         }
     }
     !types.is_empty()
+}
+
+/// Whether a call proves each argument nonzero.
+type NonzeroArguments = SmallVec<[bool; 4]>;
+
+/// For each internal function, whether every call to it proves each argument nonzero, as an
+/// address each caller checked against zero.
+///
+/// Each round walks the callers with what the round before proved of their own arguments,
+/// starting from nothing, so every round is sound and facts travel one call deeper per round. A
+/// caller whose own facts did not change records the same calls again, so only the others walk.
+fn nonzero_arguments(module: &Module) -> FxHashMap<FunctionId, NonzeroArguments> {
+    const NONZERO_ROUNDS: usize = 4;
+    let calls = call_cleanup::argument_calls(module);
+    let mut facts = FxHashMap::default();
+    if calls.is_empty() {
+        return facts;
+    }
+    let mut callees = DenseBitSet::new_empty(module.functions.len());
+    let mut callers = DenseBitSet::new_empty(module.functions.len());
+    for call in &calls {
+        callees.insert(call.callee);
+        callers.insert(call.caller);
+    }
+    let mut stale = callers.iter().collect::<Vec<_>>();
+    let mut recorded = FxHashMap::<FunctionId, Vec<(FunctionId, NonzeroArguments)>>::default();
+    for _ in 0..NONZERO_ROUNDS {
+        for caller in stale {
+            let eliminator = CheckEliminator {
+                nonzero_arguments: facts.get(&caller).map_or(&[], |args| args.as_slice()),
+                recorded_callees: Some(&callees),
+                ..Default::default()
+            };
+            recorded.insert(caller, eliminator.recorded_calls(&module.functions[caller]));
+        }
+        let mut next = FxHashMap::<FunctionId, NonzeroArguments>::default();
+        for (callee, nonzero) in recorded.values().flatten() {
+            next.entry(*callee)
+                .and_modify(|all| all.iter_mut().zip(nonzero).for_each(|(a, b)| *a &= b))
+                .or_insert_with(|| nonzero.clone());
+        }
+        next.retain(|_, nonzero| nonzero.contains(&true));
+        stale = next
+            .iter()
+            .filter(|&(callee, nonzero)| facts.get(callee) != Some(nonzero))
+            .map(|(&callee, _)| callee)
+            .chain(facts.keys().filter(|callee| !next.contains_key(callee)).copied())
+            .filter(|&function| callers.contains(function))
+            .collect();
+        facts = next;
+        if stale.is_empty() {
+            break;
+        }
+    }
+    facts
 }
 
 /// Excludes every constructor-reachable helper, including recursive and tail-call edges.
@@ -999,6 +1061,14 @@ struct CheckEliminator<'a> {
     failed_bounds: FxHashSet<usize>,
     /// Midpoints feeding branches, by the instruction defining them.
     midpoints: FxIndexMap<InstId, Midpoint>,
+    /// Whether every call proves each argument nonzero.
+    nonzero_arguments: &'a [bool],
+    /// Callees whose calls the walk records in `call_arguments`.
+    recorded_callees: Option<&'a DenseBitSet<FunctionId>>,
+    /// Each recorded call's callee, with whether the walk proves each argument nonzero there.
+    call_arguments: Vec<(FunctionId, NonzeroArguments)>,
+    /// With a set, the walk enters only these blocks.
+    walk_only: Option<DenseBitSet<BlockId>>,
 }
 
 impl<'a> CheckEliminator<'a> {
@@ -1216,6 +1286,11 @@ impl<'a> CheckEliminator<'a> {
                     }
 
                     for &id in &func.blocks[block].instructions {
+                        if let InstKind::ICall { function: Callee::Function(callee), args } =
+                            &func.inst(id).kind
+                        {
+                            self.record_call(func, *callee, args);
+                        }
                         if !self.equalities.is_empty() {
                             self.propagate_equalities_into(func, cfg, id);
                         }
@@ -1282,6 +1357,11 @@ impl<'a> CheckEliminator<'a> {
                         }
                     }
                     self.check_obligations(func, block);
+                    if let Some(Terminator::TailCall { function, args }) =
+                        &func.blocks[block].terminator
+                    {
+                        self.record_call(func, *function, args);
+                    }
 
                     if !self.collect_masks
                         && let Some(Terminator::Branch { condition, then_block, else_block }) =
@@ -1313,7 +1393,9 @@ impl<'a> CheckEliminator<'a> {
                     }
 
                     for &child in cfg.dominators().children(block) {
-                        stack.push(Walk::Enter(child));
+                        if self.walk_only.as_ref().is_none_or(|only| only.contains(child)) {
+                            stack.push(Walk::Enter(child));
+                        }
                     }
                 }
             }
@@ -1321,6 +1403,50 @@ impl<'a> CheckEliminator<'a> {
         self.scoped = false;
         self.active_relations = None;
         (folds, checks, reductions)
+    }
+
+    /// Whether every call proves `value`, an argument, nonzero.
+    fn is_nonzero_argument(&self, func: &Function, value: ValueId) -> bool {
+        matches!(*func.value(value),
+            Value::Arg(index) if self.nonzero_arguments.get(index.index()) == Some(&true))
+    }
+
+    /// Records whether the facts in scope prove each argument of a call to a recorded callee
+    /// nonzero.
+    fn record_call(&mut self, func: &Function, callee: FunctionId, args: &[ValueId]) {
+        if self.recorded_callees.is_some_and(|callees| callees.contains(callee)) {
+            let nonzero = args
+                .iter()
+                .map(|&arg| self.range_of(func, arg, MAX_DEPTH).lo > U256::ZERO)
+                .collect();
+            self.call_arguments.push((callee, nonzero));
+        }
+    }
+
+    /// Walks `func` without rewriting it or evaluating folds, and returns what
+    /// [`Self::record_call`] recorded. The walk enters only the blocks that dominate a call.
+    fn recorded_calls(mut self, func: &Function) -> Vec<(FunctionId, NonzeroArguments)> {
+        let cfg = CfgInfo::new(func);
+        let callees = self.recorded_callees.expect("recording callees");
+        let mut only = DenseBitSet::new_empty(func.blocks.len());
+        for (block, data) in func.blocks.iter_enumerated() {
+            let calls = data.instructions.iter().any(|&id| {
+                matches!(func.inst(id).kind,
+                    InstKind::ICall { function: Callee::Function(callee), .. } if callees.contains(callee))
+            }) || matches!(data.terminator,
+                Some(Terminator::TailCall { function, .. }) if callees.contains(function));
+            let mut dominator = calls.then_some(block);
+            while let Some(block) = dominator
+                && only.insert(block)
+            {
+                dominator = cfg.dominators().idom(block);
+            }
+        }
+        self.walk_only = Some(only);
+        let facts = index_vec![Facts::default(); func.blocks.len()];
+        let selected = DenseBitSet::new_empty(func.blocks.len());
+        let _ = self.collect_folds(func, &cfg, &facts, &[], &mut Vec::new(), Some(&selected));
+        self.call_arguments
     }
 
     /// The operand an `or` or `and` condition reduces to when the other one is decided as the
@@ -2413,7 +2539,10 @@ impl<'a> CheckEliminator<'a> {
         }
         // A value known zero that also lies above a strict edge sits on an unreachable
         // path; keep the range nonempty.
-        if range.lo.is_zero() && !range.hi.is_zero() && self.has_strict_lower_bound(func, value) {
+        if range.lo.is_zero()
+            && !range.hi.is_zero()
+            && (self.is_nonzero_argument(func, value) || self.has_strict_lower_bound(func, value))
+        {
             range.lo = U256::ONE;
         }
         let Some(depth) = depth.checked_sub(1) else { return range };
