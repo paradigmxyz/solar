@@ -64,7 +64,10 @@
 //! the value instead of reading memory; the ordinary clobber rules retire the
 //! entry. An exact `sstore` or `tstore` seeds the cache the same way, which exposes packed
 //! field updates as word expressions for storage DSE and forwards a transient write to its
-//! reads. A constant-size `memory_zero` seeds the cache with zero for each full word it covers, up
+//! reads. A storage or transient store of a word that a cached slot read returned keeps that read
+//! cached, whichever slot it writes, since every such entry is the exact word its slot holds; only
+//! the in-order walk applies this, never the clobbers of blocks between a dominator and its child.
+//! A constant-size `memory_zero` seeds the cache with zero for each full word it covers, up
 //! to a cap, so a later load of such a word folds to the constant. In the storage-only mode
 //! below, a storage or transient read whose earlier read of the same slot has no later use stays
 //! and replaces the cache entry, so forwarding never makes a loaded word live longer. A stored word
@@ -858,7 +861,7 @@ impl CommonSubexprEliminator {
                 continue;
             }
             for clobber in clobbers {
-                self.apply_clobber(func, cache, clobber);
+                self.apply_clobber(func, cache, clobber, None);
                 if !cache.has_stateful() {
                     break;
                 }
@@ -1368,8 +1371,14 @@ impl CommonSubexprEliminator {
         replacements: &FxHashMap<ValueId, ValueId>,
         expr_cache: &mut ExprCache,
     ) {
+        let stored = match *kind {
+            InstKind::Store(_, stored, PtrLocation::Storage | PtrLocation::Transient) => {
+                Some(mir_utils::resolve_replacement(stored, replacements))
+            }
+            _ => None,
+        };
         for clobber in clobbers {
-            self.apply_clobber(func, expr_cache, clobber);
+            self.apply_clobber(func, expr_cache, clobber, stored);
             if !expr_cache.has_stateful() {
                 break;
             }
@@ -1399,11 +1408,21 @@ impl CommonSubexprEliminator {
     }
 
     /// Removes cache entries invalidated by a single clobbering effect.
-    fn apply_clobber(&self, func: &Function, expr_cache: &mut ExprCache, clobber: &Clobber) {
+    ///
+    /// A storage or transient store of `stored` keeps every slot load cached as `stored`:
+    /// whichever slot it writes, each of those slots still holds that word.
+    fn apply_clobber(
+        &self,
+        func: &Function,
+        expr_cache: &mut ExprCache,
+        clobber: &Clobber,
+        stored: Option<ValueId>,
+    ) {
         match *clobber {
-            Clobber::Write(write) => {
-                expr_cache.retain_stateful(|key, _| self.survives(func, key, write))
-            }
+            Clobber::Write(write) => expr_cache.retain_stateful(|key, value| {
+                (stored == Some(*value) && matches!(key, ExprKey::SlotLoad(_)))
+                    || self.survives(func, key, write)
+            }),
             Clobber::AccountEnvironment => {
                 expr_cache.retain_stateful(|key, _| !Self::is_account_environment_expr(key));
             }
