@@ -3,7 +3,7 @@
 // Two SLOADs from the same slot within a block (no intervening SSTORE)
 // should be CSE'd. An SSTORE to a possibly aliasing slot invalidates the cache, and an SSTORE
 // to the same slot forwards its value to the next SLOAD. An SSTORE of the word a cached SLOAD
-// returned keeps that SLOAD, whichever slot it writes.
+// returned keeps that SLOAD, whichever slot it writes, and so does a TSTORE for a TLOAD.
 @module CseSload
 // CHECK-LABEL: {{^[ +].*}}fn @sload_cse{{[( ]}}
 // CHECK: - {{v[0-9]+}} = sload arg0
@@ -66,4 +66,29 @@ fn @sload_after_sstore_of_other_load(arg0: i256, arg1: i256, arg2: i256) -> i256
     v6 = sload arg0
     v7 = add v3, v6
     ret v7
+}
+
+// CHECK-LABEL: {{^[ +].*}}fn @tload_after_tstore_of_loaded{{[( ]}}
+// CHECK: {{^[ +].*}}{{v[0-9]+}} = tload arg0
+// CHECK: - {{v[0-9]+}} = tload arg0
+// CHECK: + {{v[0-9]+}} = add [[LOAD:v[0-9]+]], [[LOAD]]
+fn @tload_after_tstore_of_loaded(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v2 = tload arg0
+    tstore arg1, v2
+    v4 = tload arg0
+    v5 = add v2, v4
+    ret v5
+}
+
+// CHECK-LABEL: {{^[ +].*}}fn @sload_after_sstore_of_forwarded{{[( ]}}
+// CHECK: - {{v[0-9]+}} = sload arg0
+// CHECK: + {{v[0-9]+}} = add arg2, arg2
+fn @sload_after_sstore_of_forwarded(arg0: i256, arg1: i256, arg2: i256) -> i256 {
+  bb0:
+    sstore arg0, arg2
+    sstore arg1, arg2
+    v4 = sload arg0
+    v5 = add v4, arg2
+    ret v5
 }

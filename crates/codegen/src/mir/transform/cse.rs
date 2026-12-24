@@ -43,8 +43,7 @@
 //! - invalidate slot hashes when either their input or scratch memory may change.
 //! - invalidate memory reads by overlapping memory writes and unknown memory effects
 //! - invalidate storage reads by possibly-aliasing writes or calls that may re-enter and mutate the
-//!   current contract, except that a store keeps every slot read cached as the word it writes: each
-//!   cache entry for a slot read is the exact word the slot holds
+//!   current contract
 //! - when inheriting a cache across a dominator-tree edge, also invalidate state-dependent reads by
 //!   clobbers in every block on a CFG path from the dominator to its child that does not re-enter
 //!   the dominator (diamond arms, inner loop bodies), including the child itself when it sits on
@@ -65,7 +64,10 @@
 //! the value instead of reading memory; the ordinary clobber rules retire the
 //! entry. An exact `sstore` or `tstore` seeds the cache the same way, which exposes packed
 //! field updates as word expressions for storage DSE and forwards a transient write to its
-//! reads. A constant-size `memory_zero` seeds the cache with zero for each full word it covers, up
+//! reads. A storage or transient store of a word that a cached slot read returned keeps that read
+//! cached, whichever slot it writes, since every such entry is the exact word its slot holds; only
+//! the in-order walk applies this, never the clobbers of blocks between a dominator and its child.
+//! A constant-size `memory_zero` seeds the cache with zero for each full word it covers, up
 //! to a cap, so a later load of such a word folds to the constant. In the storage-only mode
 //! below, a storage or transient read whose earlier read of the same slot has no later use stays
 //! and replaces the cache entry, so forwarding never makes a loaded word live longer. A stored word
