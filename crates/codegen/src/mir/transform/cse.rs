@@ -43,7 +43,8 @@
 //! - invalidate slot hashes when either their input or scratch memory may change.
 //! - invalidate memory reads by overlapping memory writes and unknown memory effects
 //! - invalidate storage reads by possibly-aliasing writes or calls that may re-enter and mutate the
-//!   current contract
+//!   current contract, except that a store keeps every slot read cached as the word it writes: each
+//!   cache entry for a slot read is the exact word the slot holds
 //! - when inheriting a cache across a dominator-tree edge, also invalidate state-dependent reads by
 //!   clobbers in every block on a CFG path from the dominator to its child that does not re-enter
 //!   the dominator (diamond arms, inner loop bodies), including the child itself when it sits on
@@ -858,7 +859,7 @@ impl CommonSubexprEliminator {
                 continue;
             }
             for clobber in clobbers {
-                self.apply_clobber(func, cache, clobber);
+                self.apply_clobber(func, cache, clobber, None);
                 if !cache.has_stateful() {
                     break;
                 }
@@ -1368,8 +1369,14 @@ impl CommonSubexprEliminator {
         replacements: &FxHashMap<ValueId, ValueId>,
         expr_cache: &mut ExprCache,
     ) {
+        let stored = match *kind {
+            InstKind::Store(_, stored, PtrLocation::Storage | PtrLocation::Transient) => {
+                Some(mir_utils::resolve_replacement(stored, replacements))
+            }
+            _ => None,
+        };
         for clobber in clobbers {
-            self.apply_clobber(func, expr_cache, clobber);
+            self.apply_clobber(func, expr_cache, clobber, stored);
             if !expr_cache.has_stateful() {
                 break;
             }
@@ -1399,11 +1406,21 @@ impl CommonSubexprEliminator {
     }
 
     /// Removes cache entries invalidated by a single clobbering effect.
-    fn apply_clobber(&self, func: &Function, expr_cache: &mut ExprCache, clobber: &Clobber) {
+    ///
+    /// A storage or transient store of `stored` keeps every slot load cached as `stored`:
+    /// whichever slot it writes, each of those slots still holds that word.
+    fn apply_clobber(
+        &self,
+        func: &Function,
+        expr_cache: &mut ExprCache,
+        clobber: &Clobber,
+        stored: Option<ValueId>,
+    ) {
         match *clobber {
-            Clobber::Write(write) => {
-                expr_cache.retain_stateful(|key, _| self.survives(func, key, write))
-            }
+            Clobber::Write(write) => expr_cache.retain_stateful(|key, value| {
+                (stored == Some(*value) && matches!(key, ExprKey::SlotLoad(_)))
+                    || self.survives(func, key, write)
+            }),
             Clobber::AccountEnvironment => {
                 expr_cache.retain_stateful(|key, _| !Self::is_account_environment_expr(key));
             }
