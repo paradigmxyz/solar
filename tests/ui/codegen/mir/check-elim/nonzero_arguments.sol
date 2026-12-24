@@ -7,11 +7,18 @@
 //@ run-call-fail: forward 0x0000000000000000000000000000000000000000, 5 => 0x
 //@ run-call: direct 0x0000000000000000000000000000000000000000, 5 => 0
 //@ run-call: direct 0x00000000000000000000000000000000000000aa, 5 => 5
+//@ run-call-fail: reject 0x00000000000000000000000000000000000000aa => 0x830c4ac200000000000000000000000000000000000000000000000000000000000000aa
+//@ run-call-fail: rejectAny 0x0000000000000000000000000000000000000000 => 0xf4560403
+//@ run-call-fail: rejectAny 0x00000000000000000000000000000000000000aa => 0x830c4ac200000000000000000000000000000000000000000000000000000000000000aa
 
 // Every caller of `_update` checks `to` against zero first, so its `to == address(0)` arm
 // goes. One caller of `_credit` does not, so its test stays. `_relay` passes on an argument
-// that its callers checked, and `_store` gets that fact one call further down.
+// that its callers checked, and `_store` gets that fact one call further down. Tail calls count
+// like direct calls: `_fail` is reached only by checked tail calls, `_failAny` by one unchecked.
 contract C {
+    error Zero();
+    error Bad(address who);
+
     mapping(address => uint256) internal balances;
     mapping(uint256 => address) internal owners;
     uint256 internal total;
@@ -86,5 +93,46 @@ contract C {
         }
         balances[to] += amount;
         return balances[to];
+    }
+
+    function reject(address to) external {
+        require(to != address(0));
+        total = 1;
+        _fail(to);
+    }
+
+    function rejectOther(address to) external {
+        require(to != address(0));
+        total = 2;
+        _fail(to);
+    }
+
+    function rejectAny(address to) external {
+        total = 3;
+        _failAny(to);
+    }
+
+    function rejectChecked(address to) external {
+        require(to != address(0));
+        total = 4;
+        _failAny(to);
+    }
+
+    // OPT-LABEL: fn @_fail(
+    // OPT-NOT: eq arg0, 0
+    // OPT: revert
+    /// @custom:solar-inline never
+    function _fail(address to) internal pure {
+        if (to == address(0)) revert Zero();
+        revert Bad(to);
+    }
+
+    // OPT-LABEL: fn @_failAny(
+    // OPT: eq arg0, 0
+    // OPT: revert
+    /// @custom:solar-inline never
+    function _failAny(address to) internal pure {
+        if (to == address(0)) revert Zero();
+        revert Bad(to);
     }
 }

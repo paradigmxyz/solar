@@ -203,7 +203,8 @@
 //! CFG cleanup, avoiding unrelated late block merges in other functions.
 //!
 //! `check-elim` starts an internal function knowing that an argument is nonzero when every call
-//! to it proves so, as an address each caller checked against zero.
+//! to it proves so, as an address each caller checked against zero. A call proves it by the facts
+//! of the blocks that dominate it, and a fact travels at most four calls down a chain.
 
 use super::{
     call_cleanup,
@@ -506,7 +507,7 @@ fn narrow_immutable_layouts(module: &mut Module) -> bool {
     !types.is_empty()
 }
 
-/// Whether a call proves each argument nonzero.
+/// Whether each argument is proved nonzero, by one call or by every call to a function.
 type NonzeroArguments = SmallVec<[bool; 4]>;
 
 /// For each internal function, whether every call to it proves each argument nonzero, as an
@@ -1067,7 +1068,7 @@ struct CheckEliminator<'a> {
     recorded_callees: Option<&'a DenseBitSet<FunctionId>>,
     /// Each recorded call's callee, with whether the walk proves each argument nonzero there.
     call_arguments: Vec<(FunctionId, NonzeroArguments)>,
-    /// With a set, the walk enters only these blocks.
+    /// When set, the walk enters only these blocks.
     walk_only: Option<DenseBitSet<BlockId>>,
 }
 
@@ -1651,7 +1652,11 @@ impl<'a> CheckEliminator<'a> {
         }
         let mut entries = index_vec![Facts::default(); func.blocks.len()];
         let mut exits = entries.clone();
-        let mut cx = Self { immutable_ranges: self.immutable_ranges, ..Self::default() };
+        let mut cx = Self {
+            immutable_ranges: self.immutable_ranges,
+            nonzero_arguments: self.nonzero_arguments,
+            ..Self::default()
+        };
         cx.universal_relations.clone_from(&self.universal_relations);
         let mut pending = cfg.reachable().clone();
         let mut visited = DenseBitSet::new_empty(func.blocks.len());
@@ -2537,8 +2542,9 @@ impl<'a> CheckEliminator<'a> {
         if let Some(bound) = self.trip_bounds.get(&value) {
             range = range.intersect(*bound).unwrap_or(range);
         }
-        // A value known zero that also lies above a strict edge sits on an unreachable
-        // path; keep the range nonempty.
+        // An argument that every call proves nonzero, or a value above a strict edge, is at
+        // least one. A value known zero here sits on an unreachable path; keep the range
+        // nonempty.
         if range.lo.is_zero()
             && !range.hi.is_zero()
             && (self.is_nonzero_argument(func, value) || self.has_strict_lower_bound(func, value))

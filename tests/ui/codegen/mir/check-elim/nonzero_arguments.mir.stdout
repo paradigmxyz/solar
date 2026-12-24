@@ -147,3 +147,76 @@ fn @_credit(arg0: i160, arg1: i256) -> i256 {
   bb1:                                            ; preds = bb0
     ret 0
 }
+
+; function reject(address to) external [selector 0xab0da5a9]
+fn @reject(arg0: i160) [selector=0xab0da5a9, abi_params=[address], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    sstore 2, 1 !metadata(storage=slot(2))
+    icall @_fail, arg0
+    ret
+}
+
+; function rejectOther(address to) external [selector 0x7a055c50]
+fn @rejectOther(arg0: i160) [selector=0x7a055c50, abi_params=[address], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    sstore 2, 2 !metadata(storage=slot(2))
+    icall @_fail, arg0
+    ret
+}
+
+; function rejectAny(address to) external [selector 0x0c7c0fc8]
+fn @rejectAny(arg0: i160) [selector=0x0c7c0fc8, abi_params=[address], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    sstore 2, 3 !metadata(storage=slot(2))
+    icall @_failAny, arg0
+    ret
+}
+
+; function rejectChecked(address to) external [selector 0xb466e63c]
+fn @rejectChecked(arg0: i160) [selector=0xb466e63c, abi_params=[address], abi_returns=[], abi_return_params=[]] {
+  bb0:
+    v0 = ne arg0, i160 0
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    sstore 2, 4 !metadata(storage=slot(2))
+    icall @_failAny, arg0
+    ret
+}
+
+; function _fail(address to) internal pure
+fn @_fail(arg0: i160) [pure] {
+  bb0:
+    v0 = eq arg0, i160 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb2
+    v1 = zext i160 arg0 to i256
+    icall require<custom_error [word<uint160>]>, false, 0x830c4ac200000000000000000000000000000000000000000000000000000000, v1
+    invalid
+  bb1:                                            ; preds = bb0
+    icall require<custom_error []>, false, 0xf456040300000000000000000000000000000000000000000000000000000000
+    invalid
+}
+
+; function _failAny(address to) internal pure
+fn @_failAny(arg0: i160) [pure] {
+  bb0:
+    v0 = eq arg0, i160 0
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb3:                                            ; preds = bb2
+    v1 = zext i160 arg0 to i256
+    icall require<custom_error [word<uint160>]>, false, 0x830c4ac200000000000000000000000000000000000000000000000000000000, v1
+    invalid
+  bb1:                                            ; preds = bb0
+    icall require<custom_error []>, false, 0xf456040300000000000000000000000000000000000000000000000000000000
+    invalid
+}
