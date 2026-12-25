@@ -18,13 +18,13 @@ compiler-diff self-test
 Later examples use this `compiler-diff` function; in a shell that does not keep
 state between commands, spell out the `uv run` form. `--dir` and `--version` go
 before the subcommand. Data lives in
-`<dir>/<version>`, by default `/tmp/solar-sourcify/0.8.37`; the uv variables
+`<dir>/<version>`, by default `/tmp/solar-sourcify/0.8.39`; the uv variables
 above keep uv's files there too.
 
 ## Inputs and compilation
 
 ```sh
-compiler-diff --version 0.8.37 sync
+compiler-diff --version 0.8.39 sync
 compiler-diff run --limit 20 \
   --compiler 'solc=/path/to/solc --standard-json' \
   --compiler 'solar=/path/to/solar --standard-json -Zvalidate-ir=true'
@@ -67,7 +67,7 @@ compiler's numbers on the same input, for example:
 
 ```text
 timeouts: 1
-  solar 0x1a2b: /tmp/solar-sourcify/0.8.37/failures/9f3c
+  solar 0x1a2b: /tmp/solar-sourcify/0.8.39/failures/9f3c
 worst by time:
   0x1a2b: solar 120.0 s, solc 1.1 s 85 MB
 ```
@@ -98,6 +98,7 @@ that matters.
 | `userdoc`, `devdoc` | Compare parsed JSON structurally, including names and descriptions. |
 | `ast` | Compare `sources.<name>.ast` node by node after renumbering IDs; see [AST comparisons](#ast-comparisons). Needs `run --ast`. |
 | `storage-layout` | Compare `storageLayout` and `transientStorageLayout` after dropping AST IDs; see below. Needs `run --storage-layout`. |
+| `diagnostics` | Compare normalized compiler errors and warnings: severity, `errorCode`, message whitespace, primary and secondary source spans. Order and formatted text are ignored. Error fixtures need `run --errors` or `import-directory --errors`. |
 
 Both ABI policies expand tuple signatures recursively, keep parameter and
 component order and duplicate entries, and neither guess the meaning of
@@ -153,6 +154,53 @@ a new report. Compiler replay scripts use the recorded executable paths, not
 bundled binaries. Standard-JSON compilers may exit 0 with error diagnostics;
 inspect `replay.stdout.txt` or pass the outputs to `compare`, which rejects
 compiler errors.
+
+### Diagnostics and error fixtures
+
+`import-directory --errors` keeps upstream fixtures whose expectations declare
+compiler errors instead of skipping them. `run --errors` accepts an attempt
+whose output contains structured error diagnostics, and `compare --check
+diagnostics` compares those diagnostics between compilers:
+
+```sh
+compiler-diff --dir /tmp/solc-syntax import-directory \
+  testdata/solidity/test/libsolidity/syntaxTests --format solc --allow-skips --errors
+compiler-diff --dir /tmp/solc-syntax run --errors --continue-on-failure \
+  --compiler 'solc=/absolute/path/to/solc --standard-json' \
+  --compiler 'solar=/absolute/path/to/solar --standard-json -Zvalidate-ir=true'
+compiler-diff --dir /tmp/solc-syntax compare --continue-on-failure --check diagnostics
+```
+
+The `diagnostics` comparator needs no extra output selection. Intentional
+message, span or code differences can be captured with the same expectation
+rules; errors and unsupported results are never excused by rules.
+
+### Runtime semantic tests
+
+`semantic` turns upstream solc `semanticTests` into runtime differentials. It
+parses each fixture's `// ----` call sequence, compiles both compilers, deploys
+their creation bytecode into an Anvil JSON-RPC node, and compares every action:
+call return or revert data, transaction status, logs (topics and data), storage
+root and contract balance. `constructor` deployments and the `balance` and
+`storageEmpty` builtins are included. Supported argument notation covers words,
+`left(...)`, `right(...)`, `hex"..."` and string byte chunks; library/linking
+directives and other unsupported constructs are reported as per-test skips.
+
+```sh
+anvil --silent --port 8545 &
+compiler-diff --dir /tmp/compiler-semantic --version 0.8.39 semantic \
+  --root testdata/solidity/test/libsolidity/semanticTests \
+  --solc '/absolute/path/to/solc --standard-json' \
+  --solar '/absolute/path/to/solar --standard-json -Zvalidate-ir=true' \
+  --cast cast --rpc-url http://127.0.0.1:8545 \
+  --out /tmp/compiler-semantic/report.json \
+  testdata/solidity/test/libsolidity/semanticTests
+```
+
+The report records every test status (`passed`, `mismatch`, `error` or
+`skipped`), compile diagnostics, the action sequence, and per-action solc/Solar
+differences. Nonzero status exits 1 when any test mismatches or errors; skipped
+fixtures stay visible with their reason and counts.
 
 ## Expected divergences
 
@@ -345,6 +393,24 @@ The check uses each selected pair's saved attempts. `--symbolic-args` forwards
 quoted engine options such as `--arbitrary-storage`; `--engine-timeout`
 (default 120 s) bounds each engine process. A missing function or incomplete
 check fails the case.
+
+Add a deterministic Anvil runtime differential for generated `FandangoRuntime`
+harnesses with `--runtime-cases N` (the `solidity-runtime-source.fan` or
+SolSmith grammar and contract `FandangoRuntime`). It runs the
+`fuzz/fandango/run_source_runtime.py` oracle for each candidate on the supplied
+`--rpc-url` and `--cast` and records its report under the campaign:
+
+```sh
+compiler-diff --dir /tmp/compiler-fuzz fuzz \
+  --grammar fuzz/fandango/solidity-runtime-source.fan --contract FandangoRuntime \
+  --initial-population fuzz/fandango/runtime-corpus --seed 1 --count 8 \
+  --runtime-cases 4 --rpc-url http://127.0.0.1:8545 --cast cast \
+  --compiler 'solc=/absolute/path/to/solc --standard-json' \
+  --compiler 'solar=/absolute/path/to/solar --standard-json -Zvalidate-ir=true'
+```
+
+The runtime check uses the compiler executables named in the `--compiler`
+specs; wrappers must accept Solidity CLI flags as well as standard JSON.
 
 Campaigns live in `<dir>/<version>/fuzz/<id>/`. Their identity covers grammar
 content, generator version, seed, count, target, settings, seed content, and

@@ -1,6 +1,6 @@
 """Maintain a local Sourcify corpus and resumable standard-JSON compiler runs.
 
-Usage (data stays under --dir/--version, default /tmp/solar-sourcify/0.8.37):
+Usage (data stays under --dir/--version, default /tmp/solar-sourcify/0.8.39):
     uv run scripts/sourcify.py sync
     uv run scripts/sourcify.py --version 0.8.34 sync
     uv run scripts/sourcify.py run
@@ -9,7 +9,7 @@ Usage (data stays under --dir/--version, default /tmp/solar-sourcify/0.8.37):
     uv run scripts/sourcify.py --dir /data/sourcify status
     uv run scripts/sourcify.py self-test
 
-`sync` selects every compilation for --version (default 0.8.37) in the daily
+`sync` selects every compilation for --version (default 0.8.39) in the daily
 public v2 export, across all chains, deduplicated by Sourcify compilation ID
 rather than deployment.
 It reads remote Parquet columns with DuckDB, retaining only matching records and
@@ -91,11 +91,11 @@ from unittest.mock import patch
 
 import duckdb
 
-from .artifacts import STORAGE_LAYOUTS, contract_outputs
+from .artifacts import STORAGE_LAYOUTS, contract_outputs, diagnostics
 from .display import show_attempt
 
 EXPORT = "https://export.sourcify.dev"
-DEFAULT_VERSION = "0.8.37"
+DEFAULT_VERSION = "0.8.39"
 DEFAULT_COMPILERS = [
     "solc=solc --standard-json",
     "solar=solar --standard-json -Zvalidate-ir=true",
@@ -432,13 +432,17 @@ def compiler_info(spec, root):
     return info
 
 
-def output_error(directory, result, target=None, ast=False):
+def output_error(directory, result, target=None, ast=False, allow_errors=False):
     if result["error"]:
         return result["error"]
     if result["returncode"] != 0:
         return f"exit status {result['returncode']}"
     try:
         output = json.loads((directory / "stdout.txt").read_text(encoding="utf-8"))
+        if allow_errors:
+            items = diagnostics(output)
+            if any(item["severity"] == "error" for item in items):
+                return None
         contracts = contract_outputs(output, require_contracts=not ast)
         if target and target != "*:*":
             path, _, name = target.rpartition(":")
@@ -501,6 +505,7 @@ def run(db, root, args, *, compilation_id=None, compilers=None, attempts=None):
                         "version_stderr",
                     )
                 }
+                errors = getattr(args, "errors", False)
                 job = digest(
                     [
                         VALIDATION_VERSION,
@@ -511,6 +516,7 @@ def run(db, root, args, *, compilation_id=None, compilers=None, attempts=None):
                         args.tag,
                         # Last and only when set, so existing jobs keep their identity.
                         *([args.max_rss_mb] if args.max_rss_mb else []),
+                        *(["errors"] if errors else []),
                     ]
                 )
                 previous = db.execute(
@@ -578,7 +584,11 @@ def run(db, root, args, *, compilation_id=None, compilers=None, attempts=None):
                 ):
                     result["error"] = "CompilerChanged"
                 reason = output_error(
-                    directory, result, record["fully_qualified_name"], args.ast
+                    directory,
+                    result,
+                    record["fully_qualified_name"],
+                    args.ast,
+                    allow_errors=getattr(args, "errors", False),
                 )
                 if (
                     not reason
@@ -715,6 +725,11 @@ def add_compiler_arguments(runner):
         "--storage-layout",
         action="store_true",
         help="Also request storage layouts, for the storage-layout check",
+    )
+    runner.add_argument(
+        "--errors",
+        action="store_true",
+        help="Accept compiler error diagnostics in attempts, for the diagnostics check",
     )
     runner.add_argument(
         "--tag",
@@ -1099,7 +1114,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(
                 main(["--dir", str(base), "--version", "0.8.34", "sync"]), 0
             )
-            self.assertEqual(importer.call_args.args[1:], (base / "0.8.34", "0.8.34"))
+            self.assertEqual(
+                importer.call_args.args[1:], (base.resolve() / "0.8.34", "0.8.34")
+            )
 
     def test_source_import_and_completeness(self):
         self.seed()

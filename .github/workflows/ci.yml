@@ -199,11 +199,10 @@ jobs:
         run: bash scripts/check-python.sh
 
   fandango:
-    if: github.event_name != 'schedule'
     name: fandango
     runs-on: depot-ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
+    continue-on-error: ${{ github.event_name != 'schedule' }}
     permissions:
       id-token: write
       contents: read
@@ -381,6 +380,51 @@ jobs:
             target/solsymdiff-smoke/*.json
             target/solsymdiff-campaign/*.jsonl
             target/solsymdiff-campaign/*.md
+          if-no-files-found: ignore
+
+  compiler-diff-corpus:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: compiler-diff corpus
+    runs-on: depot-ubuntu-latest-8
+    timeout-minutes: 360
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@d5402286a7abdfb7232173b3228d56473feb8a66 # 2026-09-29T02-04-45Z-d5402286
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Checkout submodules
+        run: git submodule update --checkout
+      - uses: tempoxyz/gh-actions/vendor/dtolnay/rust-toolchain@d5402286a7abdfb7232173b3228d56473feb8a66 # 2026-09-29T02-04-45Z-d5402286
+        with:
+          toolchain: stable
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.PINNED_SCCACHE_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          cache-targets: false
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: stable
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Compiler-diff corpus differentials
+        run: .github/scripts/run_compiler_diff_corpus.sh
+      - name: Upload compiler-diff artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler-diff-corpus
+          path: target/compiler-diff
           if-no-files-found: ignore
 
   feature-checks:

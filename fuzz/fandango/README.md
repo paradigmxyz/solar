@@ -18,9 +18,13 @@ diffs.
   Fandango uses these as an initial population, then mutates/crosses them with
   grammar-generated programs. Keep this corpus focused on small bug-shaped
   runtime harnesses.
-- `solsmith.py` is the first typed generator layer. It emits the same runtime
-  harness from type-aware statement builders and records feature metadata for
-  each generated source. Prefer the `fuzz/bin/solsmith` wrapper for local use.
+- `solsmith.py` is the type-aware generator layer. It emits the same runtime
+  harness from statement builders and records feature metadata for each
+  generated source. Besides arithmetic, branches, bytes, loops, mappings and
+  memory arrays, it covers structs, dynamic and storage arrays, strings/bytes,
+  packed storage, checked and signed arithmetic, events, custom errors,
+  `abi.encode`, `using` libraries and virtual dispatch. Prefer the
+  `fuzz/bin/solsmith` wrapper for local use.
 - `reduce_runtime_failure.py` is the runtime reducer behind the
   `fuzz/bin/solreduce` wrapper. It shrinks replayable source-runtime failures
   while preserving the original oracle mismatch.
@@ -36,7 +40,8 @@ Promote only minimized, stable failures into `corpus.jsonl` or `tests/ui/`.
 
 ## CI
 
-The `fandango` CI job is report-only. It uses Fandango/SolSmith for generation
+The scheduled `fandango` CI job is blocking; pull-request runs are report-only.
+It uses Fandango/SolSmith for generation
 and Foundry for the builtin-fuzzer differential lane. It runs:
 
 - the committed ABI corpus,
