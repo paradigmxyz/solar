@@ -594,6 +594,10 @@ fn runtime_immutable_bounds(
 /// Maximum recursion depth when evaluating value ranges and conditions.
 const MAX_DEPTH: usize = 12;
 
+/// Recursion depth for the arguments of a call. Evaluation has no memo, so a shallow depth bounds
+/// the cost of the extra pass over every call on wide expression DAGs.
+const CALL_ARGUMENT_DEPTH: usize = 4;
+
 /// Functions with this many blocks list the relations their scope states during the dominator
 /// walk. Smaller ones have too few candidates per value to repay the lists.
 const MIN_BLOCKS_FOR_ACTIVE_RELATIONS: usize = 128;
@@ -1418,7 +1422,7 @@ impl<'a> CheckEliminator<'a> {
         if self.recorded_callees.is_some_and(|callees| callees.contains(callee)) {
             let nonzero = args
                 .iter()
-                .map(|&arg| self.range_of(func, arg, MAX_DEPTH).lo > U256::ZERO)
+                .map(|&arg| self.range_of(func, arg, CALL_ARGUMENT_DEPTH).lo > U256::ZERO)
                 .collect();
             self.call_arguments.push((callee, nonzero));
         }
