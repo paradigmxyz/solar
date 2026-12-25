@@ -143,6 +143,26 @@ Coverage: `tests/ui/standard-json/codegen-error.jsonc`,
 `tests/ui/standard-json/debug/cli-flag-ignored/test.jsonc` and
 `tests/ui/standard-json/metadata/options/test.jsonc`.
 
+### JSON-006: `immutableReferences` of libraries
+
+Status: intentional.
+
+Difference: `solar` reports a library's own deployment-address slot in
+`evm.deployedBytecode.immutableReferences` under the key `library_deploy_address`, as `solc`
+does via-IR: each entry's `start` is a zero-based byte offset into the `object` of the deployed
+bytecode and `length` is the width of the placeholder, whose bytes are replaced with the
+library's actual deployment address. A library whose functions are all `view` or `pure` has no
+such placeholder, so the map is empty. `solc`'s legacy pipeline reports no immutable references
+for a library, so a verifier that assumes the address slot begins at byte 1 of the runtime code
+cannot use that rule with `solar`.
+
+Rationale: `solar` always compiles like `solc` via-IR, where a library's address is a link-time
+placeholder instead of a hardcoded immediate, and reporting the placeholder lets verifiers
+rebuild a deployed library from the artifact instead of assuming where it sits.
+
+Coverage: `tests/ui/standard-json/library-immutable-references/test.jsonc` and
+[#2852](https://github.com/paradigmxyz/solar/issues/2852)
+
 ## Import Resolution
 
 ### IMPORT-001: Files on disk are one source unit each
