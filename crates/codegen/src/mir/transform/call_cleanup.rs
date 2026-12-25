@@ -53,9 +53,9 @@ const MAX_VALUE_DEPTH: u32 = 8;
 pub(super) type ArgumentBits = FxHashMap<(FunctionId, ArgIdx), u32>;
 pub(super) type ReturnBits = FxHashMap<FunctionId, u32>;
 
-struct CallSite<'a> {
-    caller: FunctionId,
-    callee: FunctionId,
+pub(super) struct CallSite<'a> {
+    pub(super) caller: FunctionId,
+    pub(super) callee: FunctionId,
     args: &'a [ValueId],
 }
 
@@ -321,6 +321,41 @@ pub(super) fn infer_returns(module: &Module) -> ReturnBits {
 }
 
 pub(super) fn infer_arguments(module: &Module) -> ArgumentBits {
+    let calls = argument_calls(module);
+    let mut facts = ArgumentBits::default();
+    let mut next = ArgumentBits::default();
+    let mut seen = DenseBitSet::new_empty(module.functions.len());
+    for _ in 0..MAX_ROUNDS {
+        next.clear();
+        seen.clear();
+        for call in &calls {
+            let first = seen.insert(call.callee);
+            let caller = &module.functions[call.caller];
+            let bounds = |index| argument_bits(caller, call.caller, index, &facts);
+            for (index, &arg) in call.args.iter().enumerate() {
+                let key = (call.callee, ArgIdx::new(index));
+                if first || next.contains_key(&key) {
+                    let bits = max_bits_with_args(caller, arg, MAX_VALUE_DEPTH, &bounds);
+                    let bits = bits.max(next.get(&key).copied().unwrap_or(0));
+                    if bits < 256 {
+                        next.insert(key, bits);
+                    } else {
+                        next.remove(&key);
+                    }
+                }
+            }
+        }
+        if next == facts {
+            break;
+        }
+        std::mem::swap(&mut facts, &mut next);
+    }
+    facts
+}
+
+/// The direct calls and tail transfers to internal functions that only such calls enter, so a
+/// fact all calls to one of them prove about an argument holds on its entry.
+pub(super) fn argument_calls(module: &Module) -> Vec<CallSite<'_>> {
     let mut eligible = DenseBitSet::new_empty(module.functions.len());
     let roots = module.root_functions();
     for (id, func) in module.functions.iter_enumerated() {
@@ -356,36 +391,7 @@ pub(super) fn infer_arguments(module: &Module) -> ArgumentBits {
         }
     }
     calls.retain(|call| eligible.contains(call.callee));
-
-    let mut facts = ArgumentBits::default();
-    let mut next = ArgumentBits::default();
-    let mut seen = DenseBitSet::new_empty(module.functions.len());
-    for _ in 0..MAX_ROUNDS {
-        next.clear();
-        seen.clear();
-        for call in &calls {
-            let first = seen.insert(call.callee);
-            let caller = &module.functions[call.caller];
-            let bounds = |index| argument_bits(caller, call.caller, index, &facts);
-            for (index, &arg) in call.args.iter().enumerate() {
-                let key = (call.callee, ArgIdx::new(index));
-                if first || next.contains_key(&key) {
-                    let bits = max_bits_with_args(caller, arg, MAX_VALUE_DEPTH, &bounds);
-                    let bits = bits.max(next.get(&key).copied().unwrap_or(0));
-                    if bits < 256 {
-                        next.insert(key, bits);
-                    } else {
-                        next.remove(&key);
-                    }
-                }
-            }
-        }
-        if next == facts {
-            break;
-        }
-        std::mem::swap(&mut facts, &mut next);
-    }
-    facts
+    calls
 }
 
 pub(super) fn argument_bits(
