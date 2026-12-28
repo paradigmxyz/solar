@@ -151,7 +151,7 @@ def send_tx(
     }
 
 
-SPECIAL_CALL = r"(?:balance|storageEmpty)(?:\s*\(|,|\s*:|->|\s*$)"
+SPECIAL_CALL = r"(?:balance|storageEmpty)(?:\s*\(|,|\s*:|\s*->|\s*$)"
 CALL_START = re.compile(rf"^(?:[A-Za-z_$][\w$]*\s*\(|\(\s*\)|{SPECIAL_CALL})")
 CONTRACT_DECL = re.compile(r"(?m)^\s*(?:abstract\s+)?contract\s+([A-Za-z_$][\w$]*)")
 SIGNATURE = re.compile(r"^([A-Za-z_$][\w$]*)\s*\((.*)\)$")
@@ -324,6 +324,16 @@ def encode_aligned(token: str, *, left: bool) -> bytes:
         return word_from_bytes(bytes.fromhex(raw), left=left)
     if token[0] in ("'", '"'):
         return word_from_bytes(parse_string_literal(token), left=left)
+    if token.startswith(("0x", "0X")):
+        raw = token[2:]
+        if not raw:
+            raise ValueError("empty hex alignment token")
+        if len(raw) % 2:
+            raw = "0" + raw
+        try:
+            return word_from_bytes(bytes.fromhex(raw), left=left)
+        except ValueError as error:
+            raise ValueError(f"unsupported aligned argument: {token}") from error
     try:
         value = int(token, 0)
     except ValueError as error:
