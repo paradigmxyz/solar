@@ -366,7 +366,7 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: codegen-runtime-bench
           path: target/codegen-bench/comment.md
@@ -432,7 +432,7 @@ jobs:
         with:
           version: ${{ env.PINNED_SCCACHE_VERSION }}
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-codspeed
       - name: Build the benchmark targets
@@ -441,7 +441,7 @@ jobs:
           -p solar-bench
           --bench criterion
       - name: Run the benchmarks
-        uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           run: >-
             cargo codspeed run -m simulation
