@@ -69,17 +69,24 @@ SOLC="$solc_path" SOLAR="$solar_path" CAST=cast \
   COMPILER_DIFF_NEGATIVE_OUT="$runner_temp/compiler-diff-negative" \
   "$workspace/.github/scripts/run_compiler_diff_negative.sh"
 
-# A small generated runtime-harness campaign through the unified fuzz path.
-compiler_diff --dir "$runner_temp/compiler-diff-fuzz" --version "$solc_version" fuzz \
-  --grammar "$workspace/fuzz/fandango/solidity-runtime-source.fan" \
-  --contract FandangoRuntime \
-  --initial-population "$workspace/fuzz/fandango/runtime-corpus" \
-  --population-size 24 --mutation-rate 0.4 --crossover-rate 0.4 \
-  --seed 1 --count 4 --runtime-cases 4 \
-  --rpc-url http://127.0.0.1:8545 --cast cast \
-  --continue-on-failure \
-  --compiler "solc=$solc_path --standard-json" \
-  --compiler "solar=$solar_path --standard-json -Zvalidate-ir=true"
+# Sharded generated runtime-harness campaign through the unified fuzz path.
+fuzz_count="${COMPILER_DIFF_FUZZ_COUNT:-8}"
+fuzz_shards="${COMPILER_DIFF_FUZZ_SHARDS:-2}"
+fuzz_budget="${COMPILER_DIFF_FUZZ_BUDGET_S:-180}"
+for ((shard_index = 0; shard_index < fuzz_shards; shard_index++)); do
+  compiler_diff --dir "$runner_temp/compiler-diff-fuzz" --version "$solc_version" fuzz \
+    --grammar "$workspace/fuzz/fandango/solidity-runtime-source.fan" \
+    --contract FandangoRuntime \
+    --initial-population "$workspace/fuzz/fandango/runtime-corpus" \
+    --population-size 24 --mutation-rate 0.4 --crossover-rate 0.4 \
+    --seed 1 --count "$fuzz_count" --runtime-cases 4 \
+    --runtime-budget "$fuzz_budget" \
+    --shard-count "$fuzz_shards" --shard-index "$shard_index" \
+    --rpc-url http://127.0.0.1:8545 --cast cast \
+    --continue-on-failure \
+    --compiler "solc=$solc_path --standard-json" \
+    --compiler "solar=$solar_path --standard-json -Zvalidate-ir=true"
+done
 
 # Error-fixture diagnostics report. Kept non-blocking until its expectation
 # baseline is reviewed; the report is uploaded with the job artifacts.

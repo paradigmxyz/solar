@@ -49,16 +49,59 @@ class Expr:
 
 
 class Generator:
-    def __init__(self, rng: random.Random) -> None:
+    FEATURE_KEYS = (
+        "arithmetic",
+        "branch",
+        "calldata-bytes",
+        "loop",
+        "mapping-write",
+        "memory-array",
+        "struct",
+        "dynamic-array",
+        "storage-array",
+        "string-bytes",
+        "packed-storage",
+        "checked-arithmetic",
+        "signed-arithmetic",
+        "events",
+        "custom-error",
+        "abi-encode",
+        "virtual-dispatch",
+        "combined",
+    )
+
+    def __init__(
+        self, rng: random.Random, min_features: int = 1, max_features: int = 1
+    ) -> None:
+        if not 1 <= min_features <= max_features:
+            raise ValueError("features must satisfy 1 <= min_features <= max_features")
         self.rng = rng
+        self.min_features = min_features
+        self.max_features = max_features
 
     def program(self) -> Program:
-        body, features = self._body()
+        count = self.rng.randint(self.min_features, self.max_features)
+        features = self.rng.sample(
+            self.FEATURE_KEYS, min(count, len(self.FEATURE_KEYS))
+        )
+        if len(features) == 1:
+            return self.program_for_feature(features[0])
+        bodies = []
+        all_features = []
+        for feature in features:
+            body, feature_names = self._builder(feature)()
+            bodies.append(f"            {{\n                {body}\n            }}")
+            all_features.extend(feature_names)
+        source = _PREFIX + "\n".join(bodies) + _SUFFIX
+        return Program(source=source, features=tuple(sorted(set(all_features))))
+
+    def program_for_feature(self, feature: str) -> Program:
+        body, features = self._builder(feature)()
         source = _PREFIX + body + _SUFFIX
         return Program(source=source, features=tuple(sorted(set(features))))
 
-    def program_for_feature(self, feature: str) -> Program:
-        builder = {
+    def _builder(self, feature: str):
+        return {
             "arithmetic": self._arithmetic_body,
             "branch": self._branch_body,
             "calldata-bytes": self._bytes_body,
@@ -78,32 +121,6 @@ class Generator:
             "virtual-dispatch": self._virtual_library_body,
             "library-using": self._virtual_library_body,
         }.get(feature, self._combined_body)
-        body, features = builder()
-        source = _PREFIX + body + _SUFFIX
-        return Program(source=source, features=tuple(sorted(set(features))))
-
-    def _body(self) -> tuple[str, list[str]]:
-        builders = [
-            self._arithmetic_body,
-            self._branch_body,
-            self._loop_body,
-            self._mapping_body,
-            self._memory_array_body,
-            self._bytes_body,
-            self._struct_body,
-            self._dynamic_array_body,
-            self._storage_array_body,
-            self._string_body,
-            self._packed_storage_body,
-            self._checked_arithmetic_body,
-            self._signed_arithmetic_body,
-            self._events_body,
-            self._custom_error_body,
-            self._abi_encode_body,
-            self._virtual_library_body,
-            self._combined_body,
-        ]
-        return self.rng.choice(builders)()
 
     def _u256_expr(self, depth: int = 0) -> Expr:
         if depth >= 2:
@@ -372,10 +389,24 @@ def main() -> int:
         help="require the default CI feature floor",
     )
     parser.add_argument("--max-attempts", type=int, default=512)
+    parser.add_argument(
+        "--min-features",
+        type=int,
+        default=1,
+        help="minimum feature templates composed into one generated program",
+    )
+    parser.add_argument(
+        "--max-features",
+        type=int,
+        default=3,
+        help="maximum feature templates composed into one generated program",
+    )
     args = parser.parse_args()
+    if not 1 <= args.min_features <= args.max_features:
+        parser.error("features must satisfy 1 <= --min-features <= --max-features")
 
     rng = random.Random(args.seed)
-    generator = Generator(rng)
+    generator = Generator(rng, args.min_features, args.max_features)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     required_features = set(args.require_feature)
@@ -409,6 +440,8 @@ def main() -> int:
                     "sources": metadata,
                     "feature_counts": feature_counts,
                     "required_features": sorted(required_features),
+                    "min_features": args.min_features,
+                    "max_features": args.max_features,
                 },
                 indent=2,
                 sort_keys=True,

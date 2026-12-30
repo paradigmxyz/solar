@@ -443,8 +443,16 @@ def fuzz_campaign(root, args):
     rules = load_rules(args.expectations)
     expectations = rules, compare.rule_index(rules)
     symbolic_arguments = shlex.split(args.symbolic_args)
-    campaign, config, grammar = fandango.prepare(root, args)
+    shard_count = getattr(args, "shard_count", 1)
+    shard_index = getattr(args, "shard_index", 0)
+    if shard_count < 1 or not 0 <= shard_index < shard_count:
+        raise ValueError("invalid shard index or count")
+    campaign_root = (
+        root if shard_count == 1 else root / f"shard-{shard_index}-of-{shard_count}"
+    )
+    campaign, config, grammar = fandango.prepare(campaign_root, args)
     data = campaign / args.version
+    report_path = campaign / "report.json"
     db = corpus.connect(data)
     report = {
         "status": "running",
@@ -455,10 +463,23 @@ def fuzz_campaign(root, args):
         "candidates": candidates,
         "compilers": specs,
     }
+    if shard_count > 1:
+        report["shard"] = {"index": shard_index, "count": shard_count}
     print(f"Campaign: {campaign}", flush=True)
+    runtime_deadline = None
     try:
         files = fandango.generate(campaign, config, grammar, args.generation_timeout)
+        if shard_count > 1:
+            report["total_generated"] = len(files)
+            files = [
+                path
+                for index, path in enumerate(files)
+                if index % shard_count == shard_index
+            ]
         report["generated"] = len(files)
+        runtime_budget = getattr(args, "runtime_budget", None)
+        if runtime_budget is not None:
+            runtime_deadline = time.monotonic() + runtime_budget
         population = {
             record["name"]: (campaign / "population" / f"{index:08d}.sol").read_text(
                 encoding="utf-8"
@@ -606,11 +627,12 @@ def fuzz_campaign(root, args):
                     reference,
                     candidates,
                     args,
+                    deadline=runtime_deadline,
                 )
                 case["runtime"] = runtime
                 if any(item["exit"] != 0 for item in runtime):
                     case["status"] = "failed"
-            corpus.write_json(campaign / "report.json", report)
+            corpus.write_json(report_path, report)
             if case["status"] == "failed" and not args.continue_on_failure:
                 break
         failed = sum(case["status"] == "failed" for case in report["cases"])
@@ -628,9 +650,9 @@ def fuzz_campaign(root, args):
         )
         raise
     finally:
-        corpus.write_json(campaign / "report.json", report)
+        corpus.write_json(report_path, report)
         db.close()
-        print(f"campaign report: {campaign / 'report.json'}")
+        print(f"campaign report: {report_path}")
         print(f"reuse with --dir {campaign} --version {args.version}")
 
 
@@ -642,6 +664,8 @@ def _runtime_case(
     reference,
     candidates,
     args,
+    *,
+    deadline=None,
 ):
     """Run the deterministic Anvil runtime harness for one generated case."""
     repository = Path(__file__).resolve().parents[3]
@@ -657,6 +681,29 @@ def _runtime_case(
         directory = data / "engines" / "runtime" / uuid.uuid4().hex
         directory.mkdir(parents=True)
         timeout = args.runtime_timeout * max(1, args.runtime_cases) + 60
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                record = {
+                    "candidate": candidate,
+                    "reference": reference,
+                    "exit": 1,
+                    "error": "runtime budget exhausted",
+                    "report": str(directory / "result.json"),
+                    "summary": "",
+                }
+                corpus.write_json(
+                    directory / "result.json",
+                    {
+                        "error": "runtime budget exhausted",
+                        "returncode": None,
+                        "failure": "runtime budget exhausted",
+                    },
+                )
+                corpus.write_json(directory / "runtime-case.json", record)
+                results.append(record)
+                continue
+            timeout = min(timeout, remaining)
         command = [
             sys.executable,
             str(script),
@@ -787,6 +834,14 @@ def main(argv=None):
     )
     fuzzer.add_argument("--rpc-url", default="http://127.0.0.1:8545")
     fuzzer.add_argument("--cast", default="cast")
+    fuzzer.add_argument(
+        "--runtime-budget",
+        type=float,
+        default=None,
+        help="Total seconds allowed for runtime checks in one campaign",
+    )
+    fuzzer.add_argument("--shard-count", type=int, default=1)
+    fuzzer.add_argument("--shard-index", type=int, default=0)
     corpus.add_compiler_arguments(fuzzer)
     add_comparison_arguments(fuzzer)
     fuzzer.set_defaults(limit=None)
@@ -896,6 +951,12 @@ def main(argv=None):
             parser.error("mutation and crossover rates must be between 0 and 1")
         if args.runtime_cases < 0 or not 0 < args.runtime_timeout < float("inf"):
             parser.error("runtime cases must be nonnegative and timeout positive")
+        if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+            parser.error("--shard-index must be in [0, --shard-count)")
+        if args.runtime_budget is not None and not 0 < args.runtime_budget < float(
+            "inf"
+        ):
+            parser.error("--runtime-budget must be positive and finite")
         failed = False
         for index in range(args.rounds):
             batch = argparse.Namespace(**{**vars(args), "seed": args.seed + index})

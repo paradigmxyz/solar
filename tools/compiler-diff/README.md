@@ -411,6 +411,10 @@ compiler-diff --dir /tmp/compiler-fuzz fuzz \
 
 The runtime check uses the compiler executables named in the `--compiler`
 specs; wrappers must accept Solidity CLI flags as well as standard JSON.
+`--runtime-budget SECONDS` caps total runtime-check time for the campaign.
+`--shard-count N --shard-index I` selects a deterministic slice of generated
+cases (0 <= I < N) into an isolated campaign data directory, so campaign shards
+can run in parallel or separately.
 
 Campaigns live in `<dir>/<version>/fuzz/<id>/`. Their identity covers grammar
 content, generator version, seed, count, target, settings, seed content, and

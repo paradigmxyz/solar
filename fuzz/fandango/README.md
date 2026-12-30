@@ -23,8 +23,10 @@ diffs.
   generated source. Besides arithmetic, branches, bytes, loops, mappings and
   memory arrays, it covers structs, dynamic and storage arrays, strings/bytes,
   packed storage, checked and signed arithmetic, events, custom errors,
-  `abi.encode`, `using` libraries and virtual dispatch. Prefer the
-  `fuzz/bin/solsmith` wrapper for local use.
+  `abi.encode`, `using` libraries and virtual dispatch. `--min-features` and
+  `--max-features` compose multiple feature fragments into one program (each
+  in its own block), so generated programs exercise feature interactions.
+  Prefer the `fuzz/bin/solsmith` wrapper for local use.
 - `reduce_runtime_failure.py` is the runtime reducer behind the
   `fuzz/bin/solreduce` wrapper. It shrinks replayable source-runtime failures
   while preserving the original oracle mismatch.
