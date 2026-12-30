@@ -994,7 +994,10 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 - Difference: Foundry tests that save `block.number` across `vm.roll`, or
   `block.timestamp` across `vm.warp`, can observe different values with solar
   and solc. A source local is not a reliable snapshot: optimization can reuse
-  or rematerialize an environment read. Optimized solc via IR exhibits the
+  or rematerialize an environment read. This also affects fresh reads. After
+  `vm.roll(block.number + 1)`, evaluating `block.number + 1` again can reuse
+  the argument to `vm.roll`. Use `vm.getBlockNumber() + 1` to compute the
+  block after the one you rolled to. Optimized solc via IR exhibits the
   same class of behavior; passing with one pipeline is not a guarantee.
 - Rationale: block number and timestamp are invariant within an ordinary EVM
   transaction. Cheatcodes change that environment outside production semantics.
