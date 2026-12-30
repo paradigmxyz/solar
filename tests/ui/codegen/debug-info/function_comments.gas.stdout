@@ -33,6 +33,9 @@ bb0:                                              ; constructor(uint256 start) [
   push bb4
   jumpi
   mload
+  push 5
+  push 0
+  sstore
   push 6
   dup 2
   add

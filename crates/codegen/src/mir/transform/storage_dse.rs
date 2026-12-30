@@ -9,15 +9,20 @@
 //! A backward must analysis intersects the definitely-overwritten slots of all
 //! successors. An exit that returns or stops starts with no slots, and a least
 //! fixed point prevents a loop from justifying its own dead stores. An exit that
-//! reverts, directly or through a tail call to a function that never returns,
-//! starts with every slot: the revert discards every storage and transient-storage write, so a
-//! store that only reaches it is dead unless something reads the slot first. A return or stop
-//! commits persistent writes and leaves transient writes readable by a re-entrant `tload`, so
-//! neither kind is dead on those exits. Each space keeps its own facts, so an access to one
-//! never kills a fact about the other. Reads, possible aliases and unknown call effects kill
-//! facts. Only after convergence are stores erased; the equal-store walk then runs with the
-//! same alias barriers. Run after storage forwarding so packed read-modify-write chains expose
-//! their overwritten stores without discarding preserved fields.
+//! reverts with empty returndata, directly or through a tail call to a function
+//! that never returns and whose every reverting exit is empty, starts with every
+//! slot: the revert discards every storage and transient-storage write, and a
+//! static-context `SSTORE`/`TSTORE` failure would also yield empty returndata, so
+//! a store that only reaches that exit is dead unless something reads the slot
+//! first. A revert with data keeps the store: deleting it lets the revert run and
+//! changes the bytes a caller observes after the store fails in a static context.
+//! A return or stop commits persistent writes and leaves transient writes
+//! readable by a re-entrant `tload`, so neither kind is dead on those exits. Each
+//! space keeps its own facts, so an access to one never kills a fact about the
+//! other. Reads, possible aliases and unknown call effects kill facts. Only after
+//! convergence are stores erased; the equal-store walk then runs with the same
+//! alias barriers. Run after storage forwarding so packed read-modify-write
+//! chains expose their overwritten stores without discarding preserved fields.
 //! Calls that may terminate the current EVM call clear backward facts because
 //! they can commit earlier writes without reaching the later overwrite.
 //!
@@ -88,6 +93,20 @@ impl MirPass for StorageDse {
                 reverting.insert(id);
             }
         }
+        // A revert with data is observable when a preceding store fails first, so only functions
+        // whose every exit reverts with empty returndata may discard a caller's stores.
+        loop {
+            let non_empty: Vec<_> = reverting
+                .iter()
+                .filter(|&id| !exits_with_empty_revert_data(&module.functions[id], &reverting))
+                .collect();
+            if non_empty.is_empty() {
+                break;
+            }
+            for id in non_empty {
+                reverting.remove(id);
+            }
+        }
         run_selected_function_pass_with_alias_and_cfg(
             module,
             analyses,
@@ -114,7 +133,8 @@ struct StorageStoreEliminator<'a> {
     alias: Rc<AliasAnalysis>,
     /// Storage DSE removes instructions only, so one CFG snapshot serves both phases.
     cfg: Rc<CfgInfo>,
-    /// Functions whose every path reverts, so a tail call to one discards storage writes.
+    /// Functions whose every path reverts with empty returndata, so a tail call to one discards
+    /// storage writes.
     reverting: &'a DenseBitSet<FunctionId>,
 }
 
@@ -178,14 +198,11 @@ impl StorageStoreEliminator<'_> {
         facts
     }
 
-    /// The slots an exit discards before its terminator: every slot when it reverts, none
-    /// when it can commit storage. A return or stop keeps transient writes too, because a
-    /// re-entrant call can still read them.
+    /// The slots an exit discards before its terminator: every slot when it reverts with empty
+    /// returndata, none when it can commit storage or emit revert data. A return or stop keeps
+    /// transient writes too, because a re-entrant call can still read them.
     fn exit_facts(&self, func: &Function, terminator: &Terminator) -> Overwritten {
-        let reverts = terminator.reverts()
-            || matches!(*terminator, Terminator::TailCall { function, .. }
-                if self.reverting.contains(function));
-        if !reverts {
+        if !self.discards_storage(func, terminator) {
             return Overwritten::none();
         }
         // A reverting callee can still read a slot into its revert data.
@@ -193,6 +210,26 @@ impl StorageStoreEliminator<'_> {
         let effects = self.alias.terminator_mod_ref(func, terminator);
         Self::apply_reverse_effects(&self.alias, &effects, &mut facts);
         facts
+    }
+
+    /// Whether `terminator` reverts with empty returndata, so a store that only reaches it cannot
+    /// change the bytes a caller sees.
+    fn discards_storage(&self, func: &Function, terminator: &Terminator) -> bool {
+        match *terminator {
+            Terminator::Invalid => true,
+            Terminator::Revert { size, .. } => {
+                func.value_u256(size).is_some_and(|size| size.is_zero())
+            }
+            Terminator::TailCall { function, .. } => self.reverting.contains(function),
+            Terminator::Jump(_)
+            | Terminator::Branch { .. }
+            | Terminator::Switch { .. }
+            | Terminator::Return { .. }
+            | Terminator::RevertReturndata
+            | Terminator::ReturnData { .. }
+            | Terminator::Stop
+            | Terminator::SelfDestruct { .. } => false,
+        }
     }
 
     fn transfer_reverse(
@@ -367,6 +404,23 @@ impl StorageStoreEliminator<'_> {
             }
         }
     }
+}
+
+/// Whether every exit of `func` reverts with empty returndata. Jumps, branches,
+/// and switches are not exits.
+fn exits_with_empty_revert_data(
+    func: &Function,
+    empty_reverting: &DenseBitSet<FunctionId>,
+) -> bool {
+    func.blocks.iter().all(|block| match block.terminator.as_ref() {
+        Some(terminator) if terminator.has_successors() => true,
+        Some(Terminator::Invalid) => true,
+        Some(Terminator::Revert { size, .. }) => {
+            func.value_u256(*size).is_some_and(|size| size.is_zero())
+        }
+        Some(Terminator::TailCall { function, .. }) => empty_reverting.contains(*function),
+        _ => false,
+    })
 }
 
 /// Slots that every path from a program point overwrites or discards before anything observes

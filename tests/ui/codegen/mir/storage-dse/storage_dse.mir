@@ -151,8 +151,8 @@ fn @returning() {
     ret
 }
 
-// A revert discards every storage write, so a store that only reaches a revert
-// or a later overwrite is dead.
+// An empty revert discards every storage write, so a store that only reaches
+// that revert or a later overwrite is dead.
 // CHECK-LABEL: fn @remove_before_revert_path
 // CHECK: - sstore 0, 1
 // CHECK: + sstore 0, 2
@@ -184,8 +184,28 @@ fn @keep_store_read_before_revert(arg0: i1) {
     stop
 }
 
-// A tail call to a function that never returns reverts as well, unless the
-// callee reads the slot first.
+// A revert with data keeps the store: in a static context the store fails with
+// empty returndata, and deleting it would let the revert emit its payload.
+// CHECK-LABEL: fn @keep_before_revert_with_data
+// CHECK: + sstore 0, 1
+fn @keep_before_revert_with_data() {
+  bb0:
+    sstore 0, 1
+    mstore 0, 1
+    revert 0, 32
+}
+
+// `revert_returndata` can emit a non-empty payload, so the store stays.
+// CHECK-LABEL: fn @keep_before_revert_returndata
+// CHECK: + sstore 0, 1
+fn @keep_before_revert_returndata() {
+  bb0:
+    sstore 0, 1
+    revert_returndata
+}
+
+// A tail call to a function that never returns and reverts with empty data
+// discards the store as well, unless the callee reads the slot first.
 // CHECK-LABEL: fn @remove_before_reverting_tail_call
 // CHECK: - sstore 0, 1
 // CHECK: + sstore 0, 2
@@ -198,6 +218,24 @@ fn @remove_before_reverting_tail_call(arg0: i1) {
   bb2:
     sstore 0, 2
     stop
+}
+
+// CHECK-LABEL: fn @keep_before_tail_call_with_revert_data
+// CHECK: + sstore 0, 1
+fn @keep_before_tail_call_with_revert_data() {
+  bb0:
+    sstore 0, 1
+    tail_call @fail_with_data
+}
+
+// Intermediate jumps and branches are not exits. A helper whose every exit is
+// an empty revert still discards the store.
+// CHECK-LABEL: fn @remove_before_multi_block_empty_revert_tail_call
+// CHECK: - sstore 0, 1
+fn @remove_before_multi_block_empty_revert_tail_call(arg0: i1) {
+  bb0:
+    sstore 0, 1
+    tail_call @fail_multi, arg0
 }
 
 // CHECK-LABEL: fn @keep_before_reading_tail_call
@@ -245,4 +283,21 @@ fn @fail_with_slot() {
     v0 = sload 0
     mstore 0, v0
     revert 0, 32
+}
+
+fn @fail_with_data() {
+  bb0:
+    mstore 0, 1
+    revert 0, 32
+}
+
+fn @fail_multi(arg0: i1) {
+  bb0:
+    jumpi arg0, bb1, bb2
+  bb1:
+    revert 0, 0
+  bb2:
+    jump bb3
+  bb3:
+    revert 0, 0
 }
