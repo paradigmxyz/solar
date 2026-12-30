@@ -1,0 +1,43 @@
+; === ROOT/tests/ui/codegen/mir/cse/sload_after_sstore_of_loaded.sol:C ===
+@module C
+@types
+  struct0: {i256, i256, i256}
+
+; function record(uint256 id) public returns (uint256) [selector 0x2c16cd8a]
+fn @record(arg0: i256) -> i256 [selector=0x2c16cd8a, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = sload 1 !metadata(storage=slot(1))
+    v1 = mapping_slot arg0, 0
+    sstore v1, v0 !metadata(storage=symbolic(v1))
+    v2 = sload 1 !metadata(storage=slot(1))
+    v3 = gt v2, 0xffffffffffffffff
+    icall panic_if<0x41>, v3
+    v4 = add v2, 1
+    v5 = storage_array_data_slot 1
+    v6 = add v5, v2
+    sstore v6, arg0 !metadata(storage=symbolic(v6))
+    sstore 1, v4 !metadata(storage=slot(1))
+    v7 = mapping_slot arg0, 0
+    v8 = sload v7 !metadata(storage=symbolic(v7))
+    ret v8
+}
+
+; function recordTwo(uint256 a, uint256 b) external returns (uint256, uint256, uint256) [selector 0xa1112a95]
+fn @recordTwo(arg0: i256, arg1: i256) -> struct0 [selector=0xa1112a95, abi_params=[uint256, uint256], abi_returns=[word, word, word], abi_return_params=[uint256, uint256, uint256]] {
+  bb0:
+    v0 = icall @record, arg0
+    v1 = icall @record, arg1
+    v2 = mapping_slot arg1, 0
+    v3 = sload v2 !metadata(storage=symbolic(v2))
+    v4 = sload 1 !metadata(storage=slot(1))
+    v5 = sload 1 !metadata(storage=slot(1))
+    v6 = gt v5, 0
+    v7 = eq v6, false
+    icall panic_if<0x32>, v7
+    v8 = storage_array_data_slot 1
+    v9 = sload v8 !metadata(storage=symbolic(v8))
+    v10 = insert_value struct0, undef struct0, 0, v3
+    v11 = insert_value struct0, v10, 1, v4
+    v12 = insert_value struct0, v11, 2, v9
+    ret v12
+}

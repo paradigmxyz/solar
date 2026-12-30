@@ -1,0 +1,93 @@
+; === ROOT/tests/ui/codegen/mir/cse/sload_after_sstore_of_loaded.sol:C ===
+@module C
+@phase lowered
+; runtime dispatch entry
+fn @entry() [entry] {
+  bb0:
+    v0 = callvalue
+    v1 = ne v0, 0
+    jumpi v1, bb4, bb1
+  bb1:                                            ; preds = bb0
+    v2 = calldataload 0
+    v3 = shr v2, 224
+    switch v3, default bb4, [0x2c16cd8a => bb2, 0xa1112a95 => bb3]
+  bb3:                                            ; preds = bb1
+    tail_call @recordTwo
+  bb2:                                            ; preds = bb1
+    tail_call @record
+  bb4 [cold]:                                     ; preds = bb0, bb1
+    revert 0, 0
+}
+
+; function record(uint256 id) public returns (uint256) [selector 0x2c16cd8a]
+fn @record() {
+  bb0:
+    v9 = calldatasize
+    v10 = lt v9, 36
+    jumpi v10, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v11 = calldataload 4
+    v12 = icall @record.body, v11
+    mstore 0, v12 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function recordTwo(uint256 a, uint256 b) external returns (uint256, uint256, uint256) [selector 0xa1112a95]
+fn @recordTwo() {
+  bb0:
+    v13 = calldatasize
+    v14 = lt v13, 68
+    jumpi v14, bb3, bb4
+  bb4:                                            ; preds = bb0
+    v15 = calldataload 4
+    v16 = calldataload 36
+    v0 = icall @record.body, v15
+    v1 = icall @record.body, v16
+    mstore 0, v16 !metadata(memory=scratch)
+    mstore 32, 0 !metadata(memory=scratch)
+    v17 = keccak256 0, 64 !metadata(memory=scratch)
+    v3 = sload v17
+    v4 = sload 1 !metadata(storage=slot(1))
+    v6 = ne v4, 0
+    jumpi v6, bb2, bb1
+  bb1 [cold]:                                     ; preds = bb4
+    mstore 32, 50 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+  bb2:                                            ; preds = bb4
+    v9 = sload 0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6
+    mstore 0, v3 !metadata(memory=scratch)
+    mstore 32, v4 !metadata(memory=scratch)
+    mstore 64, v9 !metadata(memory=scratch)
+    returndata 0, 96
+  bb3 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function record(uint256 id) public returns (uint256)
+fn @record.body(arg0: i256) -> i256 {
+  bb0:
+    v0 = sload 1 !metadata(storage=slot(1))
+    mstore 0, arg0 !metadata(memory=scratch)
+    mstore 32, 0 !metadata(memory=scratch)
+    v9 = keccak256 0, 64 !metadata(memory=scratch)
+    sstore v9, v0
+    v11 = shr v0, 64
+    v3 = ne v11, 0
+    jumpi v3, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v4 = add v0, 1
+    v6 = sub v0, 0x4ef1d2ad89edf8c4d91132028e8195cdf30bb4b5053d4f8cd260341d4805f30a
+    sstore v6, arg0 !metadata(storage=symbolic(v6))
+    sstore 1, v4 !metadata(storage=slot(1))
+    mstore 0, arg0 !metadata(memory=scratch)
+    v10 = keccak256 0, 64 !metadata(memory=scratch)
+    v8 = sload v10
+    ret v8
+  bb1 [cold]:                                     ; preds = bb0
+    mstore 32, 65 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+}
