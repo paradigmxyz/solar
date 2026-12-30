@@ -61,13 +61,11 @@ def diagnostics(output):
             file = value.get("file")
             start = value.get("start")
             end = value.get("end")
-            if (
-                not isinstance(file, str)
-                or type(start) is not int
-                or type(end) is not int
-                or start < 0
-                or end < start
-            ):
+            if type(start) is not int or type(end) is not int:
+                raise ValueError("malformed diagnostic source location")
+            if start == -1 and end == -1:
+                return None
+            if not isinstance(file, str) or start < 0 or end < start:
                 raise ValueError("malformed diagnostic source location")
             return {"file": file, "start": start, "end": end}
 

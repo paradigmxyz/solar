@@ -63,6 +63,12 @@ compiler_diff --dir "$work" --version "$solc_version" semantic \
   --out "$report_dir/semantic-report.json" \
   "$suite_dir"
 
+# End-to-end negative control: a mutated candidate must fail the runtime diff.
+SOLC="$solc_path" SOLAR="$solar_path" CAST=cast \
+  RPC_URL=http://127.0.0.1:8545 \
+  COMPILER_DIFF_NEGATIVE_OUT="$runner_temp/compiler-diff-negative" \
+  "$workspace/.github/scripts/run_compiler_diff_negative.sh"
+
 # A small generated runtime-harness campaign through the unified fuzz path.
 compiler_diff --dir "$runner_temp/compiler-diff-fuzz" --version "$solc_version" fuzz \
   --grammar "$workspace/fuzz/fandango/solidity-runtime-source.fan" \
