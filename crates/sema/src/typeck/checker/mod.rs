@@ -3194,7 +3194,11 @@ impl<'gcx> TypeChecker<'gcx> {
     #[must_use]
     fn check_var_(&mut self, id: hir::VariableId, source: VarSource) -> Ty<'gcx> {
         let var = self.gcx.hir.variable(id);
-        let _ = self.visit_ty(&var.ty);
+        // A getter's variables copy types from the state variable and struct fields it reads,
+        // including the array sizes in function types, which those declarations already check.
+        if !self.function.is_some_and(|f| self.gcx.hir.function(f).is_getter()) {
+            let _ = self.visit_ty(&var.ty);
+        }
         let ty = self.gcx.type_of_item(id.into());
         self.check_var_type_size(var, ty);
 
