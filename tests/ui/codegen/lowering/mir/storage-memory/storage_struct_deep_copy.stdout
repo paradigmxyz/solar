@@ -26,69 +26,72 @@ fn @entry() [entry] {
 ; function assign(address a, bytes4 x) public [selector 0x4bd0273c]
 fn @assign() {
   bb0:
-    v76 = calldataload 36
-    v77 = shl v76, 32
-    v72 = calldatasize
-    v73 = lt v72, 68
-    v74 = calldataload 4
-    v99 = shr v74, 160
-    v75 = ne v99, 0
-    v93 = or v73, v75
-    v94 = zext i1 v93 to i256
-    v95 = or v77, v94
-    v96 = ne v95, 0
-    jumpi v96, bb8, bb9
+    v79 = calldataload 36
+    v80 = shl v79, 32
+    v75 = calldatasize
+    v76 = lt v75, 68
+    v77 = calldataload 4
+    v102 = shr v77, 160
+    v78 = ne v102, 0
+    v96 = or v76, v78
+    v97 = zext i1 v96 to i256
+    v98 = or v80, v97
+    v99 = ne v98, 0
+    jumpi v99, bb8, bb9
   bb9:                                            ; preds = bb0
-    v98 = calldataload 36
-    v97 = calldataload 4
-    v86 = heap_floor !metadata(alloc_ptr)
-    v87 = add v86, 64 !metadata(alloc_ptr)
-    mstore 64, v87 !metadata(memory=scratch)
-    mstore v86, 1
-    v84 = add v86, 32
-    mstore v84, v98
-    sstore 0, v97 !metadata(storage=slot(0))
-    v14 = sload 1 !metadata(storage=slot(1))
-    v15 = gt v14, 1
-    jumpi v15, bb1, bb2
+    v101 = calldataload 36
+    v100 = calldataload 4
+    v89 = heap_floor !metadata(alloc_ptr)
+    v90 = add v89, 64 !metadata(alloc_ptr)
+    mstore 64, v90 !metadata(memory=scratch)
+    mstore v89, 1
+    v87 = add v89, 32
+    mstore v87, v101
+    v10 = sload 0 !metadata(storage=slot(0))
+    v11 = and v10, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v13 = or v11, v100
+    sstore 0, v13 !metadata(storage=slot(0))
+    v17 = sload 1 !metadata(storage=slot(1))
+    v18 = gt v17, 1
+    jumpi v18, bb1, bb2
   bb1:                                            ; preds = bb9
-    v21 = shr v14, 3
-    v22 = and v14, 7
-    v23 = ne v22, 0
-    v24 = zext i1 v23 to i256
-    v25 = add v21, v24
+    v24 = shr v17, 3
+    v25 = and v17, 7
+    v26 = ne v25, 0
+    v27 = zext i1 v26 to i256
+    v28 = add v24, v27
     mstore 0, 1 !metadata(memory=scratch)
     jump bb6
   bb6:                                            ; preds = bb1, bb7
-    v67 = phi [bb1: 1], [bb7: v70]
-    v68 = phi [bb1: 0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf7], [bb7: v71]
-    v69 = lt v67, v25
-    jumpi v69, bb7, bb2
+    v70 = phi [bb1: 1], [bb7: v73]
+    v71 = phi [bb1: 0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf7], [bb7: v74]
+    v72 = lt v70, v28
+    jumpi v72, bb7, bb2
   bb2:                                            ; preds = bb6, bb9
     sstore 1, 1 !metadata(storage=slot(1))
     mstore 0, 1 !metadata(memory=scratch)
     jump bb3
   bb3:                                            ; preds = bb2, bb4
-    v38 = phi [bb2: 0], [bb4: 1]
-    v39 = phi [bb2: 0], [bb4: v50]
-    v63 = phi [bb2: 0], [bb4: v64]
-    v40 = eq v38, 0
-    jumpi v40, bb4, bb5
+    v41 = phi [bb2: 0], [bb4: 1]
+    v42 = phi [bb2: 0], [bb4: v53]
+    v66 = phi [bb2: 0], [bb4: v67]
+    v43 = eq v41, 0
+    jumpi v43, bb4, bb5
   bb5:                                            ; preds = bb3
-    sstore 0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6, v39 !metadata(storage=slot(0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6))
+    sstore 0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6, v42 !metadata(storage=slot(0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6))
     stop
   bb4:                                            ; preds = bb3
-    v81 = add v86, v63
-    v82 = add v81, 32
-    v46 = mload v82
-    v47 = shr v46, 224
-    v50 = or v47, v39
-    v64 = add v63, 32
+    v84 = add v89, v66
+    v85 = add v84, 32
+    v49 = mload v85
+    v50 = shr v49, 224
+    v53 = or v50, v42
+    v67 = add v66, 32
     jump bb3
   bb7:                                            ; preds = bb6
-    sstore v68, 0 !metadata(storage=symbolic(v68))
-    v70 = add v67, 1
-    v71 = add v68, 1
+    sstore v71, 0 !metadata(storage=symbolic(v71))
+    v73 = add v70, 1
+    v74 = add v71, 1
     jump bb6
   bb8 [cold]:                                     ; preds = bb0
     revert 0, 0
@@ -97,83 +100,86 @@ fn @assign() {
 ; function push(address a, bytes4 x) public [selector 0xa60249a3]
 fn @push() {
   bb0:
-    v83 = calldataload 36
-    v84 = shl v83, 32
-    v79 = calldatasize
-    v80 = lt v79, 68
-    v81 = calldataload 4
-    v108 = shr v81, 160
-    v82 = ne v108, 0
-    v102 = or v80, v82
-    v103 = zext i1 v102 to i256
-    v104 = or v84, v103
-    v105 = ne v104, 0
-    jumpi v105, bb10, bb11
+    v86 = calldataload 36
+    v87 = shl v86, 32
+    v82 = calldatasize
+    v83 = lt v82, 68
+    v84 = calldataload 4
+    v111 = shr v84, 160
+    v85 = ne v111, 0
+    v105 = or v83, v85
+    v106 = zext i1 v105 to i256
+    v107 = or v87, v106
+    v108 = ne v107, 0
+    jumpi v108, bb10, bb11
   bb11:                                           ; preds = bb0
-    v107 = calldataload 36
-    v95 = heap_floor !metadata(alloc_ptr)
-    v96 = add v95, 64 !metadata(alloc_ptr)
-    mstore 64, v96 !metadata(memory=scratch)
-    mstore v95, 1
-    v93 = add v95, 32
-    mstore v93, v107
+    v110 = calldataload 36
+    v98 = heap_floor !metadata(alloc_ptr)
+    v99 = add v98, 64 !metadata(alloc_ptr)
+    mstore 64, v99 !metadata(memory=scratch)
+    mstore v98, 1
+    v96 = add v98, 32
+    mstore v96, v110
     v9 = sload 2 !metadata(storage=slot(2))
-    v110 = shr v9, 64
-    v10 = ne v110, 0
+    v113 = shr v9, 64
+    v10 = ne v113, 0
     jumpi v10, bb6, bb7
   bb7:                                            ; preds = bb11
-    v106 = calldataload 4
+    v109 = calldataload 4
     v11 = add v9, 1
     mstore 0, 2 !metadata(memory=scratch)
     v13 = add v9, v9
     v14 = add v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5ace
-    sstore v14, v106 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5ace))
-    v17 = add v14, 1
-    v21 = sload v17 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5acf))
-    v22 = gt v21, 1
-    jumpi v22, bb1, bb2
+    v16 = sload v14 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5ace))
+    v17 = and v16, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v19 = or v17, v109
+    sstore v14, v19 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5ace))
+    v20 = add v14, 1
+    v24 = sload v20 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5acf))
+    v25 = gt v24, 1
+    jumpi v25, bb1, bb2
   bb1:                                            ; preds = bb7
-    v28 = shr v21, 3
-    v29 = and v21, 7
-    v30 = ne v29, 0
-    v31 = zext i1 v30 to i256
-    v32 = add v28, v31
-    mstore 0, v17 !metadata(memory=scratch)
-    v87 = keccak256 0, 32 !metadata(memory=scratch)
-    v73 = add v87, 1
+    v31 = shr v24, 3
+    v32 = and v24, 7
+    v33 = ne v32, 0
+    v34 = zext i1 v33 to i256
+    v35 = add v31, v34
+    mstore 0, v20 !metadata(memory=scratch)
+    v90 = keccak256 0, 32 !metadata(memory=scratch)
+    v76 = add v90, 1
     jump bb8
   bb8:                                            ; preds = bb1, bb9
-    v74 = phi [bb1: 1], [bb9: v77]
-    v75 = phi [bb1: v73], [bb9: v78]
-    v76 = lt v74, v32
-    jumpi v76, bb9, bb2
+    v77 = phi [bb1: 1], [bb9: v80]
+    v78 = phi [bb1: v76], [bb9: v81]
+    v79 = lt v77, v35
+    jumpi v79, bb9, bb2
   bb2:                                            ; preds = bb7, bb8
-    sstore v17, 1 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5acf))
-    mstore 0, v17 !metadata(memory=scratch)
-    v88 = keccak256 0, 32 !metadata(memory=scratch)
+    sstore v20, 1 !metadata(storage=offset(v13, 0x405787fa12a823e0f2b7631cc41b3ba8828b3321ca811111fa75cd3aa3bb5acf))
+    mstore 0, v20 !metadata(memory=scratch)
+    v91 = keccak256 0, 32 !metadata(memory=scratch)
     jump bb3
   bb3:                                            ; preds = bb2, bb4
-    v45 = phi [bb2: 0], [bb4: 1]
-    v46 = phi [bb2: 0], [bb4: v57]
-    v70 = phi [bb2: 0], [bb4: v71]
-    v47 = eq v45, 0
-    jumpi v47, bb4, bb5
+    v48 = phi [bb2: 0], [bb4: 1]
+    v49 = phi [bb2: 0], [bb4: v60]
+    v73 = phi [bb2: 0], [bb4: v74]
+    v50 = eq v48, 0
+    jumpi v50, bb4, bb5
   bb5:                                            ; preds = bb3
-    sstore v88, v46 !metadata(storage=symbolic(v88))
+    sstore v91, v49 !metadata(storage=symbolic(v91))
     sstore 2, v11 !metadata(storage=slot(2))
     stop
   bb4:                                            ; preds = bb3
-    v90 = add v95, v70
-    v91 = add v90, 32
-    v53 = mload v91
-    v54 = shr v53, 224
-    v57 = or v54, v46
-    v71 = add v70, 32
+    v93 = add v98, v73
+    v94 = add v93, 32
+    v56 = mload v94
+    v57 = shr v56, 224
+    v60 = or v57, v49
+    v74 = add v73, 32
     jump bb3
   bb9:                                            ; preds = bb8
-    sstore v75, 0 !metadata(storage=symbolic(v75))
-    v77 = add v74, 1
-    v78 = add v75, 1
+    sstore v78, 0 !metadata(storage=symbolic(v78))
+    v80 = add v77, 1
+    v81 = add v78, 1
     jump bb8
   bb6 [cold]:                                     ; preds = bb11
     mstore 32, 65 !metadata(memory=scratch)
@@ -228,69 +234,72 @@ fn @pop() {
 ; function assignFixed(address a, bytes4 x) public [selector 0xb7ffd825]
 fn @assignFixed() {
   bb0:
-    v78 = calldataload 36
-    v79 = shl v78, 32
-    v74 = calldatasize
-    v75 = lt v74, 68
-    v76 = calldataload 4
-    v101 = shr v76, 160
-    v77 = ne v101, 0
-    v95 = or v75, v77
-    v96 = zext i1 v95 to i256
-    v97 = or v79, v96
-    v98 = ne v97, 0
-    jumpi v98, bb8, bb9
+    v81 = calldataload 36
+    v82 = shl v81, 32
+    v77 = calldatasize
+    v78 = lt v77, 68
+    v79 = calldataload 4
+    v104 = shr v79, 160
+    v80 = ne v104, 0
+    v98 = or v78, v80
+    v99 = zext i1 v98 to i256
+    v100 = or v82, v99
+    v101 = ne v100, 0
+    jumpi v101, bb8, bb9
   bb9:                                            ; preds = bb0
-    v100 = calldataload 36
-    v99 = calldataload 4
-    v88 = heap_floor !metadata(alloc_ptr)
-    v89 = add v88, 64 !metadata(alloc_ptr)
-    mstore 64, v89 !metadata(memory=scratch)
-    mstore v88, 1
-    v86 = add v88, 32
-    mstore v86, v100
-    sstore 3, v99 !metadata(storage=slot(3))
-    v16 = sload 4 !metadata(storage=slot(4))
-    v17 = gt v16, 1
-    jumpi v17, bb1, bb2
+    v103 = calldataload 36
+    v102 = calldataload 4
+    v91 = heap_floor !metadata(alloc_ptr)
+    v92 = add v91, 64 !metadata(alloc_ptr)
+    mstore 64, v92 !metadata(memory=scratch)
+    mstore v91, 1
+    v89 = add v91, 32
+    mstore v89, v103
+    v12 = sload 3 !metadata(storage=slot(3))
+    v13 = and v12, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v15 = or v13, v102
+    sstore 3, v15 !metadata(storage=slot(3))
+    v19 = sload 4 !metadata(storage=slot(4))
+    v20 = gt v19, 1
+    jumpi v20, bb1, bb2
   bb1:                                            ; preds = bb9
-    v23 = shr v16, 3
-    v24 = and v16, 7
-    v25 = ne v24, 0
-    v26 = zext i1 v25 to i256
-    v27 = add v23, v26
+    v26 = shr v19, 3
+    v27 = and v19, 7
+    v28 = ne v27, 0
+    v29 = zext i1 v28 to i256
+    v30 = add v26, v29
     mstore 0, 4 !metadata(memory=scratch)
     jump bb6
   bb6:                                            ; preds = bb1, bb7
-    v69 = phi [bb1: 1], [bb7: v72]
-    v70 = phi [bb1: 0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19c], [bb7: v73]
-    v71 = lt v69, v27
-    jumpi v71, bb7, bb2
+    v72 = phi [bb1: 1], [bb7: v75]
+    v73 = phi [bb1: 0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19c], [bb7: v76]
+    v74 = lt v72, v30
+    jumpi v74, bb7, bb2
   bb2:                                            ; preds = bb6, bb9
     sstore 4, 1 !metadata(storage=slot(4))
     mstore 0, 4 !metadata(memory=scratch)
     jump bb3
   bb3:                                            ; preds = bb2, bb4
-    v40 = phi [bb2: 0], [bb4: 1]
-    v41 = phi [bb2: 0], [bb4: v52]
-    v65 = phi [bb2: 0], [bb4: v66]
-    v42 = eq v40, 0
-    jumpi v42, bb4, bb5
+    v43 = phi [bb2: 0], [bb4: 1]
+    v44 = phi [bb2: 0], [bb4: v55]
+    v68 = phi [bb2: 0], [bb4: v69]
+    v45 = eq v43, 0
+    jumpi v45, bb4, bb5
   bb5:                                            ; preds = bb3
-    sstore 0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19b, v41 !metadata(storage=slot(0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19b))
+    sstore 0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19b, v44 !metadata(storage=slot(0x8a35acfbc15ff81a39ae7d344fd709f28e8600b4aa8c65c6b64bfe7fe36bd19b))
     stop
   bb4:                                            ; preds = bb3
-    v83 = add v88, v65
-    v84 = add v83, 32
-    v48 = mload v84
-    v49 = shr v48, 224
-    v52 = or v49, v41
-    v66 = add v65, 32
+    v86 = add v91, v68
+    v87 = add v86, 32
+    v51 = mload v87
+    v52 = shr v51, 224
+    v55 = or v52, v44
+    v69 = add v68, 32
     jump bb3
   bb7:                                            ; preds = bb6
-    sstore v70, 0 !metadata(storage=symbolic(v70))
-    v72 = add v69, 1
-    v73 = add v70, 1
+    sstore v73, 0 !metadata(storage=symbolic(v73))
+    v75 = add v72, 1
+    v76 = add v73, 1
     jump bb6
   bb8 [cold]:                                     ; preds = bb0
     revert 0, 0

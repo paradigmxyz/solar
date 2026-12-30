@@ -92,60 +92,60 @@ fn @copy() -> i256 [selector=0x60726abb, abi_params=[], abi_returns=[word], abi_
     sstore 0, v60 !metadata(storage=slot(0))
     jump bb12
   bb12:                                           ; preds = bb5, bb28
-    v81 = phi [bb5: 0], [bb28: v168]
+    v81 = phi [bb5: 0], [bb28: v171]
     v82 = lt v81, v60
     jumpi v82, bb13, bb14
   bb14:                                           ; preds = bb12
-    v169 = sload 0 !metadata(storage=slot(0))
-    v170 = gt v169, 1
-    v171 = eq v170, false
-    icall panic_if<0x32>, v171
-    v172 = storage_array_data_slot 0
-    v173 = add v172, 4
-    v174 = add v173, 1
-    v175 = sload 0 !metadata(storage=slot(0))
-    v176 = gt v175, 1
-    v177 = eq v176, false
-    icall panic_if<0x32>, v177
-    v178 = storage_array_data_slot 0
-    v179 = add v178, 4
-    v180 = add v179, 3
-    v181 = sload v180 !metadata(storage=offset(v178, 7))
-    v182 = checked_add uint256, 3, v181
-    v183 = sload 0 !metadata(storage=slot(0))
-    v184 = gt v183, 1
-    v185 = eq v184, false
-    icall panic_if<0x32>, v185
-    v186 = storage_array_data_slot 0
-    v187 = add v186, 4
-    v188 = add v187, 1
-    v189 = lt 2, 3
-    v190 = eq v189, false
-    icall panic_if<0x32>, v190
-    v191 = add v188, 1
-    v192 = sload v191 !metadata(storage=offset(v186, 6))
-    v193 = shr v192, 0
-    v194 = trunc i256 v193 to i128
-    v195 = zext i128 v194 to i256
-    v196 = checked_add uint256, v182, v195
-    v197 = sload 0 !metadata(storage=slot(0))
-    v198 = gt v197, 1
-    v199 = eq v198, false
-    icall panic_if<0x32>, v199
-    v200 = storage_array_data_slot 0
-    v201 = add v200, 4
-    v202 = add v201, 3
-    v203 = sload v202 !metadata(storage=offset(v200, 7))
-    v204 = gt v203, 0
-    v205 = eq v204, false
-    icall panic_if<0x32>, v205
-    v206 = storage_array_data_slot v202
-    v207 = sload v206 !metadata(storage=symbolic(v206))
-    v208 = shr v207, 0
-    v209 = trunc i256 v208 to i128
-    v210 = zext i128 v209 to i256
-    v211 = checked_add uint256, v196, v210
-    ret v211
+    v172 = sload 0 !metadata(storage=slot(0))
+    v173 = gt v172, 1
+    v174 = eq v173, false
+    icall panic_if<0x32>, v174
+    v175 = storage_array_data_slot 0
+    v176 = add v175, 4
+    v177 = add v176, 1
+    v178 = sload 0 !metadata(storage=slot(0))
+    v179 = gt v178, 1
+    v180 = eq v179, false
+    icall panic_if<0x32>, v180
+    v181 = storage_array_data_slot 0
+    v182 = add v181, 4
+    v183 = add v182, 3
+    v184 = sload v183 !metadata(storage=offset(v181, 7))
+    v185 = checked_add uint256, 3, v184
+    v186 = sload 0 !metadata(storage=slot(0))
+    v187 = gt v186, 1
+    v188 = eq v187, false
+    icall panic_if<0x32>, v188
+    v189 = storage_array_data_slot 0
+    v190 = add v189, 4
+    v191 = add v190, 1
+    v192 = lt 2, 3
+    v193 = eq v192, false
+    icall panic_if<0x32>, v193
+    v194 = add v191, 1
+    v195 = sload v194 !metadata(storage=offset(v189, 6))
+    v196 = shr v195, 0
+    v197 = trunc i256 v196 to i128
+    v198 = zext i128 v197 to i256
+    v199 = checked_add uint256, v185, v198
+    v200 = sload 0 !metadata(storage=slot(0))
+    v201 = gt v200, 1
+    v202 = eq v201, false
+    icall panic_if<0x32>, v202
+    v203 = storage_array_data_slot 0
+    v204 = add v203, 4
+    v205 = add v204, 3
+    v206 = sload v205 !metadata(storage=offset(v203, 7))
+    v207 = gt v206, 0
+    v208 = eq v207, false
+    icall panic_if<0x32>, v208
+    v209 = storage_array_data_slot v205
+    v210 = sload v209 !metadata(storage=symbolic(v209))
+    v211 = shr v210, 0
+    v212 = trunc i256 v211 to i128
+    v213 = zext i128 v212 to i256
+    v214 = checked_add uint256, v199, v213
+    ret v214
   bb13:                                           ; preds = bb12
     v83 = shl v81, 5
     v84 = ptradd v0, v83
@@ -155,124 +155,127 @@ fn @copy() -> i256 [selector=0x60726abb, abi_params=[], abi_returns=[word], abi_
     v88 = mul v81, 4
     v89 = add v87, v88
     v90 = mload v86
-    v91 = and v90, 0xffffffffffffffffffffffffffffffffff
-    sstore v89, v91 !metadata(storage=symbolic(v89))
-    v92 = add v89, 1
-    v93 = ptradd v86, 32
-    v94 = mload v93
-    v95 = ne 1, 0
-    v96 = zext i1 v95 to i256
-    v97 = add v96, 1
+    v91 = sload v89 !metadata(storage=symbolic(v89))
+    v92 = and v91, 0xffffffffffffffffffffffffffffff0000000000000000000000000000000000
+    v93 = and v90, 0xffffffffffffffffffffffffffffffffff
+    v94 = or v92, v93
+    sstore v89, v94 !metadata(storage=symbolic(v89))
+    v95 = add v89, 1
+    v96 = ptradd v86, 32
+    v97 = mload v96
+    v98 = ne 1, 0
+    v99 = zext i1 v98 to i256
+    v100 = add v99, 1
     jump bb15
   bb15:                                           ; preds = bb13, bb20
-    v98 = phi [bb13: 0], [bb20: v118]
-    v99 = lt v98, v97
-    jumpi v99, bb16, bb17
+    v101 = phi [bb13: 0], [bb20: v121]
+    v102 = lt v101, v100
+    jumpi v102, bb16, bb17
   bb17:                                           ; preds = bb15
     jump bb21
   bb21:                                           ; preds = bb17, bb22
-    v119 = phi [bb17: 0], [bb22: v123]
-    v120 = lt v119, 0
-    jumpi v120, bb22, bb23
+    v122 = phi [bb17: 0], [bb22: v126]
+    v123 = lt v122, 0
+    jumpi v123, bb22, bb23
   bb23:                                           ; preds = bb21
-    v124 = add v89, 3
-    v125 = ptradd v86, 64
-    v126 = mload v125
-    v127 = mload v126
-    v128 = sload v124 !metadata(storage=offset(v89, 3))
-    v129 = lt v127, v128
-    jumpi v129, bb24, bb25
+    v127 = add v89, 3
+    v128 = ptradd v86, 64
+    v129 = mload v128
+    v130 = mload v129
+    v131 = sload v127 !metadata(storage=offset(v89, 3))
+    v132 = lt v130, v131
+    jumpi v132, bb24, bb25
   bb24:                                           ; preds = bb23
-    v130 = shr v127, 1
-    v131 = and v127, 1
-    v132 = ne v131, 0
-    v133 = zext i1 v132 to i256
-    v134 = add v130, v133
-    v135 = shr v128, 1
-    v136 = and v128, 1
-    v137 = ne v136, 0
-    v138 = zext i1 v137 to i256
-    v139 = add v135, v138
-    clear_storage_words v124, v134, v139
+    v133 = shr v130, 1
+    v134 = and v130, 1
+    v135 = ne v134, 0
+    v136 = zext i1 v135 to i256
+    v137 = add v133, v136
+    v138 = shr v131, 1
+    v139 = and v131, 1
+    v140 = ne v139, 0
+    v141 = zext i1 v140 to i256
+    v142 = add v138, v141
+    clear_storage_words v127, v137, v142
     jump bb25
   bb25:                                           ; preds = bb23, bb24
-    sstore v124, v127 !metadata(storage=offset(v89, 3))
-    v140 = storage_array_data_slot v124
-    v141 = shr v127, 1
-    v142 = and v127, 1
-    v143 = ne v142, 0
-    v144 = zext i1 v143 to i256
-    v145 = add v141, v144
+    sstore v127, v130 !metadata(storage=offset(v89, 3))
+    v143 = storage_array_data_slot v127
+    v144 = shr v130, 1
+    v145 = and v130, 1
+    v146 = ne v145, 0
+    v147 = zext i1 v146 to i256
+    v148 = add v144, v147
     jump bb26
   bb26:                                           ; preds = bb25, bb31
-    v146 = phi [bb25: 0], [bb31: v167]
-    v147 = lt v146, v145
-    jumpi v147, bb27, bb28
+    v149 = phi [bb25: 0], [bb31: v170]
+    v150 = lt v149, v148
+    jumpi v150, bb27, bb28
   bb28:                                           ; preds = bb26
-    v168 = add v81, 1
+    v171 = add v81, 1
     jump bb12
   bb27:                                           ; preds = bb26
-    v148 = mul v146, 2
-    v149 = sub v127, v148
-    v150 = lt v149, 2
-    v151 = select v150, v149, 2
+    v151 = mul v149, 2
+    v152 = sub v130, v151
+    v153 = lt v152, 2
+    v154 = select v153, v152, 2
     jump bb29
   bb29:                                           ; preds = bb27, bb30
-    v152 = phi [bb27: 0], [bb30: v165]
-    v153 = phi [bb27: 0], [bb30: v164]
-    v154 = lt v152, v151
-    jumpi v154, bb30, bb31
+    v155 = phi [bb27: 0], [bb30: v168]
+    v156 = phi [bb27: 0], [bb30: v167]
+    v157 = lt v155, v154
+    jumpi v157, bb30, bb31
   bb31:                                           ; preds = bb29
-    v166 = add v140, v146
-    sstore v166, v153 !metadata(storage=symbolic(v166))
-    v167 = add v146, 1
+    v169 = add v143, v149
+    sstore v169, v156 !metadata(storage=symbolic(v169))
+    v170 = add v149, 1
     jump bb26
   bb30:                                           ; preds = bb29
-    v155 = add v148, v152
-    v156 = shl v155, 5
-    v157 = inttoptr i256 v126 to ptr<memory>
-    v158 = ptradd v157, v156
-    v159 = ptradd v158, 32
-    v160 = mload v159
-    v161 = and v160, 0xffffffffffffffffffffffffffffffff
-    v162 = mul v152, 128
-    v163 = shl v161, v162
-    v164 = or v163, v153
-    v165 = add v152, 1
+    v158 = add v151, v155
+    v159 = shl v158, 5
+    v160 = inttoptr i256 v129 to ptr<memory>
+    v161 = ptradd v160, v159
+    v162 = ptradd v161, 32
+    v163 = mload v162
+    v164 = and v163, 0xffffffffffffffffffffffffffffffff
+    v165 = mul v155, 128
+    v166 = shl v164, v165
+    v167 = or v166, v156
+    v168 = add v155, 1
     jump bb29
   bb22:                                           ; preds = bb21
-    v121 = add v92, 2
-    v122 = add v121, v119
-    sstore v122, 0 !metadata(storage=symbolic(v122))
-    v123 = add v119, 1
+    v124 = add v95, 2
+    v125 = add v124, v122
+    sstore v125, 0 !metadata(storage=symbolic(v125))
+    v126 = add v122, 1
     jump bb21
   bb16:                                           ; preds = bb15
-    v100 = mul v98, 2
-    v101 = sub 3, v100
-    v102 = lt v101, 2
-    v103 = select v102, v101, 2
+    v103 = mul v101, 2
+    v104 = sub 3, v103
+    v105 = lt v104, 2
+    v106 = select v105, v104, 2
     jump bb18
   bb18:                                           ; preds = bb16, bb19
-    v104 = phi [bb16: 0], [bb19: v116]
-    v105 = phi [bb16: 0], [bb19: v115]
-    v106 = lt v104, v103
-    jumpi v106, bb19, bb20
+    v107 = phi [bb16: 0], [bb19: v119]
+    v108 = phi [bb16: 0], [bb19: v118]
+    v109 = lt v107, v106
+    jumpi v109, bb19, bb20
   bb20:                                           ; preds = bb18
-    v117 = add v92, v98
-    sstore v117, v105 !metadata(storage=symbolic(v117))
-    v118 = add v98, 1
+    v120 = add v95, v101
+    sstore v120, v108 !metadata(storage=symbolic(v120))
+    v121 = add v101, 1
     jump bb15
   bb19:                                           ; preds = bb18
-    v107 = add v100, v104
-    v108 = shl v107, 5
-    v109 = inttoptr i256 v94 to ptr<memory>
-    v110 = ptradd v109, v108
-    v111 = mload v110
-    v112 = and v111, 0xffffffffffffffffffffffffffffffff
-    v113 = mul v104, 128
-    v114 = shl v112, v113
-    v115 = or v114, v105
-    v116 = add v104, 1
+    v110 = add v103, v107
+    v111 = shl v110, 5
+    v112 = inttoptr i256 v97 to ptr<memory>
+    v113 = ptradd v112, v111
+    v114 = mload v113
+    v115 = and v114, 0xffffffffffffffffffffffffffffffff
+    v116 = mul v107, 128
+    v117 = shl v115, v116
+    v118 = or v117, v108
+    v119 = add v107, 1
     jump bb18
   bb7:                                            ; preds = bb6
     v65 = storage_array_data_slot 0

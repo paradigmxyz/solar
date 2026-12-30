@@ -438,7 +438,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let index = self.lower_typed_expr(index, key)?.clean(self, key);
                 let slot = self.mapping_slot(index, key, base.slot);
                 if let Some((size, encoding)) = self.cx.storage.packed_encoding(value) {
-                    let location = StorageLocation::exclusive_word(size, encoding);
+                    let location = StorageLocation::packed_word(size, encoding);
                     return Some(StorageAccess { slot, location, offset: None });
                 }
                 Some(StorageAccess {
@@ -1042,9 +1042,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let bytes = u64::from(size.bytes());
             let per_slot = U256::from(32 / bytes);
             if per_slot == U256::ONE || array_len == Some(U256::ONE) {
-                // slot = slot_base + index, the element owns its slot
+                // slot = slot_base + index, one element per slot
                 let slot = self.fixed_array_element_slot(slot_base, index, U256::ONE);
-                let location = StorageLocation::exclusive_word(size, encoding);
+                let location = StorageLocation::packed_word(size, encoding);
                 return Some(StorageAccess { slot, location, offset: None });
             }
             // slot = slot_base + index / elements_per_slot
@@ -1471,7 +1471,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let source_len = u64::try_from(source_len).ok()?;
                 let layout = self.types.memory_layout(source_ty)?;
                 if let Some((size, _)) = self.cx.storage.packed_encoding(element)
-                    && 32 / size.bytes() > 1
+                    && size.bits() < 256
                 {
                     // store_packed_array_words(slot, object[..min(len, source_len)])
                     // for each slot past the copied elements { sstore(slot, 0) }
@@ -1663,7 +1663,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             .cx
             .storage
             .packed_encoding(element)
-            .filter(|(size, _)| 32 / size.bytes() > 1)
+            .filter(|(size, _)| size.bits() < 256)
             .map(|(size, encoding)| StorageLocation::packed_word(size, encoding));
 
         let old_length = self.builder.sload(slot);

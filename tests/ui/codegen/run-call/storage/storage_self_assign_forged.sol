@@ -8,7 +8,7 @@
 //@ run-call: bytesFreeMemoryGrowth() => 0x40
 //@ run-call: staticSelfAssign() => false
 //@ run-call: arrayDirtyHighByte() => 0
-//@ run-call: structDirtyHighByte() => 0
+//@ run-call: structDirtyHighByte() => 0xff
 //@ run-call: packedStructHighByte() => 0xff
 //@ run-call: structCopyDirtyHighByte() => 0, 1, 2
 
@@ -16,7 +16,7 @@
 // checked and cleaned: an invalid short `bytes` header panics with `Panic(0x22)` and dirty bits
 // become zero. solc returns at once when the source and target slots are equal, leaving both as
 // they were. A copy between distinct slots behaves the same in both compilers when the
-// destination is clean; CODEGEN-025 covers a dirty one.
+// destination is clean. A struct keeps the unused bytes of its slots in both compilers.
 // With valid storage the result is the same, but the load advances the free memory pointer, which
 // `bytesFreeMemoryGrowth()` shows; solc leaves it unchanged. The write-back also makes a static
 // call fail, which `staticSelfAssign()` shows; solc writes nothing. See CODEGEN-035 in
@@ -120,7 +120,7 @@ contract C {
         }
     }
 
-    // Narrow fields that share a slot keep the unused bytes in both compilers, as in CODEGEN-025.
+    // Narrow fields that share a slot keep the unused bytes in both compilers.
     function packedStructHighByte() external returns (uint256 r) {
         packed.a = 1;
         packed.b = 2;

@@ -678,23 +678,23 @@ fn @checkAddresses(arg0: i256) -> i1 [selector=0x6714a02d, abi_params=[uint256],
     v12 = phi [bb0: arg0], [bb3: v12]
     v13 = phi [bb0: 0], [bb3: v13]
     v14 = phi [bb0: v11], [bb3: v14]
-    v15 = phi [bb0: 0], [bb3: v41]
+    v15 = phi [bb0: 0], [bb3: v44]
     v16 = lt v15, v12
     jumpi v16, bb4, bb5
   bb5:                                            ; preds = bb1
     jump bb2
   bb2:                                            ; preds = bb5
-    v42 = icall @load_storage_packed_array_20_0, 6
-    v43 = abi_encode [memory_array<word<uint160>>], scratch, args v42
-    v44 = extract_value slice<memory>, v43, 0
-    v45 = extract_value slice<memory>, v43, 1
-    v46 = keccak256 v44, v45
-    v47 = abi_encode [memory_array<word<uint160>>], scratch, args v14
-    v48 = extract_value slice<memory>, v47, 0
-    v49 = extract_value slice<memory>, v47, 1
-    v50 = keccak256 v48, v49
-    v51 = eq v46, v50
-    ret v51
+    v45 = icall @load_storage_packed_array_20_0, 6
+    v46 = abi_encode [memory_array<word<uint160>>], scratch, args v45
+    v47 = extract_value slice<memory>, v46, 0
+    v48 = extract_value slice<memory>, v46, 1
+    v49 = keccak256 v47, v48
+    v50 = abi_encode [memory_array<word<uint160>>], scratch, args v14
+    v51 = extract_value slice<memory>, v50, 0
+    v52 = extract_value slice<memory>, v50, 1
+    v53 = keccak256 v51, v52
+    v54 = eq v49, v53
+    ret v54
   bb4:                                            ; preds = bb1
     v17 = checked_add uint256, 0xbeef, v15
     v18 = trunc i256 v17 to i160
@@ -722,15 +722,18 @@ fn @checkAddresses(arg0: i256) -> i1 [selector=0x6714a02d, abi_params=[uint256],
     v36 = add v34, 1
     v37 = storage_array_data_slot 6
     v38 = add v37, v34
-    v39 = zext i160 v33 to i256
-    v40 = and v39, 0xffffffffffffffffffffffffffffffffffffffff
-    sstore v38, v40 !metadata(storage=symbolic(v38))
+    v39 = sload v38 !metadata(storage=symbolic(v38))
+    v40 = and v39, 0xffffffffffffffffffffffff0000000000000000000000000000000000000000
+    v41 = zext i160 v33 to i256
+    v42 = and v41, 0xffffffffffffffffffffffffffffffffffffffff
+    v43 = or v40, v42
+    sstore v38, v43 !metadata(storage=symbolic(v38))
     sstore 6, v36 !metadata(storage=slot(6))
     jump bb6
   bb6:                                            ; preds = bb4
     jump bb3
   bb3:                                            ; preds = bb6
-    v41 = checked_add uint256, v15, 1
+    v44 = checked_add uint256, v15, 1
     jump bb1
 }
 

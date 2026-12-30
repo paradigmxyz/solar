@@ -1,8 +1,6 @@
 //@ codegen-matrix: standard
-//@ run-call: PackedStructDse::clearsLonePadding => true
+//@ run-call: PackedStructDse::preservesRawNeighbors => true
 
-// The field owns its slot, so the store keeps no neighbors. See CODEGEN-025 in
-// docs/SOLC_DIVERGENCE.md.
 contract PackedStructDse {
     struct Box {
         uint8 value;
@@ -10,7 +8,7 @@ contract PackedStructDse {
 
     Box internal box;
 
-    function clearsLonePadding() public returns (bool) {
+    function preservesRawNeighbors() public returns (bool) {
         assembly {
             sstore(box.slot, not(0))
         }
@@ -20,6 +18,6 @@ contract PackedStructDse {
         assembly {
             raw := sload(box.slot)
         }
-        return raw == 1;
+        return uint8(raw) == 1 && raw >> 8 == type(uint248).max;
     }
 }
