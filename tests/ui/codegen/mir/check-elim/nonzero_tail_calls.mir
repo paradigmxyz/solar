@@ -1,0 +1,83 @@
+//@ compile-flags: -Zmir-pipeline=check-elim
+//@ filecheck:
+@module NonzeroTailCalls
+
+fn @checked_root(arg0: i256) -> i256 {
+  bb0:
+    v0 = ne arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    tail_call @checked, arg0
+  bb2:
+    ret 0
+}
+
+// The only call is a tail call that its caller guards, so the zero test goes.
+// CHECK-LABEL: fn @checked
+// CHECK: - jumpi v0, bb1, bb2
+// CHECK: + jump bb2
+fn @checked(arg0: i256) -> i256 {
+  bb0:
+    v0 = eq arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    ret 0
+  bb2:
+    ret 1
+}
+
+fn @guarded_root(arg0: i256) -> i256 {
+  bb0:
+    v0 = ne arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = icall @mixed, arg0
+    ret v1
+  bb2:
+    ret 0
+}
+
+fn @unguarded_root(arg0: i256) -> i256 {
+  bb0:
+    tail_call @mixed, arg0
+}
+
+// One unguarded tail call keeps the zero test.
+// CHECK-LABEL: fn @mixed
+// CHECK: jumpi v0, bb1, bb2
+// CHECK-NOT: jump bb
+fn @mixed(arg0: i256) -> i256 {
+  bb0:
+    v0 = eq arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    ret 0
+  bb2:
+    ret 1
+}
+
+fn @counting_root(arg0: i256) -> i256 {
+  bb0:
+    v0 = ne arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = icall @counting, arg0
+    ret v1
+  bb2:
+    ret 0
+}
+
+// A tail call to itself with `arg0 - 1` can reach zero, so the zero test stays.
+// CHECK-LABEL: fn @counting
+// CHECK: jumpi v0, bb1, bb2
+// CHECK-NOT: jump bb
+fn @counting(arg0: i256) -> i256 {
+  bb0:
+    v0 = eq arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    ret 0
+  bb2:
+    v1 = sub arg0, 1
+    tail_call @counting, v1
+}
