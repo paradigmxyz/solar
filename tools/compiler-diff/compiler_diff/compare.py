@@ -6,10 +6,11 @@ import re
 import unittest
 from collections import Counter, defaultdict
 
-from .artifacts import STORAGE_LAYOUTS, contract_outputs
+from .artifacts import STORAGE_LAYOUTS, contract_outputs, diagnostics
 
 VERSION = 1
 STORAGE_LAYOUT_VERSION = 2
+DIAGNOSTICS_VERSION = 1
 # Each comparator's rule version, which expectations must match.
 COMPARATORS = {
     "abi": VERSION,
@@ -18,6 +19,7 @@ COMPARATORS = {
     "devdoc": VERSION,
     "ast": VERSION,
     "storage-layout": STORAGE_LAYOUT_VERSION,
+    "diagnostics": DIAGNOSTICS_VERSION,
 }
 # A user-defined type's kind, name and AST ID, as in `t_struct(S)12_storage`.
 STORAGE_TYPE_ID = re.compile(
@@ -320,6 +322,17 @@ def has_transient(output):
 
 
 def artifact(output, comparator, policy, empty_transient=False):
+    if comparator == "diagnostics":
+        return (
+            {
+                "diagnostics": {
+                    "available": True,
+                    "value": diagnostics(output),
+                }
+            },
+            set(),
+            {},
+        )
     contracts = contract_outputs(output)
     result = {}
     missing = set()
@@ -666,7 +679,7 @@ def compare_outputs(left, right, comparator="abi", policy="interface", rules=())
                     group.pop(name, None)
                     if not group:
                         del side[path]
-        diff = differences(a, b, "/contracts")
+        diff = differences(a, b, "" if comparator == "diagnostics" else "/contracts")
         errors = [f"left: {e}" for e in errors_a.values()]
         errors += [f"right: {e}" for e in errors_b.values()]
         status = (
@@ -847,6 +860,40 @@ class Tests(unittest.TestCase):
                         right["contracts"]["C.sol"]["C"]
                     )
                 self.assertEqual(compare_outputs(left, right)["status"], "different")
+
+    def test_diagnostics_normalized(self):
+        left = {
+            "errors": [
+                {
+                    "severity": "error",
+                    "errorCode": "2314",
+                    "message": "Bad  x",
+                    "formattedMessage": "left formatting",
+                    "sourceLocation": {"file": "C.sol", "start": 4, "end": 9},
+                },
+                {"severity": "warning", "message": "Other"},
+            ]
+        }
+        right = {
+            "errors": [
+                {"severity": "warning", "message": "Other"},
+                {
+                    "severity": "error",
+                    "errorCode": "2314",
+                    "message": "Bad x",
+                    "sourceLocation": {"file": "C.sol", "start": 4, "end": 9},
+                },
+            ]
+        }
+        self.assertEqual(compare_outputs(left, right, "diagnostics")["status"], "equal")
+        right["errors"][1]["sourceLocation"]["end"] = 10
+        result = compare_outputs(left, right, "diagnostics")
+        self.assertEqual(result["status"], "different")
+        self.assertEqual(result["comparator"], "diagnostics")
+        malformed = {"errors": [{"severity": "error", "message": 3}]}
+        self.assertEqual(
+            compare_outputs(left, malformed, "diagnostics")["status"], "error"
+        )
 
     def test_json_and_missing_outputs(self):
         left = self.output()

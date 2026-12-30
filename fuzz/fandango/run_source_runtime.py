@@ -30,6 +30,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-dir", type=pathlib.Path)
     parser.add_argument(
+        "--source",
+        type=pathlib.Path,
+        help="run one source file instead of a directory",
+    )
+    parser.add_argument(
         "--replay-failure",
         type=pathlib.Path,
         help="replay a failure JSON emitted by this runner",
@@ -50,10 +55,18 @@ def main() -> int:
 
     if args.replay_failure is not None:
         return _replay_failure(args, args.replay_failure)
-    if args.source_dir is None:
-        raise ValueError("--source-dir is required unless --replay-failure is used")
+    if args.source is None and args.source_dir is None:
+        raise ValueError(
+            "--source or --source-dir is required unless --replay-failure is used"
+        )
+    if args.source is not None and args.source_dir is not None:
+        raise ValueError("--source and --source-dir are mutually exclusive")
 
-    sources = sorted(args.source_dir.glob("*.sol"))
+    sources = (
+        [args.source]
+        if args.source is not None
+        else sorted(args.source_dir.glob("*.sol"))
+    )
     if len(sources) > args.max_sources:
         raise ValueError(f"too many sources: {len(sources)} > {args.max_sources}")
 

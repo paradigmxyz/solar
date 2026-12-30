@@ -52,6 +52,8 @@ def imports(content):
 
 
 def fixture(path, root, format, *, text=None):
+    path = Path(path).resolve()
+    root = Path(root).resolve()
     if text is None:
         text = path.read_text(encoding="utf-8")
     sources = {}
@@ -230,7 +232,7 @@ def import_directory(db, root, args, import_input):
                 )
                 case.update(metadata)
                 corpus.write_json(artifact / "fixture.json", metadata)
-                if re.search(
+                if not getattr(args, "errors", False) and re.search(
                     r"^//\s*\w*Error(?:\s|:)", metadata["expectations"], re.MULTILINE
                 ):
                     raise ValueError(

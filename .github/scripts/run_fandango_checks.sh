@@ -16,6 +16,8 @@ runtime_source_count="${FANDANGO_RUNTIME_SOURCE_COUNT:-16}"
 max_runtime_sources="${FANDANGO_MAX_RUNTIME_SOURCES:-$runtime_source_count}"
 solsmith_count="${FANDANGO_SOLSMITH_COUNT:-16}"
 max_solsmith_sources="${FANDANGO_MAX_SOLSMITH_SOURCES:-$solsmith_count}"
+solsmith_min_features="${FANDANGO_SOLSMITH_MIN_FEATURES:-1}"
+solsmith_max_features="${FANDANGO_SOLSMITH_MAX_FEATURES:-3}"
 runtime_cases="${FANDANGO_RUNTIME_CASES:-8}"
 foundry_targets="${FANDANGO_FOUNDRY_TARGETS:-2}"
 foundry_fuzz_runs="${FANDANGO_FOUNDRY_FUZZ_RUNS:-64}"
@@ -174,6 +176,8 @@ run_runtime_diff \
 fuzz/bin/solsmith \
   --seed 1 \
   --count "$solsmith_count" \
+  --min-features "$solsmith_min_features" \
+  --max-features "$solsmith_max_features" \
   --require-default-features \
   --out-dir target/runtime-fuzz/solsmith-sources \
   --metadata target/runtime-fuzz/solsmith-metadata.json \

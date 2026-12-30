@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import duckdb
 
-from . import compare, corpus, display, fandango, suite
+from . import compare, corpus, display, fandango, semantic, suite
 from .artifacts import read_attempt
 
 
@@ -148,7 +148,9 @@ def compare_pair(left, right, selected, policy, ast_rules=()):
             if path is None:
                 raise ValueError("missing compiler attempt")
             if path.is_dir():
-                request, output = read_attempt(path)
+                request, output = read_attempt(
+                    path, allow_errors="diagnostics" in selected
+                )
                 inputs.append(request)
                 outputs.append(output)
             else:
@@ -424,7 +426,8 @@ def run_engine(root, args, *, directory=None):
 
 def fuzz_campaign(root, args):
     specs = args.compiler or corpus.DEFAULT_COMPILERS
-    names = [corpus.parse_compiler_spec(spec)[0] for spec in specs]
+    spec_by_name = dict(corpus.parse_compiler_spec(spec) for spec in specs)
+    names = list(spec_by_name)
     if len(set(names)) != len(names):
         raise ValueError("provide unique --compiler NAME='COMMAND ARGS' entries")
     reference = args.reference or names[0]
@@ -440,8 +443,16 @@ def fuzz_campaign(root, args):
     rules = load_rules(args.expectations)
     expectations = rules, compare.rule_index(rules)
     symbolic_arguments = shlex.split(args.symbolic_args)
-    campaign, config, grammar = fandango.prepare(root, args)
+    shard_count = getattr(args, "shard_count", 1)
+    shard_index = getattr(args, "shard_index", 0)
+    if shard_count < 1 or not 0 <= shard_index < shard_count:
+        raise ValueError("invalid shard index or count")
+    campaign_root = (
+        root if shard_count == 1 else root / f"shard-{shard_index}-of-{shard_count}"
+    )
+    campaign, config, grammar = fandango.prepare(campaign_root, args)
     data = campaign / args.version
+    report_path = campaign / "report.json"
     db = corpus.connect(data)
     report = {
         "status": "running",
@@ -452,10 +463,23 @@ def fuzz_campaign(root, args):
         "candidates": candidates,
         "compilers": specs,
     }
+    if shard_count > 1:
+        report["shard"] = {"index": shard_index, "count": shard_count}
     print(f"Campaign: {campaign}", flush=True)
+    runtime_deadline = None
     try:
         files = fandango.generate(campaign, config, grammar, args.generation_timeout)
+        if shard_count > 1:
+            report["total_generated"] = len(files)
+            files = [
+                path
+                for index, path in enumerate(files)
+                if index % shard_count == shard_index
+            ]
         report["generated"] = len(files)
+        runtime_budget = getattr(args, "runtime_budget", None)
+        if runtime_budget is not None:
+            runtime_deadline = time.monotonic() + runtime_budget
         population = {
             record["name"]: (campaign / "population" / f"{index:08d}.sol").read_text(
                 encoding="utf-8"
@@ -473,6 +497,7 @@ def fuzz_campaign(root, args):
                 "status": "running",
                 "comparisons": [],
                 "symbolic": [],
+                "runtime": [],
             }
             report["cases"].append(case)
             request = {
@@ -593,7 +618,21 @@ def fuzz_campaign(root, args):
                             return 130
                     if case["status"] == "failed" and not args.continue_on_failure:
                         break
-            corpus.write_json(campaign / "report.json", report)
+            if case["status"] != "failed" and getattr(args, "runtime_cases", 0) > 0:
+                runtime = _runtime_case(
+                    data,
+                    campaign,
+                    source,
+                    spec_by_name,
+                    reference,
+                    candidates,
+                    args,
+                    deadline=runtime_deadline,
+                )
+                case["runtime"] = runtime
+                if any(item["exit"] != 0 for item in runtime):
+                    case["status"] = "failed"
+            corpus.write_json(report_path, report)
             if case["status"] == "failed" and not args.continue_on_failure:
                 break
         failed = sum(case["status"] == "failed" for case in report["cases"])
@@ -611,10 +650,100 @@ def fuzz_campaign(root, args):
         )
         raise
     finally:
-        corpus.write_json(campaign / "report.json", report)
+        corpus.write_json(report_path, report)
         db.close()
-        print(f"campaign report: {campaign / 'report.json'}")
+        print(f"campaign report: {report_path}")
         print(f"reuse with --dir {campaign} --version {args.version}")
+
+
+def _runtime_case(
+    data,
+    campaign,
+    source,
+    specs,
+    reference,
+    candidates,
+    args,
+    *,
+    deadline=None,
+):
+    """Run the deterministic Anvil runtime harness for one generated case."""
+    repository = Path(__file__).resolve().parents[3]
+    script = repository / "fuzz/fandango/run_source_runtime.py"
+    if not script.is_file():
+        raise ValueError("runtime checks require a repository checkout")
+    executable = {}
+    for name, argv in specs.items():
+        binary = shutil.which(argv[0]) or argv[0]
+        executable[name] = str(Path(binary).resolve())
+    results = []
+    for candidate in candidates:
+        directory = data / "engines" / "runtime" / uuid.uuid4().hex
+        directory.mkdir(parents=True)
+        timeout = args.runtime_timeout * max(1, args.runtime_cases) + 60
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                record = {
+                    "candidate": candidate,
+                    "reference": reference,
+                    "exit": 1,
+                    "error": "runtime budget exhausted",
+                    "report": str(directory / "result.json"),
+                    "summary": "",
+                }
+                corpus.write_json(
+                    directory / "result.json",
+                    {
+                        "error": "runtime budget exhausted",
+                        "returncode": None,
+                        "failure": "runtime budget exhausted",
+                    },
+                )
+                corpus.write_json(directory / "runtime-case.json", record)
+                results.append(record)
+                continue
+            timeout = min(timeout, remaining)
+        command = [
+            sys.executable,
+            str(script),
+            "--source",
+            str(Path(source).resolve()),
+            "--contract",
+            args.contract,
+            "--solc",
+            executable[reference],
+            "--solar",
+            executable[candidate],
+            "--rpc-url",
+            args.rpc_url,
+            "--cast",
+            args.cast,
+            "--cases-per-source",
+            str(args.runtime_cases),
+            "--timeout",
+            str(args.runtime_timeout),
+            "--failure-dir",
+            str(directory / "failures"),
+            "--max-sources",
+            "1",
+        ]
+        result = corpus.execute(command, directory, timeout)
+        corpus.write_json(directory / "result.json", result)
+        failure = result.get("failure")
+        record = {
+            "candidate": candidate,
+            "reference": reference,
+            "exit": 0
+            if not result["error"] and result["returncode"] == 0 and not failure
+            else 1,
+            "error": result["error"] or failure,
+            "report": str(directory / "result.json"),
+            "summary": (directory / "stdout.txt").read_text(errors="replace").strip(),
+        }
+        corpus.write_json(directory / "runtime-case.json", record)
+        results.append(record)
+    return results
 
 
 def add_comparison_arguments(parser):
@@ -691,6 +820,28 @@ def main(argv=None):
         help="Additional symbolic engine options, shell-quoted",
     )
     fuzzer.add_argument("--engine-timeout", type=float, default=120)
+    fuzzer.add_argument(
+        "--runtime-cases",
+        type=int,
+        default=0,
+        help="Also run this many deterministic runtime cases against the Anvil harness",
+    )
+    fuzzer.add_argument(
+        "--runtime-timeout",
+        type=float,
+        default=120,
+        help="Seconds allowed for each generated runtime check",
+    )
+    fuzzer.add_argument("--rpc-url", default="http://127.0.0.1:8545")
+    fuzzer.add_argument("--cast", default="cast")
+    fuzzer.add_argument(
+        "--runtime-budget",
+        type=float,
+        default=None,
+        help="Total seconds allowed for runtime checks in one campaign",
+    )
+    fuzzer.add_argument("--shard-count", type=int, default=1)
+    fuzzer.add_argument("--shard-index", type=int, default=0)
     corpus.add_compiler_arguments(fuzzer)
     add_comparison_arguments(fuzzer)
     fuzzer.set_defaults(limit=None)
@@ -716,6 +867,34 @@ def main(argv=None):
         action="store_true",
         help="Exit successfully when unsupported cases are reported",
     )
+    directory.add_argument(
+        "--errors",
+        action="store_true",
+        help="Import intentional compiler-error fixtures for diagnostics comparison",
+    )
+    semantic_parser = sub.add_parser(
+        "semantic",
+        help="Run upstream solc semanticTests as runtime differentials",
+    )
+    semantic_parser.add_argument("paths", nargs="+", type=Path)
+    semantic_parser.add_argument(
+        "--solc", default="solc --standard-json", help="Reference compiler command"
+    )
+    semantic_parser.add_argument(
+        "--solar",
+        default="solar --standard-json -Zvalidate-ir=true",
+        help="Candidate compiler command",
+    )
+    semantic_parser.add_argument("--cast", default=semantic.DEFAULT_CAST)
+    semantic_parser.add_argument("--rpc-url", default=semantic.DEFAULT_RPC_URL)
+    semantic_parser.add_argument(
+        "--timeout", type=float, default=semantic.DEFAULT_TIMEOUT
+    )
+    semantic_parser.add_argument("--contract")
+    semantic_parser.add_argument("--filter")
+    semantic_parser.add_argument("--max-tests", type=int)
+    semantic_parser.add_argument("--root", type=Path)
+    semantic_parser.add_argument("--out", type=Path)
     comparer = sub.add_parser("compare", help="Compare saved compiler outputs")
     comparer.add_argument(
         "--left", type=Path, help="Reference JSON output or attempt directory"
@@ -732,7 +911,14 @@ def main(argv=None):
             parser.error("unrecognized arguments: " + " ".join(rest))
         tests = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(t)
-            for t in (compare.Tests, display.Tests, fandango.Tests, suite.Tests, Tests)
+            for t in (
+                compare.Tests,
+                display.Tests,
+                fandango.Tests,
+                semantic.Tests,
+                suite.Tests,
+                Tests,
+            )
         )
         return int(not unittest.TextTestRunner().run(tests).wasSuccessful())
     if args.action in {"sync", "run", "status"}:
@@ -763,6 +949,14 @@ def main(argv=None):
             for value in (args.mutation_rate, args.crossover_rate)
         ):
             parser.error("mutation and crossover rates must be between 0 and 1")
+        if args.runtime_cases < 0 or not 0 < args.runtime_timeout < float("inf"):
+            parser.error("runtime cases must be nonnegative and timeout positive")
+        if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+            parser.error("--shard-index must be in [0, --shard-count)")
+        if args.runtime_budget is not None and not 0 < args.runtime_budget < float(
+            "inf"
+        ):
+            parser.error("--runtime-budget must be positive and finite")
         failed = False
         for index in range(args.rounds):
             batch = argparse.Namespace(**{**vars(args), "seed": args.seed + index})
@@ -774,6 +968,31 @@ def main(argv=None):
             if code and not args.continue_on_failure:
                 break
         return int(failed)
+    if args.action == "semantic":
+        if not 0 < args.timeout < float("inf"):
+            parser.error("--timeout must be positive and finite")
+        if args.max_tests is not None and args.max_tests < 1:
+            parser.error("--max-tests must be positive")
+        report = semantic.run(
+            args.paths,
+            solc=args.solc,
+            solar=args.solar,
+            cast=args.cast,
+            rpc_url=args.rpc_url,
+            timeout=args.timeout,
+            contract=args.contract,
+            filter_text=args.filter,
+            max_tests=args.max_tests,
+            root=args.root,
+        )
+        out = args.out or root / "semantic" / uuid.uuid4().hex / "report.json"
+        if out.is_dir():
+            out = out / "report.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        corpus.write_json(out, report)
+        print(f"semantic report: {out}")
+        semantic.print_summary(report)
+        return 0 if report["status"] == "passed" else 1
     if args.action in {"symbolic", "runtime"}:
         if not 0 < args.engine_timeout < float("inf"):
             parser.error("--engine-timeout must be positive and finite")
