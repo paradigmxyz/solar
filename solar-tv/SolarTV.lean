@@ -1,0 +1,53 @@
+import SolarTV.EVMIR.Gas
+import SolarTV.EVMIR.GasSafety
+import SolarTV.EVMIR.Memory
+import SolarTV.EVMIR.Ops
+import SolarTV.EVMIR.Precompiles.BLS12381
+import SolarTV.EVMIR.Precompiles.BN254
+import SolarTV.EVMIR.Precompiles.Blake2F
+import SolarTV.EVMIR.Precompiles.Bytes
+import SolarTV.EVMIR.Precompiles.Curve
+import SolarTV.EVMIR.Precompiles.Execute
+import SolarTV.EVMIR.Precompiles.Field
+import SolarTV.EVMIR.Precompiles.Gas
+import SolarTV.EVMIR.Precompiles.KZG
+import SolarTV.EVMIR.Precompiles.MapConstants
+import SolarTV.EVMIR.Precompiles.Maps
+import SolarTV.EVMIR.Precompiles.Observe
+import SolarTV.EVMIR.Precompiles.Pairing
+import SolarTV.EVMIR.Precompiles.RIPEMD160
+import SolarTV.EVMIR.Precompiles.SHA256
+import SolarTV.EVMIR.Precompiles.Safety
+import SolarTV.EVMIR.Precompiles.Signatures
+import SolarTV.EVMIR.StackSafety
+import SolarTV.EVMIR.State.Create
+import SolarTV.EVMIR.State.Decode
+import SolarTV.EVMIR.State.Delegation
+import SolarTV.EVMIR.State.Environment
+import SolarTV.EVMIR.State.Interpreter
+import SolarTV.EVMIR.State.Messages
+import SolarTV.EVMIR.State.Normalize
+import SolarTV.EVMIR.State.Observe
+import SolarTV.EVMIR.State.Safety
+import SolarTV.EVMIR.State.Selfdestruct
+import SolarTV.EVMIR.State.Types
+import SolarTV.Keccak
+import SolarTV.KeccakSafety
+import SolarTV.Memory
+import SolarTV.MemorySafety
+import SolarTV.Outcome
+import SolarTV.State.ByteMemory
+import SolarTV.State.Calls
+import SolarTV.State.Context
+import SolarTV.State.Fork
+import SolarTV.State.Journal
+import SolarTV.State.MemoryLaws
+import SolarTV.State.Storage
+import SolarTV.State.StorageSafety
+import SolarTV.State.World
+import SolarTV.Word
+import SolarTV.WordSafety
+
+open SolarTV EvmRules
+
+example : SolarTV.EVM.step ⟨0, 0⟩ .add [2, 3] = some [5] := rfl
