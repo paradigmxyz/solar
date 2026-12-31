@@ -107,7 +107,6 @@ contract StorageBytesMember {
     }
 
     // CHECK: [[WHOLE]]{{( \[[a-z, ]+\])?}}:
-    // CHECK: mstore
     // CHECK-NEXT: push [[WHOLE_RETURN:bb[0-9]+]]
     // CHECK-NEXT: jump [[LOOKUP]]
     // CHECK: [[AT_RETURN]] {{\[continuation\]}}:

@@ -400,9 +400,6 @@ bb52 [entry]:                                     ; function setAt(uint256 i, by
   push bb73
   jump bb70
 bb61 [entry]:                                     ; function whole() external view returns (bytes memory) [selector 0x72bd964d]
-  push 160
-  push 64
-  mstore
   push bb74
   jump bb70
 bb65 [loop]:

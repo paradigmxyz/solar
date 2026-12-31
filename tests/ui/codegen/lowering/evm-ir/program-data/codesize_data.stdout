@@ -98,9 +98,6 @@ bb5 [cold]:
   push 0
   revert
 bb6 [entry]:                                      ; function outer() external pure returns (bytes memory) [selector 0x87c3dbb6]
-  push 160
-  push 64
-  mstore
   push 320
   push 32
   push 160
@@ -125,9 +122,6 @@ bb9:
   mstore
   return
 bb7 [entry]:                                      ; function inner() external pure returns (bytes memory) [selector 0x4adb7729]
-  push 160
-  push 64
-  mstore
   push 256
   push 32
   push 160

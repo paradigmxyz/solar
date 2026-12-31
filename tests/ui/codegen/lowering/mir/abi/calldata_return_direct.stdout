@@ -2,9 +2,7 @@
 @module CalldataReturnDirect
 @phase lowered
 ; backend-memory-v1
-; backend-entry 1 0x80
 ; backend-floor 1 0x80
-; backend-entry 3 0x80
 ; backend-floor 3 0x80
 
 ; runtime dispatch entry

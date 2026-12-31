@@ -16,9 +16,6 @@ bb0:                                              ; runtime dispatch entry + fun
   sub
   push bb3
   jumpi
-  push 160
-  push 64
-  mstore
   push 224
   push 32
   push 160
