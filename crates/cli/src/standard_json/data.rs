@@ -105,11 +105,15 @@ pub(super) struct Settings<'a> {
 }
 
 /// The Solar-only `settings.solar` object.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(super) struct SolarSettings {
+    /// Stable command-line flags that change output and have no native setting, written like
+    /// long flags without the `--` prefix, such as `optimize=size`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) flags: Vec<String>,
     /// Unstable flags that change output, written like `-Z` flags without the prefix, such as
     /// `tune=interpreter`. Other flags are ignored.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) unstable: Vec<String>,
 }
 
