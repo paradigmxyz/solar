@@ -1,0 +1,79 @@
+//@compile-flags: -Zmir-pipeline=cse
+//@filecheck:
+@module SlotHashReuse
+
+// A slot hash depends only on its operands. The scratch words it writes clobber other
+// reads, but never a cached slot, so the outer hash of `m[a][b]` survives the inner one.
+
+// CHECK-LABEL: @nested
+// CHECK: [[INNER:v[0-9]+]] = mapping_slot arg2, {{v[0-9]+}}
+// CHECK: + {{ *}}sstore [[INNER]], arg0
+fn @nested(arg0: i256, arg1: i256, arg2: i256) -> i256 {
+  bb0:
+    v0 = mapping_slot arg1, 0
+    v1 = mapping_slot arg2, v0
+    v2 = sload v1
+    v3 = mapping_slot arg1, 0
+    v4 = mapping_slot arg2, v3
+    sstore v4, arg0
+    ret v2
+}
+
+// A new inner key reuses the outer hash only.
+// CHECK-LABEL: @sibling_inner
+// CHECK: [[OUTER:v[0-9]+]] = mapping_slot arg0, 0
+// CHECK: + {{ *}}v4 = mapping_slot arg2, [[OUTER]]
+fn @sibling_inner(arg0: i256, arg1: i256, arg2: i256) -> i256 {
+  bb0:
+    v0 = mapping_slot arg0, 0
+    v1 = mapping_slot arg1, v0
+    v2 = sload v1
+    v3 = mapping_slot arg0, 0
+    v4 = mapping_slot arg2, v3
+    v5 = sload v4
+    v6 = add v2, v5
+    ret v6
+}
+
+// Hashes of different mappings do not evict each other.
+// CHECK-LABEL: @interleaved
+// CHECK: [[A:v[0-9]+]] = mapping_slot arg0, 0
+// CHECK: + {{ *}}v4 = add v3, [[A]]
+fn @interleaved(arg0: i256) -> i256 {
+  bb0:
+    v0 = mapping_slot arg0, 0
+    v1 = mapping_slot arg0, 1
+    v2 = mapping_slot arg0, 0
+    v3 = add v0, v1
+    v4 = add v3, v2
+    ret v4
+}
+
+// CHECK-LABEL: @array_slots
+// CHECK: + {{ *}}v6 = add v4, v4
+fn @array_slots(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = storage_array_data_slot arg0
+    v1 = storage_array_element_slot arg0, arg1, 2
+    v2 = storage_array_data_slot arg0
+    v3 = storage_array_element_slot arg0, arg1, 2
+    v4 = add v0, v1
+    v5 = add v2, v3
+    v6 = add v4, v5
+    ret v6
+}
+
+// Any other scratch write still evicts a cached slot hash.
+// CHECK-LABEL: @after_scratch_write
+// CHECK: [[BEFORE:v[0-9]+]] = mapping_slot arg0, 0
+// CHECK: mstore 0, arg1
+// CHECK: [[AFTER:v[0-9]+]] = mapping_slot arg0, 0
+// CHECK: add [[BEFORE]], [[AFTER]]
+fn @after_scratch_write(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = mapping_slot arg0, 0
+    mstore 0, arg1
+    v1 = mapping_slot arg0, 0
+    v2 = add v0, v1
+    ret v2
+}
