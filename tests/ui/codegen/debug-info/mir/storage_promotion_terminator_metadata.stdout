@@ -9,21 +9,28 @@
     bb1:                                            ; preds = bb0, bb3
       jumpi true, bb2, bb4
     bb4:                                            ; preds = bb1
-+     v0 = mload 160
-+     v1 = ne v0, 0
-+     jumpi v1, bb6, bb5
-+   bb6:                                            ; preds = bb4
-+     v2 = mload 128
-+     sstore 0, v2
-+     jump bb5
-+   bb5:                                            ; preds = bb4, bb6
++     v2 = mload 160
++     v3 = ne v2, 0
++     jumpi v3, bb8, bb7
++   bb8:                                            ; preds = bb4
++     v4 = mload 128
++     sstore 0, v4
++     jump bb7
++   bb7:                                            ; preds = bb4, bb8
       ret arg0 !metadata(span=100..120, modifier_depth=2)
     bb2:                                            ; preds = bb1
--     sstore 0, 7
 +     mstore 128, 7
++     v0 = mload 160
++     v1 = ne v0, 0
++     jumpi v1, bb5, bb6
++   bb6:                                            ; preds = bb2
+      sstore 0, 7
 +     mstore 160, 1
++     jump bb5
++   bb5:                                            ; preds = bb2, bb6
       jump bb3
-    bb3:                                            ; preds = bb2
+-   bb3:                                            ; preds = bb2
++   bb3:                                            ; preds = bb5
       jump bb1
   }
   

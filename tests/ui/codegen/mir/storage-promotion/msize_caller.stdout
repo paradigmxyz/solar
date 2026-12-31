@@ -6,6 +6,7 @@
     bb0:
       v0 = msize
 -     sstore 0, 1
++     sstore 0, 1 !metadata(storage=slot(0))
 +     mstore 128, 1
       jump bb1
     bb1:                                            ; preds = bb0, bb2
@@ -31,6 +32,7 @@
     bb0:
       v0 = icall @observe_memory_size
 -     sstore 0, 1
++     sstore 0, 1 !metadata(storage=slot(0))
 +     mstore 128, 1
       jump bb1
     bb1:                                            ; preds = bb0, bb2

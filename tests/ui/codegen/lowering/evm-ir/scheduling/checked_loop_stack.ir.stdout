@@ -38,6 +38,9 @@ bb6 [entry]:                                      ; function compute(uint256 n) 
   push 4
   calldataload
   push 1
+  push 0
+  sstore
+  push 1
   push 2
   jump bb8
 bb12 [cold]:

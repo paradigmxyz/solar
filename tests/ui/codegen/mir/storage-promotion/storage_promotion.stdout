@@ -6,6 +6,7 @@
     bb0:
       v0 = add arg0, 1
 -     sstore v0, 1
++     sstore v0, 1 !metadata(storage=offset(arg0, 1))
 +     mstore 128, 1
       jump bb1
     bb1:                                            ; preds = bb0, bb3
@@ -55,21 +56,28 @@
     bb1:                                            ; preds = bb0, bb3
       jumpi true, bb2, bb4
     bb4:                                            ; preds = bb1
-+     v0 = mload 160
-+     v1 = ne v0, 0
-+     jumpi v1, bb6, bb5
-+   bb6:                                            ; preds = bb4
-+     v2 = mload 128
-+     sstore 0, v2
-+     jump bb5
-+   bb5:                                            ; preds = bb4, bb6
++     v2 = mload 160
++     v3 = ne v2, 0
++     jumpi v3, bb8, bb7
++   bb8:                                            ; preds = bb4
++     v4 = mload 128
++     sstore 0, v4
++     jump bb7
++   bb7:                                            ; preds = bb4, bb8
       stop
     bb2:                                            ; preds = bb1
--     sstore 0, 7
 +     mstore 128, 7
++     v0 = mload 160
++     v1 = ne v0, 0
++     jumpi v1, bb5, bb6
++   bb6:                                            ; preds = bb2
+      sstore 0, 7
 +     mstore 160, 1
++     jump bb5
++   bb5:                                            ; preds = bb2, bb6
       jump bb3
-    bb3:                                            ; preds = bb2
+-   bb3:                                            ; preds = bb2
++   bb3:                                            ; preds = bb5
       jump bb1
   }
   
@@ -78,7 +86,9 @@
     bb0:
 -     sstore 0, 1
 -     sstore 1, 2
++     sstore 0, 1 !metadata(storage=slot(0))
 +     mstore 128, 1
++     sstore 1, 2 !metadata(storage=slot(1))
 +     mstore 160, 2
       jump bb1
     bb1:                                            ; preds = bb0, bb3
@@ -115,29 +125,36 @@
     bb1:                                            ; preds = bb0, bb3
       jumpi true, bb2, bb4
     bb4:                                            ; preds = bb1
-+     v4 = mload 160
-+     v5 = ne v4, 0
-+     jumpi v5, bb8, bb7
-+   bb8:                                            ; preds = bb4
-+     v6 = mload 128
-+     sstore 0, v6
-+     jump bb7
-+   bb7:                                            ; preds = bb4, bb8
++     v6 = mload 160
++     v7 = ne v6, 0
++     jumpi v7, bb10, bb9
++   bb10:                                           ; preds = bb4
++     v8 = mload 128
++     sstore 0, v8
++     jump bb9
++   bb9:                                            ; preds = bb4, bb10
       jump bb5
 -   bb5:                                            ; preds = bb4, bb6
 -     v2 = phi [bb4: 7], [bb6: 9]
-+   bb5:                                            ; preds = bb7, bb6
-+     v2 = phi [bb7: 7], [bb6: 9]
++   bb5:                                            ; preds = bb9, bb6
++     v2 = phi [bb9: 7], [bb6: 9]
       ret v2
     bb2:                                            ; preds = bb1
 -     v0 = sload 0
 +     v0 = mload 128
       v1 = add v0, 2
--     sstore 0, v1
 +     mstore 128, v1
++     v4 = mload 160
++     v5 = ne v4, 0
++     jumpi v5, bb7, bb8
++   bb8:                                            ; preds = bb2
+      sstore 0, v1
 +     mstore 160, 1
++     jump bb7
++   bb7:                                            ; preds = bb2, bb8
       jump bb3
-    bb3:                                            ; preds = bb2
+-   bb3:                                            ; preds = bb2
++   bb3:                                            ; preds = bb7
       jump bb1
     bb6:
       jump bb5
@@ -148,6 +165,7 @@
     bb0:
 -     sstore 0, 1
 -     sstore 1, 5
++     sstore 0, 1 !metadata(storage=slot(0))
 +     mstore 128, 1
 +     sstore 1, 5 !metadata(storage=slot(1))
       jump bb1

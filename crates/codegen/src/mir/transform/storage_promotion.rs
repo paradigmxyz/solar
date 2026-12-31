@@ -11,10 +11,15 @@
 //! - reject loops that read the gas left: they may stop on it, and a store deferred past that check
 //!   could run out of gas where the unoptimized loop finishes
 //! - use shared read/write effects to detect storage traffic inside semantic operations
-//! - flush dirty promoted values before any clean observable exit
-//! - skip the flush on revert exits: `revert`/`invalid` roll back every storage write of the frame,
-//!   so the unflushed slot is unobservable there; reads of the promoted slot on those paths are
-//!   rewritten to the memory temp so revert data still sees the current value
+//! - keep the first write of a promoted slot in storage: the preheader store, or the first loop
+//!   store under the dirty guard, still runs `SSTORE` where it does without promotion. In a static
+//!   context any `SSTORE` traps with empty returndata, so a store deferred past a later revert with
+//!   data would let the revert run and change the returndata the caller receives. Only the writes
+//!   after the first are deferred
+//! - skip the flush on revert exits: `revert`/`invalid` roll back every storage write of the frame
+//!   and the first store has already run, so the deferred value is unobservable there; reads of the
+//!   promoted slot on those paths are rewritten to the memory temp so revert data still sees the
+//!   current value
 //! - reject opaque storage accesses on rollback exits because the rewrite cannot update them.
 //! - leave loop-variant mapping/array slots in storage
 
@@ -78,17 +83,24 @@ struct Candidate {
 /// Promotes loops until none qualifies; returns whether any was promoted.
 fn promote_loops(func: &mut Function) -> bool {
     let mut changed = false;
+    // A promoted loop keeps the first store of a lone slot in storage inside the loop, so skip a
+    // loop whose header was already promoted.
+    let mut promoted = FxHashSet::<BlockId>::default();
 
     // Promoting a loop can split its exit blocks and relocate the final
     // stores into new blocks, which invalidates the block sets of every
     // enclosing loop. Recompute loop info after each successful promotion
     // so later promotions reason about an accurate CFG. This terminates:
     // each promotion rewrites all of its loop's storage stores to memory
-    // stores and only inserts new storage stores outside that loop.
+    // stores, inserts new storage stores only outside that loop or behind
+    // the first-store guard of that one loop, and its header is then skipped.
     loop {
         let loop_info = LoopAnalyzer::new().analyze_structure(func);
         let Some((loop_data, preheader, candidates)) =
             loop_info.all_loops().find_map(|loop_data| {
+                if promoted.contains(&loop_data.header) {
+                    return None;
+                }
                 let (preheader, candidates) = find_candidates(func, loop_data)?;
                 Some((loop_data, preheader, candidates))
             })
@@ -96,6 +108,7 @@ fn promote_loops(func: &mut Function) -> bool {
             return changed;
         };
         promote(func, loop_data, preheader, &candidates);
+        promoted.insert(loop_data.header);
         changed = true;
     }
 }
@@ -360,25 +373,38 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
         None
     };
 
-    for block_id in promotion_block_ids(func, loop_data) {
-        // Rollback exits never flush, so their rewritten stores do not
-        // need to update the dirty flag.
-        let dirty = dirty.filter(|_| loop_data.blocks.contains(block_id));
+    for mut block_id in promotion_block_ids(func, loop_data) {
         let mut index = 0;
-        while index < func.blocks[block_id].instructions.len() {
+        loop {
+            if index >= func.blocks[block_id].instructions.len() {
+                break;
+            }
             let inst_id = func.blocks[block_id].instructions[index];
             if let InstKind::Load(slot, PtrLocation::Storage)
             | InstKind::Store(slot, _, PtrLocation::Storage) = &func.inst(inst_id).kind
                 && let Some(&temp) = temps.get(&func.storage_alias(inst_id, *slot))
             {
+                let stored = match &func.inst(inst_id).kind {
+                    InstKind::Store(_, value, _) => Some(*value),
+                    _ => None,
+                };
                 retarget_to_temp(func, inst_id, temp);
                 if let Some((dirty_addr, dirty_value)) = dirty
-                    && matches!(func.inst(inst_id).kind, InstKind::Store(..))
+                    && let Some(value) = stored
                 {
-                    let dirty_store =
-                        alloc_store(func, dirty_addr, dirty_value, PtrLocation::Memory);
-                    func.blocks[block_id].instructions.insert(index + 1, dirty_store);
-                    index += 1;
+                    // The first store writes through to storage, so `SSTORE` still traps in a
+                    // static context before any later revert with data.
+                    block_id = insert_first_store_guard(
+                        func,
+                        block_id,
+                        index + 1,
+                        candidates[0].slot_value,
+                        value,
+                        dirty_addr,
+                        dirty_value,
+                    );
+                    index = 0;
+                    continue;
                 }
             }
             index += 1;
@@ -410,8 +436,8 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
     }
 }
 
-/// Turns each preheader store into a store to its temporary, and the later preheader loads of
-/// that slot into loads from it.
+/// Keeps each preheader store in storage and seeds its temporary with the stored value, and turns
+/// the later preheader loads of that slot into loads from the temporary.
 fn rewrite_preheader(
     func: &mut Function,
     preheader: BlockId,
@@ -419,22 +445,24 @@ fn rewrite_preheader(
     temps: &FxHashMap<StorageAlias, ValueId>,
 ) {
     let mut seeded = FxHashSet::<StorageAlias>::default();
-    for pos in 0..func.blocks[preheader].instructions.len() {
+    let mut pos = 0;
+    while pos < func.blocks[preheader].instructions.len() {
         let inst_id = func.blocks[preheader].instructions[pos];
-        let temp = if let Some(candidate) =
+        if let Some(candidate) =
             candidates.iter().find(|candidate| candidate.init_store == Some(inst_id))
+            && let InstKind::Store(_, value, PtrLocation::Storage) = func.inst(inst_id).kind
         {
+            let seed = alloc_store(func, temps[&candidate.slot], value, PtrLocation::Memory);
+            func.blocks[preheader].instructions.insert(pos + 1, seed);
             seeded.insert(candidate.slot);
-            Some(temps[&candidate.slot])
+            pos += 1;
         } else if let InstKind::Load(slot, PtrLocation::Storage) = &func.inst(inst_id).kind {
             let alias = func.storage_alias(inst_id, *slot);
-            seeded.contains(&alias).then(|| temps[&alias])
-        } else {
-            None
-        };
-        if let Some(temp) = temp {
-            retarget_to_temp(func, inst_id, temp);
+            if seeded.contains(&alias) {
+                retarget_to_temp(func, inst_id, temps[&alias]);
+            }
         }
+        pos += 1;
     }
 }
 
@@ -531,6 +559,60 @@ fn insert_conditional_final_store(
     }
 
     redirect_successor_predecessors(func, exit, continuation);
+    continuation
+}
+
+/// Splits `block` after the instruction at `split_index` and guards the instructions that follow
+/// behind `dirty != 0`, so the first store to the promoted slot of a loop invocation also writes
+/// to storage. Returns the continuation block that holds the moved instructions.
+fn insert_first_store_guard(
+    func: &mut Function,
+    block: BlockId,
+    split_index: usize,
+    slot_value: ValueId,
+    value: ValueId,
+    dirty_addr: ValueId,
+    dirty_value: ValueId,
+) -> BlockId {
+    let continuation = func.alloc_block_like(block);
+    let old_instructions = std::mem::take(&mut func.blocks[block].instructions);
+    let (old_terminator, terminator_metadata) = func.blocks[block].take_terminator();
+    func.blocks[block].instructions = old_instructions[..split_index].to_vec();
+    func.blocks[continuation].instructions = old_instructions[split_index..].to_vec();
+    if let Some(terminator) = old_terminator {
+        func.blocks[continuation].set_terminator(terminator, terminator_metadata);
+    }
+    redirect_successor_predecessors(func, block, continuation);
+
+    // dirty = mload dirty_addr
+    // is_dirty = ne dirty, 0
+    // jumpi is_dirty, continuation, write_block
+    let (dirty_load, dirty_word) = alloc_load(func, dirty_addr, PtrLocation::Memory);
+    let zero = func.alloc_value(Value::Immediate(Immediate::I256(U256::ZERO)));
+    let (is_dirty_inst, is_dirty) = func.alloc_value_inst(
+        Instruction::new(InstKind::Ne(dirty_word, zero), Some(MirType::I1))
+            .with_debug_loc_dropped(),
+    );
+    func.blocks[block].instructions.extend([dirty_load, is_dirty_inst]);
+
+    let write_block = func.alloc_block_like(block);
+    func.blocks[block].set_generated_terminator(Terminator::Branch {
+        condition: is_dirty,
+        then_block: continuation,
+        else_block: write_block,
+    });
+
+    // sstore slot_value, value
+    // mstore dirty_addr, dirty_value
+    // jump continuation
+    let write = alloc_store(func, slot_value, value, PtrLocation::Storage);
+    let mark = alloc_store(func, dirty_addr, dirty_value, PtrLocation::Memory);
+    func.blocks[write_block].predecessors.push(block);
+    func.blocks[write_block].instructions.extend([write, mark]);
+    func.blocks[write_block].set_generated_terminator(Terminator::Jump(continuation));
+
+    func.blocks[continuation].predecessors.push(block);
+    func.blocks[continuation].predecessors.push(write_block);
     continuation
 }
 
