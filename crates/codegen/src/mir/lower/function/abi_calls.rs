@@ -635,9 +635,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             }
             TyKind::DynArray(_) | TyKind::Slice(_) => {
                 // object = materialize_calldata_array(data)
-                let element = self.array_element_type(ty).or_else(|| {
-                    self.cx.report_unsupported(span, "calldata argument materialization")
-                })?;
+                // A slice's element type keeps the calldata location, which would leave composite
+                // elements where they lie instead of copying them.
+                let element = self
+                    .array_element_type(ty)
+                    .or_else(|| {
+                        self.cx.report_unsupported(span, "calldata argument materialization")
+                    })?
+                    .peel_refs();
                 let element_type = self.types.abi_type(element)?;
                 let length = self.builder.slice_len(value);
                 let data = self.builder.slice_ptr(value);
