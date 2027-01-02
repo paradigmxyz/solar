@@ -1,0 +1,36 @@
+; === ROOT/tests/ui/codegen/run-call/assembly/yul_switch_shared_case_entry.sol:C ===
+@module C
+; function count() external pure returns (uint256) [selector 0x06661abd]
+fn @count() -> i256 [selector=0x06661abd, pure, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    ret 9
+}
+
+; function token(uint256 id) external pure returns (address r) [selector 0x044215c6]
+fn @token(arg0: i256) -> i256 [selector=0x044215c6, pure, abi_params=[uint256], abi_returns=[word<uint160>], abi_return_params=[address]] {
+  bb0:
+    switch arg0, default bb11, [0 => bb2, 1 => bb3, 2 => bb4, 3 => bb5, 4 => bb6, 5 => bb7, 6 => bb8, 7 => bb9, 8 => bb10]
+  bb10:                                           ; preds = bb0
+    jump bb1
+  bb9:                                            ; preds = bb0
+    jump bb1
+  bb8:                                            ; preds = bb0
+    jump bb1
+  bb7:                                            ; preds = bb0
+    jump bb1
+  bb6:                                            ; preds = bb0
+    jump bb1
+  bb5:                                            ; preds = bb0
+    jump bb1
+  bb4:                                            ; preds = bb0
+    jump bb1
+  bb3:                                            ; preds = bb0
+    jump bb1
+  bb2:                                            ; preds = bb0
+    jump bb1
+  bb1:                                            ; preds = bb2, bb3, bb4, bb5, bb6, bb7, bb8, bb9, bb10
+    v0 = phi [bb2: 0x6b175474e89094c44da98b954eedeac495271d0f], [bb3: 0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48], [bb4: 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2], [bb5: 0xdac17f958d2ee523a2206206994597c13d831ec7], [bb6: 0x2260fac5e5542a773aa44fbcfedf7c193bc2c599], [bb7: 0x514910771af9ca656af840dff83e8264ecf986ca], [bb8: 0x7a250d5630b4cf539739df2c5dacb4c659f2488d], [bb9: 0x7a250d5630b4cf539739df2c5dacb4c659f2488d], [bb10: 0x7a250d5630b4cf539739df2c5dacb4c659f2488d]
+    ret v0
+  bb11:                                           ; preds = bb0
+    revert 0, 0
+}
