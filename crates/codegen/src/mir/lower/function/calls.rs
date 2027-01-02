@@ -773,14 +773,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         };
         if !attached
             && let ExprKind::Member(receiver, _) = callee.kind
-            && self.cx.gcx.resolved_builtin(receiver) == Some(Builtin::This)
-        {
-            // result = external_abi_call(this, function, args, opts)
-            let function_id = self.resolve_call_target(callee, function_id);
-            return self.lower_external_function_call(expr, callee, function_id, args, call_opts);
-        }
-        if !attached
-            && let ExprKind::Member(receiver, _) = callee.kind
             && self
                 .cx
                 .gcx
