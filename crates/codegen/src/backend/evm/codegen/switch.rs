@@ -1775,11 +1775,17 @@ impl<'gcx> EvmCodegen<'gcx> {
         self.asm.emit_op(op::GT);
         self.emit_conditional_jump(in_range, false);
 
-        self.asm.emit_stack_op(StackOp::Pop);
+        // The dispatch entry keeps the scrutinee on the stack for its successors.
+        if !self.emitting_entry {
+            self.asm.emit_stack_op(StackOp::Pop);
+        }
         self.asm.emit_push_label(self.block_labels[&default]);
         self.asm.emit_op(op::JUMP);
 
         self.asm.define_label(in_range);
+        if self.emitting_entry {
+            self.asm.emit_stack_op(StackOp::Dup(1));
+        }
         self.asm.emit_indexed_jump(targets);
     }
 
